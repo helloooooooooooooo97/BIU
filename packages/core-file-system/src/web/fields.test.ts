@@ -104,6 +104,8 @@ test('formatField renders datetime tags and media', () => {
   assert.equal(formatField({ type: 'person' }, { kind: 'system', name: '系统' }), '系统')
   assert.equal(formatField({ type: 'ref' }, 'rec-1'), 'rec-1')
   assert.equal(formatField({ type: 'multi-ref' }, ['a', 'b']), 'a, b')
+  assert.equal(formatField({ type: 'string' }, { model: 'gemini-helium', thought_level: 'high' }), '{"model":"gemini-helium","thought_level":"high"}')
+  assert.equal(formatField({ type: 'string' }, {}), '')
   assert.equal(inferPackFieldType({ kind: 'user', name: '用户' }), 'person')
 })
 

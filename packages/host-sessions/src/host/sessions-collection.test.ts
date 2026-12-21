@@ -739,4 +739,319 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
   }
 })
 
+test('/agents schema and blurb expose writable acpModel and acpConfigOptions with agy acp example', () => {
+  const spec = sessionsCollection({
+    listSummaries: async () => [],
+    rename: async () => {},
+    patchConfig: async () => {},
+    delete: async () => true,
+  })
+  assert.equal(spec.schema.fields.acpCommand?.writable, true)
+  assert.equal(spec.schema.fields.acpModel?.type, 'string')
+  assert.equal(spec.schema.fields.acpModel?.writable, true)
+  assert.equal(spec.schema.fields.acpConfigOptions?.type, 'string')
+  assert.equal(spec.schema.fields.acpConfigOptions?.writable, true)
+  assert.deepEqual(spec.schema.fields.acpConfigOptions?.example, {
+    model: 'gemini-helium',
+    thought_level: 'high',
+  })
+  const blurb = spec.view?.blurb ?? ''
+  assert.match(blurb, /acpModel/)
+  assert.match(blurb, /acpConfigOptions/)
+  assert.match(blurb, /\{"model":"gemini-helium","thought_level":"high"\}/)
+})
+
+test('/agents db_create persists acpConfigOptions and acpModel into config.acp and exposes them in toRecord and agentState', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  try {
+    const spec = registeredSpecs[0]
+    assert.ok(spec?.create)
+
+    // 1. Plain object acpConfigOptions with agy acp
+    const createdAgy = await spec.create([
+      {
+        id: 'agy-create-obj',
+        title: 'Agy Helium',
+        runtime: 'acp',
+        acpCommand: 'agy acp',
+        acpConfigOptions: { model: 'gemini-helium', thought_level: 'high' },
+      },
+    ])
+    const agyRec = createdAgy[0]
+    assert.ok(agyRec)
+    assert.equal(agyRec.runtime, 'acp')
+    assert.equal(agyRec.acpCommand, 'agy acp')
+    assert.equal(agyRec.acpPreset, 'agy')
+    assert.equal(agyRec.acpModel, 'gemini-helium')
+    assert.deepEqual(agyRec.acpConfigOptions, { model: 'gemini-helium', thought_level: 'high' })
+    const agyState = agyRec.agentState as { engine?: { kind?: string; acp?: Record<string, unknown> } } | undefined
+    assert.equal(agyState?.engine?.kind, 'acp')
+    assert.deepEqual(agyState?.engine?.acp?.configOptions, { model: 'gemini-helium', thought_level: 'high' })
+
+    const persistedAgy = await ctx.sessions.get('agy-create-obj')
+    assert.deepEqual(persistedAgy?.config?.acp, {
+      preset: 'agy',
+      command: 'agy',
+      args: ['acp'],
+      configOptions: { model: 'gemini-helium', thought_level: 'high' },
+    })
+
+    // 2. JSON string payload (matches DatabaseService schema-coerce stringified object path)
+    const createdJson = await spec.create([
+      {
+        id: 'agy-create-json',
+        runtime: 'acp',
+        acpCommand: 'agy acp',
+        acpConfigOptions: JSON.stringify({ model: 'gemini-helium', thought_level: 'medium' }),
+      },
+    ])
+    assert.deepEqual(createdJson[0]?.acpConfigOptions, { model: 'gemini-helium', thought_level: 'medium' })
+    assert.equal(createdJson[0]?.acpModel, 'gemini-helium')
+    assert.deepEqual((await ctx.sessions.get('agy-create-json'))?.config?.acp?.configOptions, {
+      model: 'gemini-helium',
+      thought_level: 'medium',
+    })
+
+    // 3. acpModel + acpConfigOptions without configOptions.model (e.g. codex-acp)
+    const createdCodex = await spec.create([
+      {
+        id: 'codex-create',
+        runtime: 'acp',
+        acpCommand: 'npx -y @zed-industries/codex-acp',
+        acpModel: 'gpt-5.4',
+        acpConfigOptions: { thought_level: 'high' },
+      },
+    ])
+    assert.equal(createdCodex[0]?.acpPreset, 'codex')
+    assert.equal(createdCodex[0]?.acpModel, 'gpt-5.4')
+    assert.deepEqual(createdCodex[0]?.acpConfigOptions, { thought_level: 'high' })
+    assert.deepEqual((await ctx.sessions.get('codex-create'))?.config?.acp, {
+      preset: 'codex',
+      command: 'npx',
+      args: ['-y', '@zed-industries/codex-acp'],
+      model: 'gpt-5.4',
+      configOptions: { thought_level: 'high' },
+    })
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('/agents db_update preserves existing config.acp fields, hot-swaps AcpRuntimeService, and cleans up on engine switch or native fallback', async () => {
+  const { AcpRuntimeService } = await import('./acp/runtime.ts')
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  const acpRuntime = new AcpRuntimeService(ctx)
+  const optionUpdates: Array<[string, string, string]> = []
+  const modelUpdates: Array<[string, string]> = []
+  const disposed: string[] = []
+  acpRuntime.setConfigOption = async (id: string, configId: string, value: string) => {
+    optionUpdates.push([id, configId, value])
+    return true
+  }
+  acpRuntime.setModel = async (id: string, model: string) => {
+    modelUpdates.push([id, model])
+    return true
+  }
+  acpRuntime.disposeSession = (id: string) => {
+    disposed.push(id)
+    return true
+  }
+
+  try {
+    const spec = registeredSpecs[0]
+    assert.ok(spec?.update)
+
+    await ctx.sessions.create('agy-upd', {
+      config: {
+        runtime: 'acp',
+        acp: {
+          preset: 'agy',
+          command: 'agy',
+          args: ['acp'],
+          env: { AGY_TRACE: '1' },
+          remoteSessionId: 'remote-agy-1',
+          syncedEventSeq: 42,
+          configOptions: { model: 'gemini-neon', thought_level: 'high' },
+        },
+      },
+    })
+
+    // 1. Update only acpConfigOptions -> merges & preserves command/args/preset/env/remoteSessionId/syncedEventSeq
+    const afterThought = await spec.update('agy-upd', {
+      acpConfigOptions: { thought_level: 'medium' },
+    })
+    assert.deepEqual(afterThought.acpConfigOptions, { model: 'gemini-neon', thought_level: 'medium' })
+    assert.equal(afterThought.acpModel, 'gemini-neon')
+    assert.deepEqual((await ctx.sessions.get('agy-upd'))?.config?.acp, {
+      preset: 'agy',
+      command: 'agy',
+      args: ['acp'],
+      env: { AGY_TRACE: '1' },
+      remoteSessionId: 'remote-agy-1',
+      syncedEventSeq: 42,
+      configOptions: { model: 'gemini-neon', thought_level: 'medium' },
+    })
+    assert.deepEqual(optionUpdates, [['agy-upd', 'thought_level', 'medium']])
+    assert.deepEqual(modelUpdates, [])
+    assert.deepEqual(ctx.agentState.getSnapshot('agy-upd').engine, {
+      kind: 'acp',
+      acp: {
+        preset: 'agy',
+        command: 'agy',
+        args: ['acp'],
+        env: { AGY_TRACE: '1' },
+        remoteSessionId: 'remote-agy-1',
+        syncedEventSeq: 42,
+        configOptions: { model: 'gemini-neon', thought_level: 'medium' },
+      },
+    })
+
+    // 2. Update only acpModel on an engine using configOptions.model -> updates configOptions.model cleanly
+    const afterAcpModel = await spec.update('agy-upd', { acpModel: 'gemini-helium' })
+    assert.equal(afterAcpModel.acpModel, 'gemini-helium')
+    assert.deepEqual(afterAcpModel.acpConfigOptions, { model: 'gemini-helium', thought_level: 'medium' })
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.model, undefined)
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.remoteSessionId, 'remote-agy-1')
+    assert.deepEqual(optionUpdates.at(-1), ['agy-upd', 'model', 'gemini-helium'])
+    assert.deepEqual(modelUpdates, [])
+
+    // 3. Pass the SAME acpCommand + acpConfigOptions -> preserves existing configOptions.model & remoteSessionId
+    const afterSameCmd = await spec.update('agy-upd', {
+      acpCommand: 'agy acp',
+      acpConfigOptions: { thought_level: 'low' },
+    })
+    assert.deepEqual(afterSameCmd.acpConfigOptions, { model: 'gemini-helium', thought_level: 'low' })
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.remoteSessionId, 'remote-agy-1')
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.syncedEventSeq, 42)
+    assert.deepEqual(optionUpdates.at(-1), ['agy-upd', 'thought_level', 'low'])
+
+    // 4. Single-key deletion via null, then full clear via null / '' / {}
+    const afterDelKey = await spec.update('agy-upd', { acpConfigOptions: { thought_level: null } })
+    assert.deepEqual(afterDelKey.acpConfigOptions, { model: 'gemini-helium' })
+    const afterClearAll = await spec.update('agy-upd', { acpConfigOptions: null })
+    assert.equal(afterClearAll.acpConfigOptions, undefined)
+    assert.equal(afterClearAll.acpModel, '')
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.command, 'agy')
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp?.remoteSessionId, 'remote-agy-1')
+
+    // 5. Switch to a DIFFERENT acpCommand -> starts fresh without leaking old agy env/configOptions/remoteSessionId
+    const afterSwitchCmd = await spec.update('agy-upd', {
+      acpCommand: 'gemini --acp',
+      acpModel: 'gemini-2.5-pro',
+    })
+    assert.equal(afterSwitchCmd.acpPreset, 'gemini')
+    assert.equal(afterSwitchCmd.acpCommand, 'gemini --acp')
+    assert.equal(afterSwitchCmd.acpModel, 'gemini-2.5-pro')
+    assert.equal(afterSwitchCmd.acpConfigOptions, undefined)
+    assert.deepEqual((await ctx.sessions.get('agy-upd'))?.config?.acp, {
+      preset: 'gemini',
+      command: 'gemini',
+      args: ['--acp'],
+      model: 'gemini-2.5-pro',
+    })
+
+    // 6. Update acpModel on gemini --acp -> hot-swaps via setModel
+    await spec.update('agy-upd', { acpModel: 'gemini-2.5-flash' })
+    assert.deepEqual(modelUpdates, [['agy-upd', 'gemini-2.5-flash']])
+
+    // 7. Switch back to runtime: 'native' -> cleans up config.acp and agentState reflects native immediately
+    const afterNative = await spec.update('agy-upd', { runtime: 'native' })
+    assert.equal(afterNative.runtime, 'native')
+    assert.equal(afterNative.acpCommand, '')
+    assert.equal(afterNative.acpModel, '')
+    assert.equal(afterNative.acpPreset, undefined)
+    assert.equal(afterNative.acpConfigOptions, undefined)
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp, undefined)
+    assert.equal(ctx.agentState.getSnapshot('agy-upd').engine.kind, 'native')
+    assert.ok(disposed.includes('agy-upd'))
+
+    // 8. Re-enable ACP then clear via empty acpCommand: '' -> cleans up config.acp and switches to native
+    await spec.update('agy-upd', { acpCommand: 'agy acp', acpConfigOptions: { model: 'gemini-helium' } })
+    assert.equal(ctx.agentState.getSnapshot('agy-upd').engine.kind, 'acp')
+    const afterClearCmd = await spec.update('agy-upd', { acpCommand: '' })
+    assert.equal(afterClearCmd.runtime, 'native')
+    assert.equal(afterClearCmd.acpCommand, '')
+    assert.equal(afterClearCmd.acpConfigOptions, undefined)
+    assert.equal((await ctx.sessions.get('agy-upd'))?.config?.acp, undefined)
+    assert.equal(ctx.agentState.getSnapshot('agy-upd').engine.kind, 'native')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('/agents validates invalid acpModel and acpConfigOptions inputs and rejects ACP options without an ACP command', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  try {
+    const spec = registeredSpecs[0]
+    assert.ok(spec?.create && spec?.update)
+
+    await ctx.sessions.create('native-1')
+    await ctx.sessions.create('acp-1', {
+      config: { runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'] } },
+    })
+
+    // Non-object / malformed acpConfigOptions rejected
+    await assert.rejects(async () => spec.update!('acp-1', { acpConfigOptions: ['bad'] }), /invalid acpConfigOptions/)
+    await assert.rejects(async () => spec.update!('acp-1', { acpConfigOptions: 'not-json' }), /invalid acpConfigOptions/)
+    await assert.rejects(async () => spec.update!('acp-1', { acpConfigOptions: '123' }), /invalid acpConfigOptions/)
+    await assert.rejects(async () => spec.update!('acp-1', { acpConfigOptions: { model: 123 } }), /invalid acpConfigOptions\.model/)
+    await assert.rejects(async () => spec.update!('acp-1', { acpConfigOptions: { '  ': 'high' } }), /invalid acpConfigOptions key/)
+    await assert.rejects(async () => spec.update!('acp-1', { acpModel: 42 }), /invalid acpModel/)
+
+    // Setting non-empty acpModel / acpConfigOptions on native agent without acpCommand fails clearly
+    await assert.rejects(
+      async () => spec.update!('native-1', { acpConfigOptions: { model: 'gemini-helium' } }),
+      /without an ACP command/,
+    )
+    await assert.rejects(
+      async () => spec.update!('native-1', { acpModel: 'gemini-2.5-pro' }),
+      /without an ACP command/,
+    )
+    await assert.rejects(
+      async () => spec.create!([{ title: 'Bad', acpConfigOptions: { model: 'gemini-helium' } }]),
+      /without an ACP command/,
+    )
+
+    // Clearing empty values on a native agent is a harmless no-op
+    const unchanged = await spec.update!('native-1', { acpConfigOptions: null, acpModel: '' })
+    assert.equal(unchanged.runtime, 'native')
+    assert.equal(unchanged.acpConfigOptions, undefined)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 

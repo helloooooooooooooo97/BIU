@@ -154,7 +154,11 @@ function sessionCreatedAt(row: SessionSummary) {
   return Number.isFinite(fromUpdated) && fromUpdated > 0 ? fromUpdated : 0
 }
 
-function applyLiveActivityFields(record: DbRecord, hooks?: SessionLiveActivityHooks): DbRecord {
+function applyLiveActivityFields(
+  record: DbRecord,
+  hooks?: SessionLiveActivityHooks,
+  config?: SessionConfig,
+): DbRecord {
   const id = String(record.id ?? '')
   const fallbackEndedAt =
     typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) && record.lastTurnEndedAt > 0
@@ -167,6 +171,7 @@ function applyLiveActivityFields(record: DbRecord, hooks?: SessionLiveActivityHo
 
   const snapshot = id
     ? hooks?.getAgentState?.(id, {
+        ...(config ? { config } : {}),
         lastTurnEndedAt: fallbackEndedAt,
         lastTurnEndReason: fallbackEndReason,
       })
@@ -211,6 +216,176 @@ function applyLiveActivityFields(record: DbRecord, hooks?: SessionLiveActivityHo
   return next
 }
 
+function isSameAcpCommand(
+  cur: SessionAcpConfig | undefined,
+  parsed: { command: string; args: string[] },
+): boolean {
+  if (!cur?.command?.trim()) return false
+  if (cur.command.trim() !== parsed.command.trim()) return false
+  const curArgs = Array.isArray(cur.args) ? cur.args : []
+  if (curArgs.length !== parsed.args.length) return false
+  for (let i = 0; i < curArgs.length; i += 1) {
+    if (curArgs[i] !== parsed.args[i]) return false
+  }
+  return true
+}
+
+type ParsedAcpModelPatch = { present: false } | { present: true; value: string }
+
+type ParsedAcpConfigOptionsPatch =
+  | { present: false }
+  | { present: true; kind: 'clear' }
+  | { present: true; kind: 'merge'; set: Record<string, string>; remove: string[] }
+
+function parseAcpModelPatch(patch: Record<string, unknown>): ParsedAcpModelPatch {
+  if (!('acpModel' in patch) || patch.acpModel === undefined) return { present: false }
+  const raw = patch.acpModel
+  if (raw === null) return { present: true, value: '' }
+  if (typeof raw !== 'string') {
+    throw new Error('invalid acpModel: expected string or null')
+  }
+  const value = raw.trim()
+  if (value.length > 256) {
+    throw new Error('invalid acpModel: value exceeds 256 characters')
+  }
+  return { present: true, value }
+}
+
+function parseAcpConfigOptionsObject(raw: Record<string, unknown>): ParsedAcpConfigOptionsPatch {
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return { present: true, kind: 'clear' }
+  const set: Record<string, string> = {}
+  const remove: string[] = []
+  for (const [rawKey, rawVal] of entries) {
+    const key = String(rawKey).trim()
+    if (!key || key.length > 64) {
+      throw new Error(`invalid acpConfigOptions key: ${JSON.stringify(rawKey)}`)
+    }
+    if (rawVal === undefined) continue
+    if (rawVal === null) {
+      remove.push(key)
+      continue
+    }
+    if (typeof rawVal !== 'string') {
+      throw new Error(`invalid acpConfigOptions.${key}: expected string or null`)
+    }
+    const val = rawVal.trim()
+    if (!val) {
+      remove.push(key)
+      continue
+    }
+    if (val.length > 256) {
+      throw new Error(`invalid acpConfigOptions.${key}: value exceeds 256 characters`)
+    }
+    set[key] = val
+  }
+  if (Object.keys(set).length > 16) {
+    throw new Error('invalid acpConfigOptions: at most 16 entries allowed')
+  }
+  return { present: true, kind: 'merge', set, remove }
+}
+
+function parseAcpConfigOptionsPatch(patch: Record<string, unknown>): ParsedAcpConfigOptionsPatch {
+  if (!('acpConfigOptions' in patch) || patch.acpConfigOptions === undefined) return { present: false }
+  const raw = patch.acpConfigOptions
+  if (raw === null) return { present: true, kind: 'clear' }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return { present: true, kind: 'clear' }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      throw new Error(
+        'invalid acpConfigOptions: expected a key-value object or JSON object string, e.g. {"model":"gemini-helium","thought_level":"high"}',
+      )
+    }
+    if (parsed === null) return { present: true, kind: 'clear' }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(
+        'invalid acpConfigOptions: expected a key-value object, e.g. {"model":"gemini-helium","thought_level":"high"}',
+      )
+    }
+    return parseAcpConfigOptionsObject(parsed as Record<string, unknown>)
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return parseAcpConfigOptionsObject(raw as Record<string, unknown>)
+  }
+  throw new Error(
+    'invalid acpConfigOptions: expected a key-value object, e.g. {"model":"gemini-helium","thought_level":"high"}',
+  )
+}
+
+function hasNonEmptyAcpOptionValues(
+  modelPatch: ParsedAcpModelPatch,
+  optionsPatch: ParsedAcpConfigOptionsPatch,
+): boolean {
+  if (modelPatch.present && modelPatch.value.length > 0) return true
+  if (optionsPatch.present && optionsPatch.kind === 'merge' && Object.keys(optionsPatch.set).length > 0) return true
+  return false
+}
+
+function applyAcpModelAndConfigOptions(
+  base: SessionAcpConfig,
+  modelPatch: ParsedAcpModelPatch,
+  optionsPatch: ParsedAcpConfigOptionsPatch,
+): SessionAcpConfig {
+  const next: SessionAcpConfig = {
+    ...base,
+    ...(base.configOptions ? { configOptions: { ...base.configOptions } } : {}),
+  }
+
+  let configOptionsTouchedModel = false
+  if (optionsPatch.present) {
+    if (optionsPatch.kind === 'clear') {
+      delete next.configOptions
+    } else {
+      const merged: Record<string, string> = { ...(next.configOptions ?? {}) }
+      for (const key of optionsPatch.remove) {
+        delete merged[key]
+        if (key === 'model') configOptionsTouchedModel = true
+      }
+      for (const [key, val] of Object.entries(optionsPatch.set)) {
+        merged[key] = val
+        if (key === 'model') configOptionsTouchedModel = true
+      }
+      if (Object.keys(merged).length > 16) {
+        throw new Error('invalid acpConfigOptions: at most 16 entries allowed')
+      }
+      if (Object.keys(merged).length > 0) {
+        next.configOptions = merged
+      } else {
+        delete next.configOptions
+      }
+      if ('model' in optionsPatch.set) {
+        delete next.model
+      }
+    }
+  }
+
+  if (modelPatch.present) {
+    const val = modelPatch.value
+    if (!val) {
+      delete next.model
+      if (!configOptionsTouchedModel && next.configOptions && 'model' in next.configOptions) {
+        delete next.configOptions.model
+        if (Object.keys(next.configOptions).length === 0) {
+          delete next.configOptions
+        }
+      }
+    } else if (!configOptionsTouchedModel) {
+      if (next.configOptions && 'model' in next.configOptions) {
+        next.configOptions.model = val
+        delete next.model
+      } else {
+        next.model = val
+      }
+    }
+  }
+
+  return next
+}
+
 function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbRecord {
   const mascot =
     row.mascot && isSessionMascot(row.mascot) ? ensureSessionMascot(row.id, row.mascot) : mascotFromSessionId(row.id)
@@ -219,14 +394,23 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     ? (row.config?.acp?.preset ??
       (row.config?.acp?.command ? inferAcpPreset(row.config.acp.command, row.config.acp.args) : undefined))
     : undefined
+  const acpModel = isAcp
+    ? (row.config?.acp?.configOptions?.model?.trim() || row.config?.acp?.model?.trim() || '')
+    : ''
+  const acpConfigOptions =
+    isAcp && row.config?.acp?.configOptions && Object.keys(row.config.acp.configOptions).length > 0
+      ? { ...row.config.acp.configOptions }
+      : undefined
   const base: DbRecord = {
     id: row.id,
     title: row.title,
     eventCount: row.eventCount,
     projectPath: row.project?.path ?? '',
     runtime: isAcp ? 'acp' : 'native',
-    acpCommand: formatAcpCommandLine(row.config?.acp),
+    acpCommand: isAcp ? formatAcpCommandLine(row.config?.acp) : '',
     ...(acpPreset ? { acpPreset } : {}),
+    acpModel,
+    ...(acpConfigOptions ? { acpConfigOptions } : {}),
     model: row.config?.model ?? '',
     provider: row.config?.provider ?? '',
     systemPrompt: row.config?.systemPrompt ?? '',
@@ -246,7 +430,7 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
       tag: row.config?.tag,
     }),
   }
-  return applyLiveActivityFields(base, hooks)
+  return applyLiveActivityFields(base, hooks, row.config)
 }
 
 const RENAME_USER_LIMIT = 100
@@ -600,7 +784,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       route: '/db-agents',
       title: '代理',
       inspector: true,
-      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。改标题/emoji/标签/执行引擎（runtime=native|acp）/ACP 命令（acpCommand，如 gemini --acp 或 agy acp）/模型/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
+      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。新建或改标题/emoji/标签/执行引擎（runtime=native|acp）/ACP 命令（acpCommand，如 gemini --acp 或 agy acp）/ACP 子模型（acpModel，写入 config.acp.model）/ACP 动态配置项（acpConfigOptions，对象或 JSON 字符串，写入 config.acp.configOptions；如 agy acp 传 {"model":"gemini-helium","thought_level":"high"}，update 时与现有项合并，单键传 null/"" 删除，整体传 null/""/{} 清空；单独改 acpModel/acpConfigOptions 或传相同 acpCommand 会保留已有 ACP 命令与会话状态）/native 模型（model）/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_create /agents 或 db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
       order: 18,
       icon: 'cursor',
     },
@@ -626,6 +810,22 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         projectPath: { type: 'string', label: '项目路径', writable: true },
         runtime: { type: 'select', label: '执行引擎', enum: ['native', 'acp'], writable: true },
         acpCommand: { type: 'string', label: 'ACP 命令', writable: true },
+        acpModel: {
+          type: 'string',
+          label: 'ACP 模型',
+          writable: true,
+          description:
+            'ACP 引擎子模型 id（写入 config.acp.model；若引擎使用动态 configOptions 如 agy acp，也可直接写 acpConfigOptions.model）。传空字符串或 null 清空。',
+          example: 'gemini-2.5-pro',
+        },
+        acpConfigOptions: {
+          type: 'string',
+          label: 'ACP 配置项',
+          writable: true,
+          description:
+            'ACP 动态配置项键值对对象（或等价 JSON 字符串），写入 config.acp.configOptions（如 model、thought_level、mode）。update 时与已有项合并；单键传 null 或 "" 删除该键；整体传 null、"" 或 {} 清空。',
+          example: { model: 'gemini-helium', thought_level: 'high' },
+        },
         model: { type: 'string', label: '模型', writable: true },
         provider: { type: 'select', label: '服务商', enum: ['deepseek', 'openai', 'anthropic'], writable: true },
         systemPrompt: { type: 'string', label: '系统提示', writable: true },
@@ -752,6 +952,8 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       return peeked ? toRecord(peeked) : undefined
     },
     update: async (id, patch) => {
+      const acpModelPatch = parseAcpModelPatch(patch)
+      const acpConfigOptionsPatch = parseAcpConfigOptionsPatch(patch)
       if (typeof patch.title === 'string') await sessions.rename(id, patch.title)
       const config: Omit<SessionConfig, 'maxSteps' | 'runtime' | 'acp'> & {
         maxSteps?: number | null
@@ -764,24 +966,59 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       if (patch.runtime === 'native' || patch.runtime === 'acp') {
         config.runtime = patch.runtime
       }
-      if ('acpCommand' in patch) {
+      const hasAcpCommand = 'acpCommand' in patch && patch.acpCommand !== undefined
+      const readCurrentConfig = async (): Promise<SessionConfig | undefined> => {
+        const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
+        if (peeked) return peeked.config
+        if (sessions.require) {
+          try {
+            return (await sessions.require(id))?.config ?? undefined
+          } catch {
+            /* fallback to listSummaries */
+          }
+        }
+        return (await sessions.listSummaries()).find((row) => row.id === id)?.config
+      }
+
+      if (config.runtime === 'native') {
+        config.acp = null
+      } else if (hasAcpCommand) {
         const parsed = parseAcpCommandLine(String(patch.acpCommand ?? ''))
         if (parsed) {
+          const curAcp = (await readCurrentConfig())?.acp
           const preset = inferAcpPreset(parsed.command, parsed.args)
-          config.acp = {
-            ...(preset ? { preset } : {}),
-            command: parsed.command,
-            ...(parsed.args.length ? { args: parsed.args } : {}),
-          }
+          const baseAcp: SessionAcpConfig = isSameAcpCommand(curAcp, parsed)
+            ? {
+                ...curAcp!,
+                ...(curAcp!.preset ? {} : preset ? { preset } : {}),
+                command: parsed.command,
+                ...(parsed.args.length ? { args: parsed.args } : {}),
+              }
+            : {
+                ...(preset ? { preset } : {}),
+                command: parsed.command,
+                ...(parsed.args.length ? { args: parsed.args } : {}),
+              }
+          config.acp = applyAcpModelAndConfigOptions(baseAcp, acpModelPatch, acpConfigOptionsPatch)
           if (!('runtime' in patch)) config.runtime = 'acp'
         } else {
           config.acp = null
           if (!('runtime' in patch)) config.runtime = 'native'
         }
-      } else if (config.runtime === 'acp') {
-        const cur = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
-        if (!cur?.config?.acp?.command) {
-          config.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+      } else if (config.runtime === 'acp' || acpModelPatch.present || acpConfigOptionsPatch.present) {
+        const curAcp = (await readCurrentConfig())?.acp
+        if (curAcp?.command?.trim()) {
+          if (acpModelPatch.present || acpConfigOptionsPatch.present) {
+            config.acp = applyAcpModelAndConfigOptions(curAcp, acpModelPatch, acpConfigOptionsPatch)
+          }
+        } else if (config.runtime === 'acp') {
+          const defaultAcp =
+            buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+          config.acp = applyAcpModelAndConfigOptions(defaultAcp, acpModelPatch, acpConfigOptionsPatch)
+        } else if (hasNonEmptyAcpOptionValues(acpModelPatch, acpConfigOptionsPatch)) {
+          throw new Error(
+            'cannot set acpModel or acpConfigOptions without an ACP command; set runtime="acp" and acpCommand first (e.g. "agy acp" or "gemini --acp")',
+          )
         }
       }
       if (typeof patch.model === 'string') config.model = patch.model
@@ -815,23 +1052,32 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       ? async (rows) => {
           const out = []
           for (const fields of rows) {
+            const acpModelPatch = parseAcpModelPatch(fields)
+            const acpConfigOptionsPatch = parseAcpConfigOptionsPatch(fields)
             const initConfig: SessionConfig = {}
             if (fields.runtime === 'acp' || fields.runtime === 'native') {
               initConfig.runtime = fields.runtime
             }
-            if (typeof fields.acpCommand === 'string' && fields.acpCommand.trim()) {
+            if (initConfig.runtime !== 'native' && typeof fields.acpCommand === 'string' && fields.acpCommand.trim()) {
               const parsed = parseAcpCommandLine(fields.acpCommand)
               if (parsed) {
                 const preset = inferAcpPreset(parsed.command, parsed.args)
-                initConfig.acp = {
+                const baseAcp: SessionAcpConfig = {
                   ...(preset ? { preset } : {}),
                   command: parsed.command,
                   ...(parsed.args.length ? { args: parsed.args } : {}),
                 }
+                initConfig.acp = applyAcpModelAndConfigOptions(baseAcp, acpModelPatch, acpConfigOptionsPatch)
                 if (!initConfig.runtime) initConfig.runtime = 'acp'
               }
             } else if (initConfig.runtime === 'acp') {
-              initConfig.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+              const defaultAcp =
+                buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+              initConfig.acp = applyAcpModelAndConfigOptions(defaultAcp, acpModelPatch, acpConfigOptionsPatch)
+            } else if (hasNonEmptyAcpOptionValues(acpModelPatch, acpConfigOptionsPatch)) {
+              throw new Error(
+                'cannot set acpModel or acpConfigOptions without an ACP command; set runtime="acp" and acpCommand first (e.g. "agy acp" or "gemini --acp")',
+              )
             }
             if (fields.provider === 'deepseek' || fields.provider === 'openai' || fields.provider === 'anthropic') {
               initConfig.provider = fields.provider

@@ -221,10 +221,10 @@ export class AgentStateService extends Service {
       return hintConfig
     }
     const sessions = this.lookupSessions()
-    const peeked = sessions?.peek?.(agentId)?.config ?? sessions?.peekSummary?.(agentId)?.config
-    if (peeked) {
-      entry.cachedConfig = peeked
-      return peeked
+    const peekedRec = sessions?.peek?.(agentId) ?? sessions?.peekSummary?.(agentId)
+    if (peekedRec) {
+      entry.cachedConfig = peekedRec.config
+      return peekedRec.config
     }
     return entry.cachedConfig
   }
@@ -511,7 +511,7 @@ export class AgentStateService extends Service {
   ): HostAgentStateSnapshot {
     const cleanId = agentId.trim()
     const entry = this.getOrCreateEntry(cleanId)
-    if (config) entry.cachedConfig = config
+    entry.cachedConfig = config
     return this.commitAndEmit(cleanId, entry, { config, scope: opts?.scope, forceEmit: opts?.forceEmit })
   }
 
