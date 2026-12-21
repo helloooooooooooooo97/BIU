@@ -12,7 +12,6 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
-  resolveSessionWorktreeMeta,
   sessionAppPath,
   type SessionListItem,
   type SessionSidebarGroup,
@@ -65,7 +64,7 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   )
 })
 
-function GitWorktreeGlyph() {
+export function GitWorktreeGlyph({ className }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 16 16"
@@ -75,7 +74,7 @@ function GitWorktreeGlyph() {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
-      className="sidebar-worktree-icon size-3 shrink-0"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
     >
       <circle cx="4.5" cy="3.5" r="1.5" />
       <circle cx="4.5" cy="12.5" r="1.5" />
@@ -115,7 +114,6 @@ export const SessionRow = memo(function SessionRow({
   dancing,
   creator,
   showTime = true,
-  showWorktree = false,
   rowMainProps,
   onToggleExpand,
   onDelete,
@@ -134,7 +132,6 @@ export const SessionRow = memo(function SessionRow({
   dancing: boolean
   creator?: ChatMemberInfo | null
   showTime?: boolean
-  showWorktree?: boolean
   rowMainProps: SessionRowMainProps
   onToggleExpand?: (id: string) => void
   onDelete: (item: SessionListItem) => void
@@ -147,22 +144,8 @@ export const SessionRow = memo(function SessionRow({
   const resolvedStatus = resolveMascotStatus(status, busy)
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const acpBadge = acpRowBadgeLabel(item)
-  const worktreeMeta = showWorktree && !iconRail ? resolveSessionWorktreeMeta(item.project) : null
-  const worktreeLabel = worktreeMeta?.isWorktree ? worktreeMeta.worktreeLabel : undefined
-  const worktreeTooltip = worktreeLabel
-    ? [
-        worktreeMeta?.branch && worktreeMeta.worktreeName && worktreeMeta.branch !== worktreeMeta.worktreeName
-          ? `${worktreeMeta.branch} (${worktreeMeta.worktreeName})`
-          : worktreeLabel,
-        item.project?.path?.trim() || '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : undefined
   const label = (
-    <span className={`sidebar-label min-w-0 flex-1 truncate font-medium${worktreeLabel ? ' leading-[18px]' : ''}`}>
-      {displayTitle}
-    </span>
+    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
   )
   const timeNode =
     resolvedStatus === 'waiting' ? (
@@ -191,34 +174,12 @@ export const SessionRow = memo(function SessionRow({
         {timeLabel}
       </span>
     ) : null
-  const rowContent = worktreeLabel ? (
-    <span className="sidebar-session-text flex min-w-0 flex-1 flex-col justify-center">
-      <span className="flex min-w-0 items-center gap-1.5">
-        {label}
-        {timeNode}
-      </span>
-      <span
-        className="sidebar-worktree-sub flex min-w-0 items-center gap-1 text-[11px] leading-[14px] text-(--biu-color-text-subtle)"
-        data-testid="sidebar-session-worktree"
-        data-worktree-name={worktreeMeta?.worktreeName ?? ''}
-        data-worktree-branch={worktreeMeta?.branch ?? ''}
-        title={worktreeTooltip}
-      >
-        <GitWorktreeGlyph />
-        <span className="min-w-0 truncate">{worktreeLabel}</span>
-      </span>
-    </span>
-  ) : (
-    <>
-      {label}
-      {timeNode}
-    </>
-  )
   const mascotSize = iconRail ? 18 : 16
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
-      {rowContent}
+      {label}
+      {timeNode}
     </button>
   ) : canExpand && onToggleExpand ? (
     <SidebarRowMain>
@@ -263,7 +224,8 @@ export const SessionRow = memo(function SessionRow({
         data-dock-tip={displayTitle}
         data-dock-tip-at="e"
       >
-        {rowContent}
+        {label}
+        {timeNode}
       </Link>
     </SidebarRowMain>
   ) : (
@@ -282,7 +244,8 @@ export const SessionRow = memo(function SessionRow({
       data-dock-tip={displayTitle}
     >
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
-      {rowContent}
+      {label}
+      {timeNode}
     </Link>
   )
   const handleOpenRuntimeTerminal = (event: MouseEvent<HTMLButtonElement>) => {
@@ -371,7 +334,6 @@ export const SessionRow = memo(function SessionRow({
           'data-biu-path': `/agents/${item.id}`,
           'data-biu-label': displayTitle,
           'data-agent-status': resolvedStatus,
-          ...(worktreeLabel ? { 'data-has-worktree': 'true' } : {}),
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
         }}
@@ -432,6 +394,26 @@ export const GroupFoldGlyph = memo(function GroupFoldGlyph({
         )}
       </span>
       <span className="sidebar-group-fold-chevron">{chevron}</span>
+    </span>
+  )
+})
+
+/** 二级 worktree 目录头的「分叉图标 + 折叠箭头」：与一级目录图标尺寸/交互风格一致。 */
+export const WorktreeFoldGlyph = memo(function WorktreeFoldGlyph({
+  collapsed,
+}: {
+  collapsed: boolean
+}) {
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        <GitWorktreeGlyph className={chromeIconClass()} />
+      </span>
+      <span className="sidebar-group-fold-chevron">
+        <ChevronRightIcon
+          className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+        />
+      </span>
     </span>
   )
 })
