@@ -62,24 +62,11 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   const peekRef = useRef(false)
   const hideRef = useRef<number | null>(null)
   const [peek, setPeek] = useState(false)
-  const prevVisibleRef = useRef(visible)
-  const [entering, setEntering] = useState(false)
 
   useLayoutEffect(() => {
     onWidthChangeRef.current = onWidthChange
     onWidthLiveRef.current = onWidthLive
   })
-
-  useLayoutEffect(() => {
-    const wasVisible = prevVisibleRef.current
-    prevVisibleRef.current = visible
-    if (!wasVisible && visible) {
-      setEntering(true)
-      const timer = window.setTimeout(() => setEntering(false), 220)
-      return () => window.clearTimeout(timer)
-    }
-    if (!visible) setEntering(false)
-  }, [visible])
 
   useEffect(() => {
     return () => {
@@ -104,22 +91,23 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
     }
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onUp, true)
       dragCleanupRef.current = null
       document.body.style.removeProperty('cursor')
       document.body.style.removeProperty('user-select')
     }
     const onUp = () => {
       const drag = dragRef.current
+      if (!drag) return
       dragRef.current = null
       cleanup()
-      if (drag && onWidthLiveRef.current) onWidthChangeRef.current?.(drag.last)
+      if (onWidthLiveRef.current) onWidthChangeRef.current?.(drag.last)
     }
     dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onUp, true)
   }
 
   useEffect(() => {
@@ -207,10 +195,9 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
       {visible || drawerOpen ? null : <div className="sidebar-edge-hot" data-testid="sidebar-edge-hot" aria-hidden />}
       {effectiveNarrow ? <RailHoverTip hostRef={hostRef} /> : null}
     <aside
-      className={`app-side-bar min-h-0 flex-col border-r border-(--biu-color-border) bg-(--biu-color-bg-subtle)${effectiveNarrow ? ' is-narrow overflow-visible' : ' overflow-hidden'}${drawerOpen ? ' is-drawer flex' : visible ? (entering ? ' flex is-entering' : ' flex') : ' is-closed flex'}`}
+      className={`app-side-bar min-h-0 flex-col border-r border-(--biu-color-border) bg-(--biu-color-bg-subtle)${effectiveNarrow ? ' is-narrow overflow-visible' : ' overflow-hidden'}${drawerOpen ? ' is-drawer flex' : visible ? ' flex' : ' is-closed flex'}`}
       aria-hidden={!effectiveVisible}
       data-testid={testId}
-      onAnimationEnd={() => setEntering(false)}
     >
       {onWidthChange && !narrow && !drawerOpen && visible ? (
         <div

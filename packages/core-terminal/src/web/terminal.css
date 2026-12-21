@@ -247,6 +247,7 @@
   box-sizing: border-box;
   padding: 10px 0 12px;
   overflow: hidden;
+  contain: strict;
   background: var(--biu-color-bg);
 }
 

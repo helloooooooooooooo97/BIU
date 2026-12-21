@@ -6,6 +6,9 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 
 const mockApiJson = vi.hoisted(() => vi.fn())
+const mockResolveWorkspaceWsUrl = vi.hoisted(() =>
+  vi.fn(async (path: string) => `ws://localhost${path}`),
+)
 const mockFitFn = vi.hoisted(() => vi.fn())
 const mockTerminalState = vi.hoisted(() => ({
   instances: [] as Array<{
@@ -13,6 +16,9 @@ const mockTerminalState = vi.hoisted(() => ({
     rows: number
     options: Record<string, unknown>
     focus: ReturnType<typeof vi.fn>
+    write: ReturnType<typeof vi.fn>
+    reset: ReturnType<typeof vi.fn>
+    clear: ReturnType<typeof vi.fn>
   }>,
   nextFitCols: 80,
   nextFitRows: 24,
@@ -24,7 +30,7 @@ vi.mock('@biu/web-client/api-client', async (importOriginal) => ({
 }))
 
 vi.mock('@biu/web-client/workspace-transport', () => ({
-  resolveWorkspaceWsUrl: vi.fn(async () => 'ws://localhost/ws/terminal?id=test'),
+  resolveWorkspaceWsUrl: mockResolveWorkspaceWsUrl,
 }))
 
 vi.mock('@xterm/xterm', () => ({
@@ -34,6 +40,11 @@ vi.mock('@xterm/xterm', () => ({
     options: Record<string, unknown> = {}
     buffer = { active: { viewportY: 0, baseY: 0 } }
     focus = vi.fn()
+    write = vi.fn((_data: string | Uint8Array, cb?: () => void) => {
+      cb?.()
+    })
+    reset = vi.fn()
+    clear = vi.fn()
     constructor(opts?: Record<string, unknown>) {
       this.options = opts ? { ...opts } : {}
       mockTerminalState.instances.push(this)
@@ -46,9 +57,6 @@ vi.mock('@xterm/xterm', () => ({
     onScroll() {
       return { dispose() {} }
     }
-    clear() {}
-    reset() {}
-    write() {}
     dispose() {}
   },
 }))
@@ -71,6 +79,9 @@ vi.mock('@xterm/addon-web-links', () => ({
 }))
 
 import {
+  RESIZING_SPLIT_SELECTOR,
+  TERMINAL_BIN_TAG_OUTPUT,
+  TERMINAL_BIN_TAG_REPLAY,
   TERMINAL_FONT_SIZE,
   TERMINAL_LINE_HEIGHT,
   TERMINAL_SCROLLBACK,
@@ -79,16 +90,24 @@ import {
   readTerminalThemeMode,
   resolveTerminalFontFamily,
 } from './terminal-canvas.tsx'
+import { terminalFitScheduler } from './terminal-fit-scheduler.ts'
+import { terminalWebGLPool } from './terminal-webgl-pool.ts'
+import { resetLayoutPhaseForTests } from './terminal-write-queue.ts'
 
 afterEach(() => {
   vi.useRealTimers()
   cleanup()
+  terminalFitScheduler.resetForTests()
+  terminalWebGLPool.disposeAll()
+  resetLayoutPhaseForTests()
   mockApiJson.mockReset()
+  mockResolveWorkspaceWsUrl.mockClear()
   mockFitFn.mockReset()
   mockTerminalState.instances.length = 0
   mockTerminalState.nextFitCols = 80
   mockTerminalState.nextFitRows = 24
   document.documentElement.style.removeProperty('--font-mono')
+  document.documentElement.classList.remove('is-resizing', 'is-split-resizing', 'is-window-resizing')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -234,15 +253,21 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     class ControllableWebSocket {
       static OPEN = 1
       readyState = 0
+      binaryType = 'blob'
+      url: string
       onopen: (() => void) | null = null
       onmessage: ((e: MessageEvent) => void) | null = null
       onclose: ((e: CloseEvent) => void) | null = null
-      constructor(_url: string) {
+      constructor(url: string) {
+        this.url = url
         sockets.push(this)
       }
       open() {
         this.readyState = ControllableWebSocket.OPEN
         this.onopen?.()
+      }
+      emitMessage(data: unknown) {
+        this.onmessage?.({ data } as MessageEvent)
       }
       closeWithCode(code: number) {
         this.readyState = 3
@@ -342,10 +367,14 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     expect(mockFitFn).not.toHaveBeenCalled()
     expect(resizeFrames()).toEqual([])
 
-    // End split drag: flushes ONCE
+    // End split drag: does NOT block pointerup synchronously; flushes ONCE on next rAF
     act(() => {
       stageWrap.classList.remove('is-split-resizing')
       window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+    })
+    expect(mockFitFn).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(20)
     })
     expect(mockFitFn).toHaveBeenCalledTimes(1)
     expect(resizeFrames()).toEqual([{ type: 'resize', cols: 110, rows: 32 }])
@@ -353,6 +382,7 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     // Subsequent resize-end with clean dirty flag is a no-op
     act(() => {
       window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+      vi.advanceTimersByTime(20)
     })
     expect(mockFitFn).toHaveBeenCalledTimes(1)
     expect(resizeFrames()).toHaveLength(1)
@@ -374,9 +404,33 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     act(() => {
       stageWrap.classList.remove('is-resizing')
       window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+      vi.advanceTimersByTime(20)
     })
     expect(mockFitFn).toHaveBeenCalledTimes(1)
     expect(resizeFrames()).toEqual([{ type: 'resize', cols: 95, rows: 28 }])
+
+    // 3) Window resize freeze (.is-window-resizing)
+    expect(RESIZING_SPLIT_SELECTOR).toContain('.is-window-resizing')
+    mockFitFn.mockClear()
+    sentFrames.length = 0
+    stageWrap.classList.add('is-window-resizing')
+    mockTerminalState.nextFitCols = 102
+    mockTerminalState.nextFitRows = 30
+
+    act(() => {
+      triggerResize()
+      vi.advanceTimersByTime(250)
+    })
+    expect(mockFitFn).not.toHaveBeenCalled()
+    expect(resizeFrames()).toEqual([])
+
+    act(() => {
+      stageWrap.classList.remove('is-window-resizing')
+      window.dispatchEvent(new CustomEvent('biu:layout-phase', { detail: { phase: 'settled' } }))
+      vi.advanceTimersByTime(20)
+    })
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 102, rows: 30 }])
   })
 
   test('skips fit() & WS resize while inactive/hidden (.inspector-stage-pane:not(.is-active)) until activated', async () => {
@@ -509,6 +563,82 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     })
     expect(resizeFrames()).toEqual([{ type: 'resize', cols: 120, rows: 40 }])
   })
+  test('connects to /ws/terminal?id=<id>&bin=1 with arraybuffer binaryType and handles binary + JSON frames', async () => {
+    vi.useFakeTimers()
+    const { sockets } = setupResizeAndWsHarness()
+    const onStateChange = vi.fn()
+    const onSessionMeta = vi.fn()
+    const onRemoteTitle = vi.fn()
+
+    render(
+      createElement(TerminalCanvas, {
+        sessionId: 'bin-session-1',
+        active: true,
+        consumeInitialCommand: () => undefined,
+        onStateChange,
+        onSessionMeta,
+        onRemoteTitle,
+        onRegisterControls: vi.fn(),
+      }),
+    )
+
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    expect(mockResolveWorkspaceWsUrl).toHaveBeenCalledWith(
+      '/ws/terminal?id=bin-session-1&bin=1',
+      expect.any(Object),
+    )
+    expect(sockets).toHaveLength(1)
+    const sock = sockets[0]!
+    expect(sock.binaryType).toBe('arraybuffer')
+    const term = mockTerminalState.instances[0]!
+
+    act(() => {
+      sock.open()
+    })
+
+    // Binary replay (0x02) resets terminal and writes Uint8Array payload on next rAF
+    const encoder = new TextEncoder()
+    const replayPayload = encoder.encode('replay-banner')
+    const replayBuf = new Uint8Array(1 + replayPayload.byteLength)
+    replayBuf[0] = TERMINAL_BIN_TAG_REPLAY
+    replayBuf.set(replayPayload, 1)
+
+    act(() => {
+      sock.emitMessage(replayBuf.buffer)
+      vi.advanceTimersByTime(20)
+    })
+    expect(term.reset).toHaveBeenCalledTimes(1)
+    expect(term.write).toHaveBeenCalledTimes(1)
+    expect(new TextDecoder().decode(term.write.mock.calls[0]![0] as Uint8Array)).toBe('replay-banner')
+
+    // Binary output (0x01) enqueues Uint8Array payload
+    const outPayload = encoder.encode('hello-bin')
+    const outBuf = new Uint8Array(1 + outPayload.byteLength)
+    outBuf[0] = TERMINAL_BIN_TAG_OUTPUT
+    outBuf.set(outPayload, 1)
+
+    act(() => {
+      sock.emitMessage(outBuf.buffer)
+      vi.advanceTimersByTime(20)
+    })
+    expect(term.write).toHaveBeenCalledTimes(2)
+    expect(new TextDecoder().decode(term.write.mock.calls[1]![0] as Uint8Array)).toBe('hello-bin')
+
+    // JSON text fallback & control frames (title, output, pong, exit) still work
+    act(() => {
+      sock.emitMessage(JSON.stringify({ type: 'title', title: 'Updated Title' }))
+      sock.emitMessage(JSON.stringify({ type: 'pong' }))
+      sock.emitMessage(JSON.stringify({ type: 'output', data: 'json-fallback' }))
+      vi.advanceTimersByTime(20)
+      sock.emitMessage(JSON.stringify({ type: 'exit', exitCode: 0 }))
+    })
+    expect(onRemoteTitle).toHaveBeenCalledWith('Updated Title')
+    expect(term.write.mock.calls[2]![0]).toBe('json-fallback')
+    expect(onStateChange).toHaveBeenCalledWith('exited', 0)
+  })
 })
 
 describe('terminal light mode, scrollbar flush-right layout, and image paste', () => {
@@ -528,10 +658,11 @@ describe('terminal light mode, scrollbar flush-right layout, and image paste', (
     root.classList.remove('dark', 'light')
   })
 
-  test('terminal.css keeps horizontal padding on .xterm and pins .xterm-scrollable-element static so scrollbar sits flush right', () => {
+  test('terminal.css keeps horizontal padding on .xterm, contain: strict on stage, and pins .xterm-scrollable-element static so scrollbar sits flush right', () => {
     const cssPath = resolve(process.cwd(), 'packages/core-terminal/src/web/terminal.css')
     const css = readFileSync(cssPath, 'utf8')
     expect(css).toMatch(/\.biu-terminal-stage\s*\{[^}]*padding:\s*10px\s+0\s+12px;/)
+    expect(css).toMatch(/\.biu-terminal-stage\s*\{[^}]*contain:\s*strict;/)
     expect(css).toMatch(/\.biu-terminal-xterm-host\s+\.xterm\s*\{[^}]*padding:\s*0\s+var\(--biu-pad-page,\s*24px\);/)
     expect(css).toMatch(/\.biu-terminal-xterm-host\s+\.xterm\s+\.xterm-scrollable-element\s*\{[^}]*position:\s*static\s*!important;/)
   })

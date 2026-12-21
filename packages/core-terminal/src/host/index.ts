@@ -117,6 +117,19 @@ interface AgentLoopLookupService {
   disposeAcpSession?: (agentId: string) => boolean | void
 }
 
+export const TERMINAL_WS_BIN_TAG_OUTPUT = 0x01
+export const TERMINAL_WS_BIN_TAG_REPLAY = 0x02
+
+export function encodeTerminalBinaryFrame(tag: number, data: string): Buffer {
+  const byteLength = Buffer.byteLength(data, 'utf8')
+  const buf = Buffer.allocUnsafe(1 + byteLength)
+  buf[0] = tag & 0xff
+  if (byteLength > 0) {
+    buf.write(data, 1, byteLength, 'utf8')
+  }
+  return buf
+}
+
 function sendWsFrame(socket: WebSocket, frame: TerminalServerFrame): void {
   if (socket.readyState !== socket.OPEN) return
   try {
@@ -126,12 +139,23 @@ function sendWsFrame(socket: WebSocket, frame: TerminalServerFrame): void {
   }
 }
 
-function parseQuerySessionId(request: IncomingMessage): string {
+function sendWsBinaryFrame(socket: WebSocket, tag: number, data: string): void {
+  if (socket.readyState !== socket.OPEN) return
+  try {
+    socket.send(encodeTerminalBinaryFrame(tag, data))
+  } catch {
+    /* ignore broken socket */
+  }
+}
+
+function parseWsQueryParams(request: IncomingMessage): { sessionId: string; binaryMode: boolean } {
   try {
     const url = new URL(request.url ?? '', 'http://localhost')
-    return url.searchParams.get('id')?.trim() ?? ''
+    const sessionId = url.searchParams.get('id')?.trim() ?? ''
+    const binaryMode = url.searchParams.get('bin') === '1'
+    return { sessionId, binaryMode }
   } catch {
-    return ''
+    return { sessionId: '', binaryMode: false }
   }
 }
 
@@ -940,7 +964,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       socket.close(4403, 'terminal_desktop_only')
       return
     }
-    const sessionId = parseQuerySessionId(request)
+    const { sessionId, binaryMode } = parseWsQueryParams(request)
     if (!sessionId) {
       socket.close(4400, 'missing_session_id')
       return
@@ -988,7 +1012,11 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       .attach(sessionId, (event) => {
         if (closed) return
         if (event.type === 'output') {
-          sendWsFrame(socket, { type: 'output', data: event.data })
+          if (binaryMode) {
+            sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_OUTPUT, event.data)
+          } else {
+            sendWsFrame(socket, { type: 'output', data: event.data })
+          }
         } else if (event.type === 'title') {
           sendWsFrame(socket, { type: 'title', title: event.title })
         } else if (event.type === 'exit') {
@@ -1007,7 +1035,11 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         detachFn = attached.detach
         sendWsFrame(socket, { type: 'ready', session: attached.session })
         if (attached.replay) {
-          sendWsFrame(socket, { type: 'replay', data: attached.replay })
+          if (binaryMode) {
+            sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_REPLAY, attached.replay)
+          } else {
+            sendWsFrame(socket, { type: 'replay', data: attached.replay })
+          }
         }
         if (attached.session.exited) {
           sendWsFrame(socket, { type: 'exit', exitCode: attached.session.exitCode ?? 0 })

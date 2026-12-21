@@ -16,6 +16,7 @@ import {
   snapshotInspectorDbPaths,
 } from '../data-bridge.ts'
 import { nextRepeatableTabId, slotTabId } from '../inspector-panels.ts'
+import { sharedLayoutPhaseController } from '../shell-layout-engine.ts'
 import { readLayout } from '../theme.ts'
 import {
   WORKBENCH_CATALOG_TAB_ID,
@@ -99,22 +100,23 @@ export function useWorkbenchActions({
       }
       const cleanup = () => {
         window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
-        window.removeEventListener('pointercancel', onUp)
+        window.removeEventListener('pointerup', onUp, true)
+        window.removeEventListener('pointercancel', onUp, true)
         dragCleanupRef.current = null
         document.body.style.removeProperty('cursor')
         document.body.style.removeProperty('user-select')
       }
       const onUp = () => {
         const drag = dragRef.current
+        if (!drag) return
         dragRef.current = null
         cleanup()
-        if (drag && onWidthLiveRef.current) onWidthChangeRef.current(drag.last)
+        if (onWidthLiveRef.current) onWidthChangeRef.current(drag.last)
       }
       dragCleanupRef.current = cleanup
       window.addEventListener('pointermove', onMove)
-      window.addEventListener('pointerup', onUp)
-      window.addEventListener('pointercancel', onUp)
+      window.addEventListener('pointerup', onUp, true)
+      window.addEventListener('pointercancel', onUp, true)
     },
     [width],
   )
@@ -338,6 +340,14 @@ export function useWorkbenchActions({
   const splitStageRef = useRef<HTMLDivElement>(null)
   const liveSplitTreeRef = useRef<SplitNode>(splitTree)
 
+  useEffect(() => {
+    return () => {
+      if (sharedLayoutPhaseController.isKindActive('split')) {
+        sharedLayoutPhaseController.end('split', splitStageRef.current)
+      }
+    }
+  }, [])
+
   const handleSplitRatioChange = useCallback(
     (branchId: string, ratio: number) => {
       const nextTree = layoutStore.getState().setSplitRatio(branchId, ratio)
@@ -346,13 +356,14 @@ export function useWorkbenchActions({
         emitOpened: false,
         persist: true,
       })
+      sharedLayoutPhaseController.scheduleLayoutSettled()
     },
     [layoutStore],
   )
 
   const handleSplitResizeStart = useCallback(() => {
     liveSplitTreeRef.current = layoutStore.getState().splitTree
-    splitStageRef.current?.classList.add('is-split-resizing')
+    sharedLayoutPhaseController.begin('split', splitStageRef.current)
   }, [layoutStore])
 
   const handleSplitRatioLive = useCallback((branchId: string, ratio: number) => {
@@ -364,7 +375,6 @@ export function useWorkbenchActions({
 
   const handleSplitResizeEnd = useCallback(
     (branchId?: string, ratio?: number) => {
-      splitStageRef.current?.classList.remove('is-split-resizing')
       let nextTree = liveSplitTreeRef.current
       if (branchId && typeof ratio === 'number' && Number.isFinite(ratio)) {
         nextTree = setSplitRatio(nextTree, branchId, ratio)
@@ -375,7 +385,9 @@ export function useWorkbenchActions({
         persist: true,
       })
       writeStoredSplitTree(contextKeyRef.current, nextTree)
-      emitAppEvent('biu:split-resize-end')
+      if (!sharedLayoutPhaseController.end('split', splitStageRef.current)) {
+        sharedLayoutPhaseController.scheduleLayoutSettled()
+      }
     },
     [contextKeyRef, layoutStore],
   )
