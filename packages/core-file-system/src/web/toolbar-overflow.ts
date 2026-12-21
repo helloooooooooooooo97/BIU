@@ -94,17 +94,28 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     if (!node) return
     let raf = 0
     let deferredByResize = false
+    let hasMeasured = false
+    let dirtyWhileHidden = false
     const run = () => {
       raf = 0
       if (!node.isConnected) return
+      if (isElementInInactivePane(node)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(node)) {
         deferredByResize = true
         return
       }
+      hasMeasured = true
+      dirtyWhileHidden = false
       fitToolbarTools(node)
     }
     const schedule = () => {
-      if (isElementInInactivePane(node)) return
+      if (isElementInInactivePane(node)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(node)) {
         deferredByResize = true
         return
@@ -127,13 +138,20 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     left?.addEventListener('transitioncancel', onTransformEnd)
     const mutation = new MutationObserver(schedule)
     mutation.observe(node, { childList: true, subtree: true, characterData: true })
-    const stopPaneActive = observePaneActive(node, schedule)
+    const stopPaneActive = observePaneActive(node, () => {
+      if (!hasMeasured || dirtyWhileHidden) schedule()
+    })
     const stopResizeEnd = subscribeSplitResizeEnd(() => {
       if (!deferredByResize) return
       deferredByResize = false
       schedule()
     })
-    fitToolbarTools(node)
+    if (isElementInInactivePane(node)) {
+      dirtyWhileHidden = true
+    } else {
+      hasMeasured = true
+      fitToolbarTools(node)
+    }
     cleanup.current = () => {
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
       raf = 0

@@ -153,3 +153,34 @@ test('DockHoverTip mounts a single active listener across multiple keep-alive br
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
   }
 })
+
+test('DatabaseInspectorBrowse, CollectionBrowser, and DataOverview are memoized against tab-switch prop churn', async () => {
+  const [{ DatabaseInspectorBrowse }, { CollectionBrowser }, { DataOverview }] = await Promise.all([
+    import('./inspector-database.tsx'),
+    import('./browser.tsx'),
+    import('./data-overview.tsx'),
+  ])
+  const memoSymbol = Symbol.for('react.memo')
+  assert.equal((DatabaseInspectorBrowse as unknown as { $$typeof?: symbol }).$$typeof, memoSymbol)
+  assert.equal((CollectionBrowser as unknown as { $$typeof?: symbol }).$$typeof, memoSymbol)
+  assert.equal((DataOverview as unknown as { $$typeof?: symbol }).$$typeof, memoSymbol)
+
+  const compare = (
+    DatabaseInspectorBrowse as unknown as { compare?: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean }
+  ).compare
+  assert.equal(typeof compare, 'function')
+  assert.equal(
+    compare?.(
+      { paneId: 'database:/pages', seedCollection: '/pages', active: false, focused: false },
+      { paneId: 'database:/pages', seedCollection: '/pages', active: true, focused: true },
+    ),
+    true,
+  )
+  assert.equal(
+    compare?.(
+      { paneId: 'database:/pages', seedCollection: '/pages', active: true },
+      { paneId: 'database:/agents', seedCollection: '/agents', active: true },
+    ),
+    false,
+  )
+})

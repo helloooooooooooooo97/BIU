@@ -16,7 +16,7 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     const page = wrap?.closest('.fsdb-page-db-block') ? null : tableVertScroller(wrap ?? null)
     if (!table || !wrap || !toolbar || !page) return
     const host = document.createElement('div'); host.className = 'fsdb-pinned-head-host'; toolbar.append(host)
-    let pinned = false, frame = 0, deferredByResize = false
+    let pinned = false, frame = 0, deferredByResize = false, hasMeasured = false, dirtyWhileHidden = false
     let start = Infinity, end = Infinity
     let cached: PinnedHeadLayout | null = null
     const update = () => {
@@ -32,11 +32,16 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     }
     const measure = () => {
       frame = 0
-      if (isElementInInactivePane(table)) return
+      if (isElementInInactivePane(table)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (!pinned && isElementInResizingSplit(table)) {
         deferredByResize = true
         return
       }
+      hasMeasured = true
+      dirtyWhileHidden = false
       const rect = table.getBoundingClientRect(), pageRect = page.getBoundingClientRect(), bounds = wrap.getBoundingClientRect()
       const toolbarRect = toolbar.getBoundingClientRect(), height = table.tHead?.offsetHeight ?? 0
       const top = rect.top - pageRect.top - page.clientTop + page.scrollTop
@@ -48,7 +53,10 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
       update()
     }
     const schedule = () => {
-      if (isElementInInactivePane(table)) return
+      if (isElementInInactivePane(table)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (!pinned && isElementInResizingSplit(table)) {
         deferredByResize = true
         return
@@ -61,7 +69,9 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     }
     const observer = new ResizeObserver(schedule)
     for (const node of [page, wrap, table, toolbar, table.tHead, page.querySelector(':scope > .app-pane-in')]) if (node) observer.observe(node)
-    const stopPaneActive = observePaneActive(table, schedule)
+    const stopPaneActive = observePaneActive(table, () => {
+      if (!hasMeasured || dirtyWhileHidden) schedule()
+    })
     const stopResizeEnd = subscribeSplitResizeEnd(() => {
       if (!deferredByResize) return
       deferredByResize = false

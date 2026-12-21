@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
@@ -200,6 +200,28 @@ function hrefForInspectorCrumb(target: CrumbTarget, useViaData = false) {
   return pathForCrumbTarget(target)
 }
 
+function parseInspectorRoute(
+  href: string,
+  viaData = false,
+): { collection: string; viewId?: string; recordId?: string; viaData: boolean } {
+  const pathname = href.split('?')[0] || href
+  const parsed = parseAppPath(pathname, [DATA_MODULE])
+  const collection = parsed.kind === 'collection-view' || parsed.kind === 'record' ? parsed.collection : ''
+  const urlViewId =
+    parsed.kind === 'collection-view' || parsed.kind === 'record' ? parsed.viewId : undefined
+  const recordId = parsed.kind === 'record' ? parsed.recordId : undefined
+  // 视图外直接打开的记录（URL 不带 view/<viewId>）不归属任何视图，不回退到上次活跃视图。
+  const detachedRecord = Boolean(recordId && !urlViewId)
+  const resolvedView = collection && !detachedRecord ? viewForPath(collection, urlViewId) : null
+  const activeViewId = detachedRecord ? undefined : (resolvedView?.id ?? urlViewId)
+  // 只有从「全部数据」打开的无 viewId 记录 URL 才沿用「全部数据」面包屑；
+  // 明确带 view/<viewId> 的记录（如从「攻击数据」打开）或集合列表页本身不受全局 viaData 标志影响。
+  const effectiveViaData = Boolean(
+    viaData && collection && collection !== DATA_COLLECTION_PATH && recordId && !urlViewId,
+  )
+  return { collection, viewId: activeViewId, recordId, viaData: effectiveViaData }
+}
+
 function crumbsForRoute(
   href: string,
   tables: CollectionInfo[],
@@ -365,6 +387,10 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   const agentWorking = useInspectorAgentWorking(parsedRoute.collection || seedCollection || '')
   const crumbRef = useRef<HTMLElement>(null)
   const tabRef = useRef<HTMLDivElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  useEffect(() => {
+    if (!active) setMenuOpen(false)
+  }, [active])
   const tick = useViewTick(parsedRoute.collection, parsedRoute.recordId)
   // 未激活的 Inspector 标签页在点击前不会挂载正文编辑器；若其记录标题尚未进缓存，主动拉一次轻量元数据补齐面包屑名称。
   useEffect(() => {
@@ -393,9 +419,10 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
         hydratedTabRecords.delete(key)
       })
   }, [parsedRoute.collection, parsedRoute.recordId, tick])
+  const fullCrumbs = Boolean(active && menuOpen)
   const { crumbs, viaData: effectiveViaData } = useMemo(
-    () => (locale ? crumbsForRoute(inspectorPath, tables, viaData, !active, tick) : { crumbs: [], viaData }),
-    [active, inspectorPath, locale, tables, tick, viaData],
+    () => (locale ? crumbsForRoute(inspectorPath, tables, viaData, !fullCrumbs, tick) : { crumbs: [], viaData }),
+    [fullCrumbs, inspectorPath, locale, tables, tick, viaData],
   )
   const leaf = crumbs.at(-1)
   const leafChoice = leaf?.choices.find((item) => item.id === leaf.id)
@@ -507,6 +534,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           crumbs={crumbs}
           onActivate={onActivate}
           allowMenu={Boolean(active)}
+          onMenuOpenChange={setMenuOpen}
           lockRootCrumb
           onPick={(target) => {
             onActivate?.()
@@ -544,7 +572,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   )
 })
 
-export function DatabaseInspectorBrowse(props: SlotProps) {
+export const DatabaseInspectorBrowse = memo(function DatabaseInspectorBrowse(props: SlotProps) {
   const t = useT(FS_NAMESPACE)
   const extra = props as SlotProps & { paneId?: unknown; seedCollection?: unknown }
   const id = paneOf(extra)
@@ -558,7 +586,10 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
   const agentWorking = useInspectorAgentWorking(seedOf(extra) || '')
   const { pathname, search } = splitHref(inspectorPath)
   const viaData = useSyncExternalStore(subscribeViaDataCrumbs, viaDataCrumbsOn, () => false)
-  const { collection, viewId, recordId, viaData: effectiveViaData } = crumbsForRoute(pathname, tables, viaData)
+  const { collection, viewId, recordId, viaData: effectiveViaData } = useMemo(
+    () => parseInspectorRoute(pathname, viaData),
+    [pathname, viaData],
+  )
   const currentPath = collection
   useViewTick(currentPath, recordId ?? '')
   const chrome = useSyncExternalStore(
@@ -566,14 +597,100 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
     () => (currentPath ? ui?.chrome(currentPath) ?? EMPTY_CHROME : EMPTY_CHROME),
     () => (currentPath ? ui?.chrome(currentPath) ?? EMPTY_CHROME : EMPTY_CHROME),
   )
-  const lockedFilters = chrome.lockedFiltersFromSearch?.(search) ?? EMPTY_FILTERS
-  const table = tables.find((item) => item.path === currentPath)
+  const lockedFilters = useMemo(
+    () => chrome.lockedFiltersFromSearch?.(search) ?? EMPTY_FILTERS,
+    [chrome, search],
+  )
+  const table = useMemo(() => tables.find((item) => item.path === currentPath), [tables, currentPath])
   const title = table ? tableLabel(table) : t('inspector.dataLabel')
   const liveWorking = useInspectorAgentWorking(currentPath)
   useEffect(() => {
     ensureFsdbStyle()
     preloadInspectorBrowserChunks()
   }, [])
+
+  const handleOverviewOpenTable = useCallback(
+    (path: string, nextViewId?: string, opts?: { newTab?: boolean; split?: 'right' }) => {
+      const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
+      if (opts?.split === 'right') {
+        showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
+        return
+      }
+      if (opts?.newTab) {
+        showInInspector(path, href, { newTab: true, sourcePaneId: id })
+        return
+      }
+      setInspectorDbPath(id, href)
+    },
+    [id],
+  )
+  const handleOverviewOpenView = useCallback(
+    (nextViewId: string) => setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, nextViewId)),
+    [id],
+  )
+  const handleOverviewOpenRecord = useCallback(
+    (path: string, view: { id: string }, recordIdNext: string) => {
+      setInspectorDbPath(id, databaseRecordPath(path, recordIdNext, view.id))
+    },
+    [id],
+  )
+  const handleOverviewCrumbTarget = useCallback(
+    (target: CrumbTarget) => goInspector(id, target),
+    [id],
+  )
+
+  const handleBrowserOpenTable = useCallback(
+    (path: string, nextViewId?: string, opts?: { newTab?: boolean; split?: 'right' }) => {
+      if (path !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
+      const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
+      if (opts?.split === 'right') {
+        showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
+        return
+      }
+      if (opts?.newTab) {
+        showInInspector(path, href, { newTab: true, sourcePaneId: id })
+        return
+      }
+      setInspectorDbPath(id, href)
+    },
+    [id],
+  )
+  const handleBrowserOpenView = useCallback(
+    (nextViewId: string) => {
+      if (currentPath !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
+      setInspectorDbPath(id, databaseViewPath(currentPath, nextViewId))
+    },
+    [currentPath, id],
+  )
+  const handleBrowserOpenRecord = useCallback(
+    (recordIdNext: string, nextViewId?: string | null, nextCollection?: string) => {
+      setInspectorDbPath(
+        id,
+        databaseRecordPath(nextCollection ?? currentPath, recordIdNext, nextViewId ?? viewId),
+      )
+    },
+    [currentPath, id, viewId],
+  )
+  const handleResolveViews = useCallback(
+    (path: string, user: Parameters<typeof viewsForRegisteredCollection>[2]) =>
+      viewsForRegisteredCollection(path, tables, user),
+    [tables],
+  )
+  const handleCloseRecord = useCallback(() => {
+    if (effectiveViaData) {
+      const dataViewId = viaDataViewId()
+      setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, dataViewId))
+      return
+    }
+    setInspectorDbPath(
+      id,
+      viewId ? databaseViewPath(currentPath, viewId) : databaseAllViewPath(currentPath),
+    )
+  }, [currentPath, effectiveViaData, id, viewId])
+  const handleBrowserCrumbTarget = useCallback(
+    (target: CrumbTarget) => goInspector(id, target, effectiveViaData),
+    [effectiveViaData, id],
+  )
 
   if (!currentPath) {
     return <p className="fsdb-inspector-empty">{t('inspector.noTables')}</p>
@@ -594,23 +711,10 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       tables={tables}
       routeViewId={viewId}
       routeRecordId={recordId ?? null}
-      onOpenTable={(path, nextViewId, opts) => {
-        const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
-        if (opts?.split === 'right') {
-          showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
-          return
-        }
-        if (opts?.newTab) {
-          showInInspector(path, href, { newTab: true, sourcePaneId: id })
-          return
-        }
-        setInspectorDbPath(id, href)
-      }}
-      onOpenView={(nextViewId) => setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, nextViewId))}
-      onOpenRecord={(path, view, recordIdNext) => {
-        setInspectorDbPath(id, databaseRecordPath(path, recordIdNext, view.id))
-      }}
-      onCrumbTarget={(target) => goInspector(id, target)}
+      onOpenTable={handleOverviewOpenTable}
+      onOpenView={handleOverviewOpenView}
+      onOpenRecord={handleOverviewOpenRecord}
+      onCrumbTarget={handleOverviewCrumbTarget}
     />
     ) : (
     <CollectionBrowser
@@ -625,46 +729,20 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       routeRecordId={recordId ?? null}
       routeViewId={viewId}
       crumbFromData={effectiveViaData}
-      onOpenTable={(path, nextViewId, opts) => {
-        if (path !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
-        const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
-        if (opts?.split === 'right') {
-          showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
-          return
-        }
-        if (opts?.newTab) {
-          showInInspector(path, href, { newTab: true, sourcePaneId: id })
-          return
-        }
-        setInspectorDbPath(id, href)
-      }}
-      onOpenView={(nextViewId) => {
-        if (currentPath !== DATA_COLLECTION_PATH) setViaDataCrumbs(false)
-        setInspectorDbPath(id, databaseViewPath(currentPath, nextViewId))
-      }}
-      onOpenRecord={(recordIdNext, nextViewId, nextCollection) => {
-        setInspectorDbPath(
-          id,
-          databaseRecordPath(nextCollection ?? currentPath, recordIdNext, nextViewId ?? viewId),
-        )
-      }}
-      resolveViews={(path, user) => viewsForRegisteredCollection(path, tables, user)}
-      onCloseRecord={() => {
-        if (effectiveViaData) {
-          const dataViewId = viaDataViewId()
-          setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, dataViewId))
-          return
-        }
-        setInspectorDbPath(
-          id,
-          viewId ? databaseViewPath(currentPath, viewId) : databaseAllViewPath(currentPath),
-        )
-      }}
-      onCrumbTarget={(target) => goInspector(id, target, effectiveViaData)}
+      onOpenTable={handleBrowserOpenTable}
+      onOpenView={handleBrowserOpenView}
+      onOpenRecord={handleBrowserOpenRecord}
+      resolveViews={handleResolveViews}
+      onCloseRecord={handleCloseRecord}
+      onCrumbTarget={handleBrowserCrumbTarget}
       inspectorPaneId={id}
     />
     )}
     </Suspense>
     </div>
   )
-}
+}, (prev, next) => {
+  const p = prev as SlotProps & { paneId?: unknown; seedCollection?: unknown }
+  const n = next as SlotProps & { paneId?: unknown; seedCollection?: unknown }
+  return p.paneId === n.paneId && p.seedCollection === n.seedCollection
+})

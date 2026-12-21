@@ -16,6 +16,7 @@ import type { SplitNode } from './workbench-split-tree.ts'
 import {
   DEFAULT_CUSTOM_WORKBENCH_ID,
   getCustomWorkbenchBind,
+  getWorkbenchState,
   resetWorkbenchStoreForTests,
   sameInspectorBind,
   saveCustomWorkbenchBind,
@@ -615,4 +616,46 @@ test('WorkbenchLeafStage memo stays intact for surviving leaves on close-leaf an
   expect(stageRenders.get('leaf-1')).toBe(1)
   expect(stageRenders.get('leaf-2')).toBe(1)
   expect(stageRenders.get('leaf-3')).toBe(1)
+})
+
+test('saveCustomWorkbenchBind skips workbenchStore snapshot updates when only active tab or focusedLeafId changes', () => {
+  const baseBind: SessionInspectorBind = {
+    tab: 'terminal::t1',
+    opened: ['terminal::t1', 'terminal::t2'],
+    pinned: [],
+    focusedLeafId: 'leaf-1',
+  }
+  saveCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID, baseBind, { syncRemote: false })
+  const stateBefore = getWorkbenchState()
+
+  // Pure active-tab switch: must NOT replace workbenchStore snapshot or clone workbenches for subscribers
+  saveCustomWorkbenchBind(
+    DEFAULT_CUSTOM_WORKBENCH_ID,
+    { ...baseBind, tab: 'terminal::t2' },
+    { syncRemote: false },
+  )
+  expect(getWorkbenchState()).toBe(stateBefore)
+  expect(getCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID)?.tab).toBe('terminal::t2')
+
+  // Pure focus switch: also must NOT replace workbenchStore snapshot
+  saveCustomWorkbenchBind(
+    DEFAULT_CUSTOM_WORKBENCH_ID,
+    { ...baseBind, tab: 'terminal::t2', focusedLeafId: 'leaf-2' },
+    { syncRemote: false },
+  )
+  expect(getWorkbenchState()).toBe(stateBefore)
+  expect(getCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID)?.focusedLeafId).toBe('leaf-2')
+
+  // Structural opened-tabs change DOES update the store snapshot
+  saveCustomWorkbenchBind(
+    DEFAULT_CUSTOM_WORKBENCH_ID,
+    { ...baseBind, tab: 'terminal::t3', opened: ['terminal::t1', 'terminal::t2', 'terminal::t3'] },
+    { syncRemote: false },
+  )
+  expect(getWorkbenchState()).not.toBe(stateBefore)
+  expect(getCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID)?.opened).toEqual([
+    'terminal::t1',
+    'terminal::t2',
+    'terminal::t3',
+  ])
 })

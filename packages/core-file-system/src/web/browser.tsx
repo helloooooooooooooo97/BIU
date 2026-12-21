@@ -57,7 +57,7 @@ const LockedListHeader = memo(
 const EMPTY_TABLES: CollectionInfo[] = []
 const EMPTY_COL_WINDOW: TableColumnSlice = { pin: 0, start: 0, end: 0, padLeft: 0, padRight: 0 }
 
-export function CollectionBrowser(props: CollectionBrowserProps) {
+export const CollectionBrowser = memo(function CollectionBrowser(props: CollectionBrowserProps) {
   const {
     collectionPath,
     chrome,
@@ -337,4 +337,4 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
       ) : null}
     </div>
   )
-}
+})

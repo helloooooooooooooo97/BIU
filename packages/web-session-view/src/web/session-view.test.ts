@@ -2473,3 +2473,61 @@ test('back-to-back Host agent/state revisions transition cleanly between working
   assert.equal(view.get().agentStates.s1, undefined)
   assert.equal(isAgentBusy('s1'), false)
 })
+
+test('patchInspector coalesces rapid tab switches on the active session without cloning state.sessions', async () => {
+  const patchCalls: Array<{ url: string; body: unknown }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method === 'PATCH' && url.includes('/api/agents/')) {
+      patchCalls.push({ url, body: init.body ? JSON.parse(String(init.body)) : null })
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes('/api/agents/s1')) {
+      return new Response(
+        JSON.stringify({ id: 's1', busy: false, events: [], config: { inspector: { tab: 'a', opened: ['a', 'b', 'c'] } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('/api/agents')) {
+      return new Response(
+        JSON.stringify({
+          sessions: [
+            { id: 's1', title: 'S1', eventCount: 0, updatedAt: 10 },
+            { id: 's2', title: 'S2', eventCount: 0, updatedAt: 9 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ mode: 'auto', pending: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.refreshSessions({ refresh: true })
+  await view.load('s1', { wait: true })
+
+  const sessionsBefore = view.get().sessions
+
+  // Rapid tab switches on active session 's1' coalesce into a single debounced PATCH without cloning sessions
+  const p1 = view.patchInspector('s1', { tab: 'b', opened: ['a', 'b', 'c'] })
+  const p2 = view.patchInspector('s1', { tab: 'c', opened: ['a', 'b', 'c'] })
+  assert.equal(view.get().sessions, sessionsBefore)
+  assert.equal(patchCalls.length, 0)
+
+  await Promise.all([p1, p2])
+  assert.equal(view.get().sessions, sessionsBefore)
+  assert.equal(patchCalls.length, 1)
+  assert.equal((patchCalls[0]?.body as { inspector?: { tab?: string } })?.inspector?.tab, 'c')
+  assert.equal(view.get().sessionInspector?.tab, 'c')
+
+  // Patching a non-active session flushes immediately
+  await view.patchInspector('s2', { tab: 'x', opened: ['x'] })
+  assert.equal(view.get().sessions, sessionsBefore)
+  assert.equal(patchCalls.length, 2)
+  assert.equal(patchCalls[1]?.url.includes('/api/agents/s2'), true)
+})

@@ -42,13 +42,20 @@ export function useTableColumnViewport(options: {
     let readRaf = 0
     let cachedGutter: number | null = null
     let deferredByResize = false
+    let hasMeasured = false
+    let dirtyWhileHidden = false
     const read = () => {
       readRaf = 0
-      if (isElementInInactivePane(wrap)) return
+      if (isElementInInactivePane(wrap)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(wrap)) {
         deferredByResize = true
         return
       }
+      hasMeasured = true
+      dirtyWhileHidden = false
       if (cachedGutter === null) {
         cachedGutter = parseFloat(getComputedStyle(wrap).getPropertyValue('--fsdb-check-gutter')) || 0
       }
@@ -56,7 +63,10 @@ export function useTableColumnViewport(options: {
       scroll()
     }
     const scheduleRead = () => {
-      if (isElementInInactivePane(wrap)) return
+      if (isElementInInactivePane(wrap)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(wrap)) {
         deferredByResize = true
         return
@@ -90,8 +100,10 @@ export function useTableColumnViewport(options: {
     const observer = new ResizeObserver(scheduleRead)
     observer.observe(wrap)
     const stopPaneActive = observePaneActive(wrap, () => {
-      cachedGutter = null
-      scheduleRead()
+      if (!hasMeasured || dirtyWhileHidden) {
+        cachedGutter = null
+        scheduleRead()
+      }
     })
     const stopResizeEnd = subscribeSplitResizeEnd(() => {
       if (!deferredByResize) return

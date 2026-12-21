@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject } from 'react'
+import { memo, useEffect, useRef, type MutableRefObject } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -343,8 +343,11 @@ function mountTerminalRuntime(
   })
 
   const syncWebGL = () => {
-    if (disposed || isInactiveOrHidden()) {
+    if (disposed || isDocumentHidden()) {
       terminalWebGLPool.release(runtimeId)
+      return
+    }
+    if (isInactiveOrHidden()) {
       return
     }
     terminalWebGLPool.acquire(runtimeId, term)
@@ -821,8 +824,12 @@ function mountTerminalRuntime(
     if (!visibleNow) {
       cancelScheduledResize()
       sendVisibilityIfChanged(false)
+      if (isDocumentHidden()) {
+        terminalWebGLPool.release(runtimeId)
+      }
       return
     }
+    syncWebGL()
     sendVisibilityIfChanged(true)
     terminalFitScheduler.activate(runtimeId)
   }
@@ -838,7 +845,6 @@ function mountTerminalRuntime(
         focused = false
         writeQueue.setHidden(true)
         sendVisibilityIfChanged(false)
-        terminalWebGLPool.release(runtimeId)
         return
       }
       syncWebGL()
@@ -894,7 +900,7 @@ function mountTerminalRuntime(
   }
 }
 
-export function TerminalCanvas({
+export const TerminalCanvas = memo(function TerminalCanvas({
   sessionId,
   active,
   initialTitle,
@@ -968,4 +974,4 @@ export function TerminalCanvas({
       <div ref={hostRef} className="biu-terminal-xterm-host" data-testid="terminal-xterm-host" />
     </div>
   )
-}
+})
