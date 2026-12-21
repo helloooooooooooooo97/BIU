@@ -1,6 +1,7 @@
 import { basename, isAbsolute, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { platform } from 'node:os'
+import { applyGitWorktreeInfo, resolveGitWorktreeInfo } from '../git-worktree.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
@@ -231,5 +232,7 @@ export async function resolveHostProject(input: string): Promise<SessionProject>
   }
   const info = await stat(real)
   if (!info.isDirectory()) throw new Error(`project path is not a directory: ${real}`)
-  return { name: basename(real) || real, path: real, boundAt: Date.now() }
+  const base: SessionProject = { name: basename(real) || real, path: real, boundAt: Date.now() }
+  const gitInfo = await resolveGitWorktreeInfo(real).catch(() => null)
+  return applyGitWorktreeInfo(base, gitInfo)
 }

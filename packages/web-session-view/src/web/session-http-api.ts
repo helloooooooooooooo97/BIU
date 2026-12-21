@@ -15,6 +15,7 @@ import type {
   InboxQueueItem,
   SessionListItem,
   SessionPayload,
+  SessionProjectSummary,
   TrajectoryPayload,
   UsageTrend,
   UsageTrendPoint,
@@ -83,7 +84,7 @@ export async function postApprovalDecisionApi(
 export async function postCreateSessionApi(opts: {
   projectPath?: string
   createProject?: boolean
-}): Promise<{ id: string; project?: { name: string; path?: string; boundAt: number } }> {
+}): Promise<{ id: string; project?: SessionProjectSummary }> {
   const projectPath = opts.projectPath?.trim()
   const createProject = opts.createProject !== false
   const res = await callApiResult(SESSION_CONTRACTS.create, {

@@ -393,6 +393,23 @@ html.dark .fsdb-views {
   -webkit-user-drag: none;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row[data-has-worktree='true'] {
+  height: calc(var(--biu-sidebar-row-height, 32px) + 14px);
+}
+
+.app-side-bar.is-narrow .chat-session-row[data-has-worktree='true'] {
+  height: var(--biu-sidebar-row-height, 32px);
+}
+
+.app-side-bar.is-narrow .sidebar-worktree-sub {
+  display: none;
+}
+
+.sidebar-worktree-sub .sidebar-worktree-icon {
+  color: currentColor;
+  opacity: 0.8;
+}
+
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row :is(button, img, svg) {
   -webkit-user-drag: none;
 }

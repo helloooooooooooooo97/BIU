@@ -22,6 +22,7 @@ import {
   type ApprovalMode,
   type ApprovalScope,
   type SessionListItem,
+  type SessionProjectSummary,
   type SessionViewState,
 } from '../session-state-helpers.ts'
 import type { SessionMutationsHost } from './types.ts'
@@ -169,7 +170,7 @@ export class SessionMutationsController {
     return this.newSession()
   }
 
-  setProjectMeta(project?: { name: string; path?: string; boundAt: number }) {
+  setProjectMeta(project?: SessionProjectSummary) {
     const state = this.host.getState()
     const sameProject = isSameProjectMeta(state.project, project)
     const agentId = state.agentId

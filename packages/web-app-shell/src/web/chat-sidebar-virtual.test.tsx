@@ -488,3 +488,136 @@ test('P1 #12: ChatSidebar keeps agentStates and WindowedSessionList memoized whe
   const waitHint = view.container.querySelector('[data-biu-id="ag-wait"] [data-testid="sidebar-session-status-hint"]')
   assert.equal(waitHint?.getAttribute('title'), 'Waiting for 2 approvals')
 })
+
+test('ChatSidebar groups git worktrees under their parent repo in project mode and shows compact branch sub-labels', async () => {
+  const created: Array<Record<string, unknown>> = []
+  const sessions: SessionListItem[] = [
+    {
+      id: 's-main',
+      title: '主仓调试',
+      eventCount: 2,
+      updatedAt: 300,
+      project: {
+        name: 'biu',
+        path: '/Users/me/biu',
+        repoRoot: '/Users/me/biu',
+        isWorktree: false,
+        branch: 'main',
+        boundAt: 1,
+      },
+    },
+    {
+      id: 's-wt-1',
+      title: '修复滚动',
+      eventCount: 2,
+      updatedAt: 250,
+      project: {
+        name: 'fix-agent-scroll',
+        path: '/Users/me/biu/.worktrees/fix-agent-scroll',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'fix-agent-scroll',
+        branch: 'fix/agent-scroll',
+        boundAt: 2,
+      },
+    },
+    {
+      id: 's-wt-2',
+      title: '同级目录任务',
+      eventCount: 2,
+      updatedAt: 200,
+      project: {
+        name: 'biu-perf',
+        path: '/Users/me/biu-perf',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'biu-perf',
+        boundAt: 3,
+      },
+    },
+    {
+      id: 's-plain',
+      title: '普通文档',
+      eventCount: 1,
+      updatedAt: 100,
+      project: {
+        name: 'notes',
+        path: '/Users/me/notes',
+        boundAt: 4,
+      },
+    },
+  ]
+  const state = { sessions, agentId: 's-main', agentStates: {} as Record<string, AgentActivityState> }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async (opts?: Record<string, unknown>) => {
+      created.push(opts ?? {})
+      return 's-new'
+    },
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-main" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // Only 2 top-level groups: biu (3 sessions) and notes (1 session)
+    const groupHeads = Array.from(view.container.querySelectorAll('.sidebar-group-head'))
+    assert.equal(groupHeads.length, 2)
+    assert.ok(groupHeads[0]!.textContent?.includes('biu'))
+    assert.ok(groupHeads[0]!.textContent?.includes('3'))
+    assert.ok(groupHeads[1]!.textContent?.includes('notes'))
+
+    // Main repo row has no worktree sub-label; worktree rows show branch or fallback worktreeName
+    const mainRow = view.container.querySelector('[data-biu-id="s-main"]')!
+    const wt1Row = view.container.querySelector('[data-biu-id="s-wt-1"]')!
+    const wt2Row = view.container.querySelector('[data-biu-id="s-wt-2"]')!
+
+    assert.equal(mainRow.getAttribute('data-has-worktree'), null)
+    assert.equal(mainRow.querySelector('[data-testid="sidebar-session-worktree"]'), null)
+
+    assert.equal(wt1Row.getAttribute('data-has-worktree'), 'true')
+    const wt1Sub = wt1Row.querySelector('[data-testid="sidebar-session-worktree"]')!
+    assert.equal(wt1Sub.textContent, 'fix/agent-scroll')
+    assert.ok(wt1Sub.getAttribute('title')?.includes('/Users/me/biu/.worktrees/fix-agent-scroll'))
+
+    assert.equal(wt2Row.getAttribute('data-has-worktree'), 'true')
+    const wt2Sub = wt2Row.querySelector('[data-testid="sidebar-session-worktree"]')!
+    assert.equal(wt2Sub.textContent, 'biu-perf')
+
+    // Clicking + on the repo group creates a session bound to repoRoot (/Users/me/biu)
+    const addInRepoBtn = groupHeads[0]!.querySelector('.sidebar-add') as HTMLButtonElement
+    assert.ok(addInRepoBtn)
+    await act(async () => {
+      fireEvent.click(addInRepoBtn)
+    })
+    assert.deepEqual(created, [{ projectPath: '/Users/me/biu', createProject: false }])
+
+    // Switching to groupBy='none' hides worktree sub-labels and keeps flat list intact
+    view.unmount()
+    window.localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({ groupBy: 'none', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+    )
+    const flatView = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-main" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(flatView.container.querySelectorAll('.sidebar-group-head').length, 0)
+    assert.equal(flatView.container.querySelectorAll('[data-testid="sidebar-session-worktree"]').length, 0)
+    assert.equal(flatView.container.querySelectorAll('.chat-session-row').length, 4)
+  } finally {
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

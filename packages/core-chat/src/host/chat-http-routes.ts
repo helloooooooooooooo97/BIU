@@ -11,7 +11,13 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { estimateTokens, liftToolImages } from '@biu/host-sessions'
+import {
+  applyGitWorktreeInfo,
+  enrichSessionProject,
+  estimateTokens,
+  liftToolImages,
+  resolveGitWorktreeInfoBatch,
+} from '@biu/host-sessions'
 import {
   buildAcpConfigFromPreset,
   inferAcpPreset,
@@ -684,6 +690,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         })
       }
     }
+    const gitInfoByPath = getRuntimePolicy().allowHostPathBinding
+      ? await resolveGitWorktreeInfoBatch(
+          items.map((item) => item.project?.path ?? '').filter(Boolean),
+        )
+      : null
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
@@ -693,6 +704,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           lastTurnEndedAt: itemWithEnd.lastTurnEndedAt,
           lastTurnEndReason: itemWithEnd.lastTurnEndReason,
         })
+        const project =
+          item.project && gitInfoByPath
+            ? applyGitWorktreeInfo(item.project, gitInfoByPath.get(item.project.path.trim()) ?? null)
+            : item.project
         return {
           id: item.id,
           version: item.version,
@@ -701,7 +716,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
           agentState,
-          ...(item.project ? { project: item.project } : {}),
+          ...(project ? { project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),
           ...(item.config?.tag ? { tag: item.config.tag } : {}),
           pinned: pinnedSet ? pinnedSet.has(item.id) : Boolean(item.config?.pinned),
@@ -744,6 +759,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const oldestSeq = events.length > 0 ? events[0]!.seq : null
       const newestSeq = events.length > 0 ? events[events.length - 1]!.seq : delta.latestSeq >= 0 ? delta.latestSeq : null
       const agentState = readAgentStateSnapshot(ctx, delta.meta.id, { config: delta.meta.config })
+      const project =
+        delta.meta.project && getRuntimePolicy().allowHostPathBinding
+          ? await enrichSessionProject(delta.meta.project)
+          : delta.meta.project
       route.send(200, {
         id: delta.meta.id,
         version: delta.meta.version,
@@ -754,7 +773,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         totalEvents: delta.totalEvents,
         oldestSeq,
         newestSeq,
-        ...(delta.meta.project ? { project: delta.meta.project } : {}),
+        ...(project ? { project } : {}),
         ...(delta.meta.mascot ? { mascot: delta.meta.mascot } : {}),
         ...(delta.meta.config ? { config: delta.meta.config } : {}),
       })
