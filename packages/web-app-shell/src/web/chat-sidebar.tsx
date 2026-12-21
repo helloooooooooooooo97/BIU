@@ -21,6 +21,7 @@ import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   bindSessionView,
+  resolveSessionWorktreeMeta,
   sessionAppPath,
   useSessionViewValue,
   useSidebarCollapseStore,
@@ -57,6 +58,7 @@ export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
+const SESSION_WORKTREE_ROW_PX = SESSION_ROW_PX + 14
 const SESSION_RAIL_ROW_PX = 36
 const SESSION_WINDOW_OVERSCAN = 4
 const SESSION_SUB_ROWS_PX = SESSION_ROW_PX
@@ -83,6 +85,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   dancing,
   creatorOf,
   showTime = true,
+  showWorktree = false,
   onDelete,
   onPin,
   onOpen,
@@ -99,6 +102,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
+  showWorktree?: boolean
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
@@ -122,6 +126,14 @@ const WindowedSessionList = memo(function WindowedSessionList({
     },
     [activeView, canExpand, expandedSessions, highlightId],
   )
+  const isWorktreeRow = useCallback(
+    (item: SessionListItem | undefined) => {
+      if (!showWorktree || iconRail || !item) return false
+      const meta = resolveSessionWorktreeMeta(item.project)
+      return Boolean(meta?.isWorktree && meta.worktreeLabel)
+    },
+    [iconRail, showWorktree],
+  )
   const count = sessions.length
 
   useLayoutEffect(() => {
@@ -131,7 +143,13 @@ const WindowedSessionList = memo(function WindowedSessionList({
 
   const remeasureKey = iconRail
     ? `rail:${count}`
-    : sessions.map((item) => (isRowExpanded(item.id) ? `${item.id}:1` : `${item.id}:0`)).join('|')
+    : sessions
+        .map((item) => {
+          const exp = isRowExpanded(item.id) ? '1' : '0'
+          const wt = isWorktreeRow(item) ? 'w' : ''
+          return `${item.id}:${exp}${wt}`
+        })
+        .join('|')
 
   const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
     count,
@@ -140,8 +158,9 @@ const WindowedSessionList = memo(function WindowedSessionList({
     estimateSize: (index) => {
       if (iconRail) return SESSION_RAIL_ROW_PX
       const item = sessions[index]
-      if (item && isRowExpanded(item.id)) return SESSION_ROW_PX + SESSION_SUB_ROWS_PX
-      return SESSION_ROW_PX
+      const baseHeight = isWorktreeRow(item) ? SESSION_WORKTREE_ROW_PX : SESSION_ROW_PX
+      if (item && isRowExpanded(item.id)) return baseHeight + SESSION_SUB_ROWS_PX
+      return baseHeight
     },
     overscan: SESSION_WINDOW_OVERSCAN,
     scrollMargin,
@@ -190,6 +209,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
+              showWorktree={showWorktree}
               rowMainProps={sessionRowMainProps}
               onToggleExpand={onToggleExpand}
               onDelete={onDelete}
@@ -481,6 +501,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
+      showWorktree={agentPrefs.groupBy === 'project'}
       onDelete={deleteChat}
       onPin={pinChat}
       onOpen={popover ? openSession : undefined}

@@ -1,6 +1,7 @@
 import type { Context } from 'cordis'
 import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { enrichSessionProject } from '@biu/host-sessions'
 import { sliceTailTurns } from '@biu/host-sessions/window'
 import { runWithToolPolicy } from '@biu/host-tools'
 import type { HostAgentStateSnapshot, SessionConfig, SessionEvent } from '@biu/types/session'
@@ -215,6 +216,10 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     config: record.config,
     events: record.events,
   })
+  const project =
+    record.project && getRuntimePolicy().allowHostPathBinding
+      ? await enrichSessionProject(record.project)
+      : record.project
   const payload: Record<string, unknown> = {
     id: record.id,
     version: record.version,
@@ -225,7 +230,7 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     totalEvents: window.totalEvents,
     oldestSeq: window.oldestSeq,
     newestSeq: window.newestSeq,
-    ...(record.project ? { project: record.project } : {}),
+    ...(project ? { project } : {}),
     ...(record.mascot ? { mascot: record.mascot } : {}),
     ...(record.config ? { config: record.config } : {}),
   }

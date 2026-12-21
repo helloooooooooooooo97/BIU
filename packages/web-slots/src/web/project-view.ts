@@ -9,6 +9,10 @@ export interface SessionProjectMeta {
   name: string
   path: string
   boundAt: number
+  repoRoot?: string
+  isWorktree?: boolean
+  worktreeName?: string
+  branch?: string
 }
 
 export interface ProjectViewState {
@@ -26,12 +30,20 @@ const empty: ProjectViewState = {
 }
 
 function projectMetaEqual(
-  a?: { name: string; path?: string; boundAt: number },
-  b?: { name: string; path?: string; boundAt: number },
+  a?: Omit<SessionProjectMeta, 'path'> & { path?: string },
+  b?: Omit<SessionProjectMeta, 'path'> & { path?: string },
 ) {
   if (a === b) return true
   if (!a || !b) return !a && !b
-  return a.name === b.name && a.path === b.path && a.boundAt === b.boundAt
+  return (
+    a.name === b.name &&
+    a.path === b.path &&
+    a.boundAt === b.boundAt &&
+    a.repoRoot === b.repoRoot &&
+    Boolean(a.isWorktree) === Boolean(b.isWorktree) &&
+    a.worktreeName === b.worktreeName &&
+    a.branch === b.branch
+  )
 }
 
 export class ProjectViewService extends Service {
@@ -48,11 +60,19 @@ export class ProjectViewService extends Service {
   useSnapshot = <T,>(selector: (state: ProjectViewState) => T): T => this.store.useSnapshot(selector)
 
   /** 跟随当前 chat agent。 */
-  async attachSession(agentId: string | null, project?: { name: string; path?: string; boundAt: number }) {
+  async attachSession(agentId: string | null, project?: Omit<SessionProjectMeta, 'path'> & { path?: string }) {
     const current = this.get()
-    const bound =
+    const bound: SessionProjectMeta | undefined =
       project?.path
-        ? { name: project.name, path: project.path, boundAt: project.boundAt }
+        ? {
+            name: project.name,
+            path: project.path,
+            boundAt: project.boundAt,
+            ...(project.repoRoot ? { repoRoot: project.repoRoot } : {}),
+            ...(project.isWorktree !== undefined ? { isWorktree: project.isWorktree } : {}),
+            ...(project.worktreeName ? { worktreeName: project.worktreeName } : {}),
+            ...(project.branch ? { branch: project.branch } : {}),
+          }
         : undefined
     const sameSession = current.agentId === agentId
     if (

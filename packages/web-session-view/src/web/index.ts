@@ -55,6 +55,8 @@ export {
   compareSessionRows,
   sessionActivityAt,
   folderNameFromPath,
+  resolveSessionWorktreeMeta,
+  type ResolvedSessionWorktreeMeta,
   type SessionSidebarGroup,
   type SidebarGroupKind,
   type SidebarSection,

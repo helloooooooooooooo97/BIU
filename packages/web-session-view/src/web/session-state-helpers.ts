@@ -5,6 +5,7 @@ import {
   type SessionAcpConfig,
   type SessionGoal,
   type SessionInspectorBind,
+  type SessionProject,
   type SessionRuntime,
 } from '@biu/types/session'
 import type { AgentActivityState } from './agent-activity-state.ts'
@@ -17,6 +18,8 @@ export interface ApprovalItem {
   agentId?: string
 }
 
+export type SessionProjectSummary = Omit<SessionProject, 'path'> & { path?: string }
+
 export interface SessionListItem {
   id: string
   title: string
@@ -26,7 +29,7 @@ export interface SessionListItem {
   lastMessageAt?: number
   /** Host-authoritative state + engine snapshot. */
   agentState?: HostAgentStateSnapshot
-  project?: { name: string; path?: string; boundAt: number }
+  project?: SessionProjectSummary
   mascot?: { shape: string; color: string; eye?: number }
   tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }
   pinned?: boolean
@@ -86,7 +89,7 @@ export interface SessionViewState {
   agentStates: Record<string, AgentActivityState>
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
-  project?: { name: string; path?: string; boundAt: number }
+  project?: SessionProjectSummary
   /** Chat 是否还有更早 turn */
   hasMoreOlder: boolean
   loadingOlder: boolean
@@ -131,7 +134,7 @@ export type SessionPayload = {
   totalEvents?: number
   incremental?: boolean
   afterSeq?: number
-  project?: { name: string; path?: string; boundAt: number }
+  project?: SessionProjectSummary
   config?: { inspector?: SessionInspectorBind; goal?: SessionGoal }
   inspector?: SessionInspectorBind
 }
@@ -146,7 +149,7 @@ export type TrajectoryPayload = {
 export type SessionCacheEntry = {
   events: SessionEvent[]
   nodes: ChatNode[]
-  project?: { name: string; path?: string; boundAt: number }
+  project?: SessionProjectSummary
   hasMoreOlder: boolean
   totalTurns: number
 }
@@ -172,15 +175,19 @@ export function emptyThreadResetPatch(): Partial<SessionViewState> {
 }
 
 export function isSameProjectMeta(
-  a?: { name: string; path?: string; boundAt: number },
-  b?: { name: string; path?: string; boundAt: number },
+  a?: SessionProjectSummary,
+  b?: SessionProjectSummary,
 ): boolean {
   return (
     a === b ||
     (Boolean(a) === Boolean(b) &&
       a?.name === b?.name &&
       a?.path === b?.path &&
-      a?.boundAt === b?.boundAt)
+      a?.boundAt === b?.boundAt &&
+      a?.repoRoot === b?.repoRoot &&
+      Boolean(a?.isWorktree) === Boolean(b?.isWorktree) &&
+      a?.worktreeName === b?.worktreeName &&
+      a?.branch === b?.branch)
   )
 }
 
@@ -215,6 +222,10 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       (left.lastMessageAt ?? 0) !== (right.lastMessageAt ?? 0) ||
       left.project?.path !== right.project?.path ||
       left.project?.name !== right.project?.name ||
+      left.project?.repoRoot !== right.project?.repoRoot ||
+      Boolean(left.project?.isWorktree) !== Boolean(right.project?.isWorktree) ||
+      left.project?.worktreeName !== right.project?.worktreeName ||
+      left.project?.branch !== right.project?.branch ||
       left.mascot?.shape !== right.mascot?.shape ||
       left.mascot?.color !== right.mascot?.color ||
       left.mascot?.eye !== right.mascot?.eye ||

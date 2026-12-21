@@ -114,6 +114,14 @@ export interface SessionProject {
   name: string
   path: string
   boundAt: number
+  /** Git 主仓库根目录（当 path 为主仓或 linked worktree 时填充；普通非 git 目录缺省）。 */
+  repoRoot?: string
+  /** 是否为 Git linked worktree（而非主工作区）。 */
+  isWorktree?: boolean
+  /** linked worktree 名称（通常为 worktree 目录名或 `.git/worktrees/<name>`）。 */
+  worktreeName?: string
+  /** 当前检出的 Git 分支名（detached HEAD 时省略）。 */
+  branch?: string
 }
 
 /** Per-chat Grok shape+color(+eye) role — assigned once at create and persisted. */

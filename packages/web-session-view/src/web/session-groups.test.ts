@@ -6,6 +6,7 @@ import {
   folderNameFromPath,
   groupSessionsByProject,
   mostRecentAgentId,
+  resolveSessionWorktreeMeta,
 } from './session-groups.ts'
 import type { SessionListItem } from './index.ts'
 
@@ -116,4 +117,168 @@ test('buildSidebarSections returns a single agents section when nothing is starr
     ['project'],
   )
   assert.equal(sections[0]?.label, '代理')
+})
+
+test('groupSessionsByProject collapses main repo, nested .worktrees, and sibling worktrees into one repo group', () => {
+  const groups = groupSessionsByProject([
+    item({
+      id: 'wt-1',
+      updatedAt: 50,
+      project: {
+        name: 'fix-agent-scroll',
+        path: '/Users/me/biu/.worktrees/fix-agent-scroll',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'fix-agent-scroll',
+        branch: 'fix/agent-scroll',
+        boundAt: 1,
+      },
+    }),
+    item({
+      id: 'wt-sibling',
+      updatedAt: 40,
+      project: {
+        name: 'biu-perf',
+        path: '/Users/me/biu-perf',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'biu-perf',
+        branch: 'fix/tab-switch-perf',
+        boundAt: 2,
+      },
+    }),
+    item({
+      id: 'main',
+      updatedAt: 30,
+      pinned: true,
+      project: {
+        name: 'biu',
+        path: '/Users/me/biu',
+        repoRoot: '/Users/me/biu',
+        isWorktree: false,
+        branch: 'main',
+        boundAt: 3,
+      },
+    }),
+    item({
+      id: 'other',
+      updatedAt: 20,
+      project: { name: 'notes', path: '/Users/me/notes', boundAt: 4 },
+    }),
+  ])
+
+  assert.deepEqual(
+    groups.map((g) => ({ key: g.key, label: g.label, path: g.path })),
+    [
+      { key: '/Users/me/biu', label: 'biu', path: '/Users/me/biu' },
+      { key: '/Users/me/notes', label: 'notes', path: '/Users/me/notes' },
+    ],
+  )
+  // Pinned main session sorts first, then by updatedAt descending
+  assert.deepEqual(
+    groups[0]?.sessions.map((s) => s.id),
+    ['main', 'wt-1', 'wt-sibling'],
+  )
+  // Original session project paths remain intact
+  assert.equal(groups[0]?.sessions[1]?.project?.path, '/Users/me/biu/.worktrees/fix-agent-scroll')
+  assert.equal(groups[0]?.sessions[2]?.project?.path, '/Users/me/biu-perf')
+})
+
+test('groupSessionsByProject gracefully falls back for legacy /.worktrees/ paths without repoRoot', () => {
+  const groups = groupSessionsByProject([
+    item({
+      id: 'wt-legacy-1',
+      updatedAt: 20,
+      project: { name: 'fix-scroll', path: '/Users/me/biu/.worktrees/fix-scroll', boundAt: 1 },
+    }),
+    item({
+      id: 'wt-legacy-2',
+      updatedAt: 15,
+      project: { name: 'fix-queue', path: '/Users/me/biu/.worktrees/fix-queue', boundAt: 2 },
+    }),
+    item({
+      id: 'win-wt',
+      updatedAt: 10,
+      project: { name: 'feat-a', path: 'C:\\repos\\demo\\.worktrees\\feat-a', boundAt: 3 },
+    }),
+  ])
+
+  assert.deepEqual(
+    groups.map((g) => ({ key: g.key, label: g.label, path: g.path, count: g.sessions.length })),
+    [
+      { key: '/Users/me/biu', label: 'biu', path: '/Users/me/biu', count: 2 },
+      { key: 'C:\\repos\\demo', label: 'demo', path: 'C:\\repos\\demo', count: 1 },
+    ],
+  )
+})
+
+test('resolveSessionWorktreeMeta resolves branch label, detached fallback, bare repo label, and plain dirs', () => {
+  assert.deepEqual(
+    resolveSessionWorktreeMeta({
+      name: 'fix-scroll',
+      path: '/Users/me/biu/.worktrees/fix-scroll',
+      repoRoot: '/Users/me/biu',
+      isWorktree: true,
+      worktreeName: 'fix-scroll',
+      branch: 'fix/agent-scroll',
+      boundAt: 1,
+    }),
+    {
+      groupKey: '/Users/me/biu',
+      isWorktree: true,
+      worktreeName: 'fix-scroll',
+      branch: 'fix/agent-scroll',
+      worktreeLabel: 'fix/agent-scroll',
+    },
+  )
+
+  assert.deepEqual(
+    resolveSessionWorktreeMeta({
+      name: 'detached',
+      path: '/Users/me/biu/.worktrees/detached',
+      repoRoot: '/Users/me/biu',
+      isWorktree: true,
+      worktreeName: 'detached',
+      boundAt: 1,
+    }),
+    {
+      groupKey: '/Users/me/biu',
+      isWorktree: true,
+      worktreeName: 'detached',
+      worktreeLabel: 'detached',
+    },
+  )
+
+  assert.deepEqual(
+    resolveSessionWorktreeMeta({
+      name: 'biu',
+      path: '/Users/me/biu',
+      repoRoot: '/Users/me/biu',
+      isWorktree: false,
+      branch: 'main',
+      boundAt: 1,
+    }),
+    {
+      groupKey: '/Users/me/biu',
+      isWorktree: false,
+      branch: 'main',
+    },
+  )
+
+  // Bare repo worktree strips .git suffix for group label
+  const bareGroups = groupSessionsByProject([
+    item({
+      id: 'bare-wt',
+      updatedAt: 1,
+      project: {
+        name: 'wt-1',
+        path: '/Users/me/wt-1',
+        repoRoot: '/Users/me/biu.git',
+        isWorktree: true,
+        worktreeName: 'wt-1',
+        boundAt: 1,
+      },
+    }),
+  ])
+  assert.equal(bareGroups[0]?.label, 'biu')
 })

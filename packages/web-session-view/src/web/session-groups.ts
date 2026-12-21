@@ -51,25 +51,127 @@ function sortGroupSessions(group: SessionSidebarGroup) {
   group.updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
 }
 
-/** 按绑定文件夹 path 分组；无 path 归入未分组，未分组下没有会话时不展示该组。 */
+export interface ResolvedSessionWorktreeMeta {
+  /** Grouping key / main repository root (or normalized project path for non-git folders). */
+  groupKey: string
+  /** True when this session runs inside a linked git worktree. */
+  isWorktree: boolean
+  /** Worktree directory/admin name when isWorktree is true. */
+  worktreeName?: string
+  /** Checked-out git branch when known. */
+  branch?: string
+  /** Concise label to display for worktree sessions (prefers branch, falls back to worktreeName). */
+  worktreeLabel?: string
+}
+
+const NESTED_WORKTREE_PATH_RE = /^(.*)[\\/]\.(?:worktrees?|git-worktrees)[\\/]([^\\/]+)(?:[\\/].*)?$/
+
+function normalizeGroupPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (/^[\\/]+$/.test(trimmed)) return trimmed[0]!
+  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}${trimmed[2]!}`
+  return trimmed.replace(/[\\/]+$/, '')
+}
+
+function repoLabelFromPath(repoPath: string, stripBareGitSuffix = false): string {
+  const name = folderNameFromPath(repoPath)
+  if (stripBareGitSuffix && name.endsWith('.git') && name.length > 4) {
+    return name.slice(0, -4)
+  }
+  return name
+}
+
+/**
+ * 解析会话绑定的仓库分组键与 worktree 元信息：
+ * 1. 优先使用 Host 侧解析并下发的 `repoRoot` / `isWorktree` / `worktreeName` / `branch`；
+ * 2. 若历史数据尚未带 `repoRoot`，对常见 `/.worktrees/<name>` 结构做优雅退回；
+ * 3. 普通非 git 目录或普通路径保持原 path 不变。
+ */
+export function resolveSessionWorktreeMeta(
+  project?: SessionListItem['project'],
+): ResolvedSessionWorktreeMeta | null {
+  const rawPath = project?.path?.trim()
+  if (!rawPath) return null
+  const normalizedPath = normalizeGroupPath(rawPath)
+  if (!normalizedPath) return null
+  const branch = project?.branch?.trim() || undefined
+  const rawRepoRoot = project?.repoRoot?.trim()
+
+  if (rawRepoRoot) {
+    const groupKey = normalizeGroupPath(rawRepoRoot) || normalizedPath
+    const isWorktree = Boolean(project?.isWorktree)
+    const worktreeName = isWorktree
+      ? project?.worktreeName?.trim() || folderNameFromPath(normalizedPath)
+      : undefined
+    const worktreeLabel = isWorktree ? branch || worktreeName : undefined
+    return {
+      groupKey,
+      isWorktree,
+      ...(worktreeName ? { worktreeName } : {}),
+      ...(branch ? { branch } : {}),
+      ...(worktreeLabel ? { worktreeLabel } : {}),
+    }
+  }
+
+  const nestedMatch = NESTED_WORKTREE_PATH_RE.exec(normalizedPath)
+  if (nestedMatch?.[1] && nestedMatch[2]) {
+    const groupKey = normalizeGroupPath(nestedMatch[1])
+    if (groupKey) {
+      const worktreeName = project?.worktreeName?.trim() || nestedMatch[2]
+      const worktreeLabel = branch || worktreeName
+      return {
+        groupKey,
+        isWorktree: true,
+        worktreeName,
+        ...(branch ? { branch } : {}),
+        ...(worktreeLabel ? { worktreeLabel } : {}),
+      }
+    }
+  }
+
+  const isWorktree = Boolean(project?.isWorktree)
+  const worktreeName = isWorktree
+    ? project?.worktreeName?.trim() || folderNameFromPath(normalizedPath)
+    : undefined
+  const worktreeLabel = isWorktree ? branch || worktreeName : undefined
+  return {
+    groupKey: normalizedPath,
+    isWorktree,
+    ...(worktreeName ? { worktreeName } : {}),
+    ...(branch ? { branch } : {}),
+    ...(worktreeLabel ? { worktreeLabel } : {}),
+  }
+}
+
+/** 按仓库根 / 绑定文件夹 path 分组；同一仓库下的主仓与 linked worktree 归入同一分组。 */
 export function groupSessionsByProject(sessions: SessionListItem[]): SessionSidebarGroup[] {
   const map = new Map<string, SessionSidebarGroup>()
+  const hasMainLabel = new Set<string>()
   for (const item of sessions) {
-    const path = item.project?.path?.trim()
-    const key = path || UNGROUPED_PROJECT_KEY
+    const meta = resolveSessionWorktreeMeta(item.project)
+    const key = meta?.groupKey || UNGROUPED_PROJECT_KEY
     let group = map.get(key)
     if (!group) {
+      const label = meta
+        ? meta.isWorktree
+          ? repoLabelFromPath(meta.groupKey, true)
+          : item.project?.name?.trim() || folderNameFromPath(meta.groupKey)
+        : t('groups.ungrouped', undefined, { ns: SESSION_VIEW_I18N_NS })
       group = {
         key,
-        label: path
-          ? item.project?.name?.trim() || folderNameFromPath(path)
-          : t('groups.ungrouped', undefined, { ns: SESSION_VIEW_I18N_NS }),
-        ...(path ? { path } : {}),
+        label,
+        ...(meta ? { path: meta.groupKey } : {}),
         sessions: [],
         updatedAt: 0,
-        kind: path ? 'project' : 'ungrouped',
+        kind: meta ? 'project' : 'ungrouped',
       }
+      if (meta && !meta.isWorktree) hasMainLabel.add(key)
       map.set(key, group)
+    } else if (meta && !meta.isWorktree && !hasMainLabel.has(key)) {
+      const mainName = item.project?.name?.trim()
+      if (mainName) group.label = mainName
+      hasMainLabel.add(key)
     }
     group.sessions.push(item)
   }

@@ -59,6 +59,16 @@ export {
   titlePromptForLocale,
   type SessionActivityState,
 } from './sessions-collection.ts'
+export {
+  applyGitWorktreeInfo,
+  clearGitWorktreeCache,
+  enrichSessionProject,
+  parseGitHeadBranch,
+  parseGitdirPointer,
+  resolveGitWorktreeInfo,
+  resolveGitWorktreeInfoBatch,
+  type GitWorktreeInfo,
+} from './git-worktree.ts'
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 export { liftToolImages, MAX_TOOL_IMAGES } from './tool-images.ts'
 

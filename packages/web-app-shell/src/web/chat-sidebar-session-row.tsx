@@ -12,6 +12,7 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
+  resolveSessionWorktreeMeta,
   sessionAppPath,
   type SessionListItem,
   type SessionSidebarGroup,
@@ -64,6 +65,26 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   )
 })
 
+function GitWorktreeGlyph() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="sidebar-worktree-icon size-3 shrink-0"
+    >
+      <circle cx="4.5" cy="3.5" r="1.5" />
+      <circle cx="4.5" cy="12.5" r="1.5" />
+      <circle cx="11.5" cy="6" r="1.5" />
+      <path d="M4.5 5v6M11.5 7.5c0 2.2-1.8 3.5-4.5 3.5H6" />
+    </svg>
+  )
+}
+
 function buildBiuCliCommand(agentId?: string): string {
   const id = agentId?.trim() || ''
   return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
@@ -94,6 +115,7 @@ export const SessionRow = memo(function SessionRow({
   dancing,
   creator,
   showTime = true,
+  showWorktree = false,
   rowMainProps,
   onToggleExpand,
   onDelete,
@@ -112,6 +134,7 @@ export const SessionRow = memo(function SessionRow({
   dancing: boolean
   creator?: ChatMemberInfo | null
   showTime?: boolean
+  showWorktree?: boolean
   rowMainProps: SessionRowMainProps
   onToggleExpand?: (id: string) => void
   onDelete: (item: SessionListItem) => void
@@ -124,8 +147,22 @@ export const SessionRow = memo(function SessionRow({
   const resolvedStatus = resolveMascotStatus(status, busy)
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const acpBadge = acpRowBadgeLabel(item)
+  const worktreeMeta = showWorktree && !iconRail ? resolveSessionWorktreeMeta(item.project) : null
+  const worktreeLabel = worktreeMeta?.isWorktree ? worktreeMeta.worktreeLabel : undefined
+  const worktreeTooltip = worktreeLabel
+    ? [
+        worktreeMeta?.branch && worktreeMeta.worktreeName && worktreeMeta.branch !== worktreeMeta.worktreeName
+          ? `${worktreeMeta.branch} (${worktreeMeta.worktreeName})`
+          : worktreeLabel,
+        item.project?.path?.trim() || '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined
   const label = (
-    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
+    <span className={`sidebar-label min-w-0 flex-1 truncate font-medium${worktreeLabel ? ' leading-[18px]' : ''}`}>
+      {displayTitle}
+    </span>
   )
   const timeNode =
     resolvedStatus === 'waiting' ? (
@@ -154,12 +191,34 @@ export const SessionRow = memo(function SessionRow({
         {timeLabel}
       </span>
     ) : null
+  const rowContent = worktreeLabel ? (
+    <span className="sidebar-session-text flex min-w-0 flex-1 flex-col justify-center">
+      <span className="flex min-w-0 items-center gap-1.5">
+        {label}
+        {timeNode}
+      </span>
+      <span
+        className="sidebar-worktree-sub flex min-w-0 items-center gap-1 text-[11px] leading-[14px] text-(--biu-color-text-subtle)"
+        data-testid="sidebar-session-worktree"
+        data-worktree-name={worktreeMeta?.worktreeName ?? ''}
+        data-worktree-branch={worktreeMeta?.branch ?? ''}
+        title={worktreeTooltip}
+      >
+        <GitWorktreeGlyph />
+        <span className="min-w-0 truncate">{worktreeLabel}</span>
+      </span>
+    </span>
+  ) : (
+    <>
+      {label}
+      {timeNode}
+    </>
+  )
   const mascotSize = iconRail ? 18 : 16
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
-      {label}
-      {timeNode}
+      {rowContent}
     </button>
   ) : canExpand && onToggleExpand ? (
     <SidebarRowMain>
@@ -204,8 +263,7 @@ export const SessionRow = memo(function SessionRow({
         data-dock-tip={displayTitle}
         data-dock-tip-at="e"
       >
-        {label}
-        {timeNode}
+        {rowContent}
       </Link>
     </SidebarRowMain>
   ) : (
@@ -224,8 +282,7 @@ export const SessionRow = memo(function SessionRow({
       data-dock-tip={displayTitle}
     >
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
-      {label}
-      {timeNode}
+      {rowContent}
     </Link>
   )
   const handleOpenRuntimeTerminal = (event: MouseEvent<HTMLButtonElement>) => {
@@ -314,6 +371,7 @@ export const SessionRow = memo(function SessionRow({
           'data-biu-path': `/agents/${item.id}`,
           'data-biu-label': displayTitle,
           'data-agent-status': resolvedStatus,
+          ...(worktreeLabel ? { 'data-has-worktree': 'true' } : {}),
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
         }}

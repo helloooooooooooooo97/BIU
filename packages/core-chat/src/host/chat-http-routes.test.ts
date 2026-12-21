@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
@@ -1486,5 +1486,112 @@ test('POST /api/agents/:id/inbox/steer when idle with >=2 queued wakes starts Tu
     assert.equal(runs[2]!.aborted, false)
   } finally {
     await ctx.fiber.dispose()
+  }
+})
+
+test('GET /api/agents enriches legacy project records with git worktree repoRoot and branch metadata', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'biu-route-wt-'))
+  const mainRepo = join(dir, 'biu')
+  const wtDir = join(mainRepo, '.worktrees', 'fix-sidebar')
+  const wtAdmin = join(mainRepo, '.git', 'worktrees', 'fix-sidebar')
+  const plainDir = join(dir, 'plain')
+  await mkdir(wtAdmin, { recursive: true })
+  await mkdir(wtDir, { recursive: true })
+  await mkdir(plainDir, { recursive: true })
+  await writeFile(join(mainRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+  await writeFile(join(wtDir, '.git'), `gitdir: ${wtAdmin}\n`, 'utf8')
+  await writeFile(join(wtAdmin, 'commondir'), '../..\n', 'utf8')
+  await writeFile(join(wtAdmin, 'HEAD'), 'ref: refs/heads/fix/sidebar\n', 'utf8')
+
+  const realMain = await realpath(mainRepo)
+  const realWt = await realpath(wtDir)
+  const realPlain = await realpath(plainDir)
+
+  const routes = new Map<string, RouteHandler>()
+  const fakeCtx = {
+    http: {
+      route: (method: string, path: string, handler: RouteHandler) => {
+        routes.set(`${method} ${path}`, handler)
+      },
+    },
+    get: () => undefined,
+    sessions: {
+      ensureDefaultSession: async () => 's-main',
+      listSummaries: async () => [
+        {
+          id: 's-main',
+          version: 1,
+          eventCount: 1,
+          title: 'Main',
+          updatedAt: 20,
+          project: { name: 'biu', path: realMain, boundAt: 1 },
+        },
+        {
+          id: 's-wt',
+          version: 1,
+          eventCount: 1,
+          title: 'Worktree',
+          updatedAt: 30,
+          project: { name: 'fix-sidebar', path: realWt, boundAt: 2 },
+        },
+        {
+          id: 's-plain',
+          version: 1,
+          eventCount: 1,
+          title: 'Plain',
+          updatedAt: 10,
+          project: { name: 'plain', path: realPlain, boundAt: 3 },
+        },
+      ],
+    },
+  }
+
+  registerChatHttpRoutes(fakeCtx as never, {
+    activateAccount: async () => undefined,
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as never)
+
+  try {
+    let status = 0
+    let body: { sessions?: Array<{ id: string; project?: Record<string, unknown> }> } = {}
+    await routes.get('GET /api/agents')!({
+      params: {},
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => ({}),
+      bytes: async () => Buffer.alloc(0),
+      send: (s, b) => {
+        status = s
+        body = (b ?? {}) as typeof body
+      },
+    })
+    assert.equal(status, 200)
+    const byId = new Map((body.sessions ?? []).map((item) => [item.id, item]))
+    assert.deepEqual(byId.get('s-main')?.project, {
+      name: 'biu',
+      path: realMain,
+      boundAt: 1,
+      repoRoot: realMain,
+      isWorktree: false,
+      branch: 'main',
+    })
+    assert.deepEqual(byId.get('s-wt')?.project, {
+      name: 'fix-sidebar',
+      path: realWt,
+      boundAt: 2,
+      repoRoot: realMain,
+      isWorktree: true,
+      worktreeName: 'fix-sidebar',
+      branch: 'fix/sidebar',
+    })
+    assert.deepEqual(byId.get('s-plain')?.project, {
+      name: 'plain',
+      path: realPlain,
+      boundAt: 3,
+    })
+  } finally {
+    sessions.clearGitWorktreeCache()
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 })

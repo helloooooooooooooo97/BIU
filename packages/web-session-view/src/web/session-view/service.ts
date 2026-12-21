@@ -40,6 +40,7 @@ import {
   type InboxQueueItem,
   type SessionCacheEntry,
   type SessionListItem,
+  type SessionProjectSummary,
   type SessionViewState,
   type UsageTrend,
 } from '../session-state-helpers.ts'
@@ -564,7 +565,7 @@ export class SessionViewService extends Service {
     return this.trajectory.fetchEventRequest(seq)
   }
 
-  setProjectMeta(project?: { name: string; path?: string; boundAt: number }) {
+  setProjectMeta(project?: SessionProjectSummary) {
     this.mutations.setProjectMeta(project)
   }
 
