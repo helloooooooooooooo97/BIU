@@ -30,12 +30,67 @@ export function sessionEventFromFrame(frame: WsFrame): { agentId: string; event:
   return { agentId: payload.agentId, event }
 }
 
-/** Extract `{ agentId, status }` from a `/ws` `agent` status frame. */
-export function agentStatusFromFrame(frame: WsFrame): { agentId: string; status: string } | null {
-  if (frame.type !== 'agent' || !frame.payload || typeof frame.payload !== 'object') return null
-  const payload = frame.payload as { agentId?: unknown; status?: unknown }
-  if (typeof payload.agentId !== 'string' || typeof payload.status !== 'string') return null
-  return { agentId: payload.agentId, status: payload.status }
+export type HostAgentState = 'idle' | 'working' | 'waiting' | 'error'
+export type AgentRuntimeKind = 'native' | 'acp' | 'terminal-cli'
+export type AgentWaitingSource = 'approval' | 'terminal-prompt'
+
+export interface AgentTerminalEngineBinding {
+  cliId: string
+  terminalSessionId: string
+  fallbackKind: 'native' | 'acp'
+}
+
+export interface AgentEngineSpec {
+  kind: AgentRuntimeKind
+  provider?: 'deepseek' | 'openai' | 'anthropic'
+  model?: string
+  acp?: Record<string, unknown>
+  terminal?: AgentTerminalEngineBinding
+}
+
+export interface HostAgentStateSnapshot {
+  agentId: string
+  revision: number
+  state: HostAgentState
+  step?: number
+  waitingCount?: number
+  waitingSource?: AgentWaitingSource
+  errorReason?: string
+  lastTurnEndedAt?: number
+  lastTurnEndReason?: string
+  lastCompletedRevision?: number
+  engine: AgentEngineSpec
+  updatedAt: number
+}
+
+const VALID_HOST_AGENT_STATES = new Set<HostAgentState>(['idle', 'working', 'waiting', 'error'])
+
+/** True when the agent is actively executing or waiting on approval/prompt input. */
+export function isAgentStateActive(state?: HostAgentState | null): boolean {
+  return state === 'working' || state === 'waiting'
+}
+
+/** Extract a `HostAgentStateSnapshot` from a `/ws` `agent/state` frame. */
+export function agentStateFromFrame(frame: WsFrame): HostAgentStateSnapshot | null {
+  if (frame.type !== 'agent/state' || !frame.payload || typeof frame.payload !== 'object') return null
+  const payload = frame.payload as Partial<HostAgentStateSnapshot>
+  if (typeof payload.agentId !== 'string' || !payload.agentId) return null
+  if (typeof payload.revision !== 'number' || !Number.isFinite(payload.revision)) return null
+  if (typeof payload.state !== 'string' || !VALID_HOST_AGENT_STATES.has(payload.state as HostAgentState)) return null
+  const rawEngine = payload.engine && typeof payload.engine === 'object' ? payload.engine : { kind: 'native' as const }
+  const engine: AgentEngineSpec = {
+    ...rawEngine,
+    kind: rawEngine.kind === 'acp' || rawEngine.kind === 'terminal-cli' ? rawEngine.kind : 'native',
+  }
+  const updatedAt = typeof payload.updatedAt === 'number' && Number.isFinite(payload.updatedAt) ? payload.updatedAt : Date.now()
+  return {
+    ...payload,
+    agentId: payload.agentId,
+    revision: payload.revision,
+    state: payload.state as HostAgentState,
+    engine,
+    updatedAt,
+  }
 }
 
 /** Extract `{ agentId, inbox }` from a `/ws` `inbox` frame (`{ type: 'inbox', payload: { agentId, inbox } }`). */
@@ -155,11 +210,11 @@ export class TurnTracker {
     }
   }
 
-  /** Mark the turn finished from an `agent` idle status frame (used when `turn/end` was missed). */
-  finishFromIdle(): TurnUpdate[] {
+  /** Mark the turn finished from an `agent/state` terminal frame (used when `turn/end` was missed). */
+  finishFromIdle(reason = 'complete'): TurnUpdate[] {
     if (this.done || !this.started) return []
     this.done = true
-    this.reason = 'complete'
+    this.reason = reason || 'complete'
     return [{ kind: 'turn_end', reason: this.reason }]
   }
 

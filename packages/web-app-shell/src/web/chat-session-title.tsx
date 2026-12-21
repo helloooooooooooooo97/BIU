@@ -1,6 +1,11 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+} from '@biu/web-client/agent-status'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
@@ -23,7 +28,6 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import {
   bindSessionView,
-  useAgentBusy,
   useSessionViewValue,
   type SessionListItem,
   type SessionViewService,
@@ -273,15 +277,19 @@ const CrumbAgentMascot = memo(function CrumbAgentMascot({
   identity: ReturnType<typeof resolveSessionMascot>
 }) {
   const viewStatus = useSessionViewValue(sessionSource, (state) => (agentId ? state.agentStates?.[agentId] : undefined))
-  const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
-  const storeBusy = useAgentBusy(agentId)
+  const storeStatus = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => (agentId ? getAgentStatusesSnapshot().get(agentId)?.state : undefined),
+    () => undefined,
+  )
+  const effectiveStatus = viewStatus ?? storeStatus
   return (
     <SidebarMascot
       size={16}
       agentId={agentId}
       identity={identity}
-      status={viewStatus}
-      busy={viewBusy || storeBusy}
+      status={effectiveStatus}
+      busy={isAgentStateActive(effectiveStatus)}
       animate={false}
       title=""
     />

@@ -1,6 +1,7 @@
 import { deepEqual } from 'fast-equals'
 import {
   mergeContentEditFiles,
+  type HostAgentStateSnapshot,
   type SessionAcpConfig,
   type SessionGoal,
   type SessionInspectorBind,
@@ -23,14 +24,8 @@ export interface SessionListItem {
   updatedAt: number
   /** 最近一次用户发消息的时间；没有消息时缺省，排序回退到 updatedAt */
   lastMessageAt?: number
-  /** host 列表快照：该 session 的 agent 是否在跑 */
-  busy?: boolean
-  /** host 列表快照：最近一次已完成回合的结束时间戳（用于重载后恢复 review / error 状态环） */
-  lastTurnEndedAt?: number
-  /** host 列表快照：最近一次已完成回合的结束原因（如 complete / rate_limit / cancelled） */
-  lastTurnEndReason?: string
-  /** host 列表快照：该 session 当前挂起等待审批的数量 */
-  waitingApprovals?: number
+  /** Host-authoritative state + engine snapshot. */
+  agentState?: HostAgentStateSnapshot
   project?: { name: string; path?: string; boundAt: number }
   mascot?: { shape: string; color: string; eye?: number }
   tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }
@@ -60,9 +55,6 @@ export type InboxQueueItem = {
 /** 打开会话与上翻分页都只拉最近 / 更早的 100 轮，不再一次全量。 */
 export const SESSION_TAIL_TURNS = 100
 export const TRAJECTORY_TAIL_TURNS = 48
-
-/** send 乐观 busy 后，列表短暂仍可能 busy:false；超过此时长以列表为准。 */
-export const BUSY_HOLD_MS = 1500
 export const SESSION_CACHE_MAX = 16
 
 export interface UsageTrendPoint {
@@ -87,20 +79,10 @@ export interface SessionViewState {
   sessions: SessionListItem[]
   view: ConversationView
   focusCallId?: string
-  agentStatus: 'idle' | 'running'
   agentStep?: number
-  pending: boolean
   /** 忙碌时已入队、尚未开始的 wake/inject */
   inbox: InboxQueueItem[]
-  /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
-  busyAgents: Record<string, true>
-  /** 各 agent 当前挂起等待审批的数量 */
-  waitingAgents: Record<string, number>
-  /** 各 agent 最近一次异常/中止原因 */
-  errorAgents: Record<string, string>
-  /** 后台 agent 正常完成后的未读审阅时间戳 */
-  reviewAgents: Record<string, number>
-  /** 统一派生的 5 态映射（只含非 idle 项，缺失即 idle） */
+  /** 统一派生的 5 态映射（只含非 idle 项，缺失即 idle；单一真相源来自 `@biu/web-client/agent-status`） */
   agentStates: Record<string, AgentActivityState>
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
@@ -127,13 +109,7 @@ export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
   trajectory: [],
   sessions: [],
   view: 'chat',
-  agentStatus: 'idle',
-  pending: false,
   inbox: [],
-  busyAgents: {},
-  waitingAgents: {},
-  errorAgents: {},
-  reviewAgents: {},
   agentStates: {},
   approvalMode: 'auto',
   approvals: [],
@@ -148,7 +124,7 @@ export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
 
 export type SessionPayload = {
   id: string
-  busy?: boolean
+  agentState?: HostAgentStateSnapshot
   events: SessionEvent[]
   hasMore?: boolean
   totalTurns?: number
@@ -242,10 +218,7 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.mascot?.shape !== right.mascot?.shape ||
       left.mascot?.color !== right.mascot?.color ||
       left.mascot?.eye !== right.mascot?.eye ||
-      Boolean(left.busy) !== Boolean(right.busy) ||
-      (left.lastTurnEndedAt ?? 0) !== (right.lastTurnEndedAt ?? 0) ||
-      (left.lastTurnEndReason ?? '') !== (right.lastTurnEndReason ?? '') ||
-      (left.waitingApprovals ?? 0) !== (right.waitingApprovals ?? 0) ||
+      !jsonOptionalEqual(left.agentState, right.agentState) ||
       Boolean(left.pinned) !== Boolean(right.pinned) ||
       !tagsEqual(left.tag?.tags, right.tag?.tags) ||
       !jsonOptionalEqual(left.inspector, right.inspector) ||
@@ -266,36 +239,6 @@ export function turnInProgress(events: { type: string }[]) {
     if (type === 'turn/start') return true
   }
   return false
-}
-
-/** 侧栏呼吸看 busyAgents；检查器/列表项仍读 session.busy，两边必须一起改。 */
-export function patchSessionBusyList(
-  sessions: SessionListItem[],
-  agentId: string | null | undefined,
-  busy: boolean,
-): SessionListItem[] | undefined {
-  if (!agentId) return undefined
-  let changed = false
-  const next = sessions.map((item) => {
-    if (item.id !== agentId || Boolean(item.busy) === busy) return item
-    changed = true
-    return { ...item, busy }
-  })
-  return changed ? next : undefined
-}
-
-export function forgetStaleListBusy(
-  sessions: SessionListItem[],
-  locallyIdle: ReadonlySet<string>,
-): SessionListItem[] {
-  if (!locallyIdle.size) return sessions
-  let changed = false
-  const next = sessions.map((item) => {
-    if (!item.busy || !locallyIdle.has(item.id)) return item
-    changed = true
-    return { ...item, busy: false }
-  })
-  return changed ? next : sessions
 }
 
 export function reconcileInboxWithLocals(

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { Context } from 'cordis'
+import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { SessionViewService, resetSessionsListGet, type SessionViewState } from './index.ts'
 
 function patchView(view: SessionViewService, patch: Partial<SessionViewState>) {
@@ -11,15 +12,21 @@ function createView() {
   const view = new SessionViewService(ctx)
   patchView(view, {
     agentId: 'sess-1',
-    agentStatus: 'running',
-    pending: true,
     inbox: [],
     error: undefined,
+  })
+  applyHostAgentState({
+    agentId: 'sess-1',
+    revision: 1,
+    state: 'working',
+    engine: { kind: 'native' },
+    updatedAt: 100,
   })
   return view
 }
 
 afterEach(() => {
+  clearAgentStatusesForTests()
   resetSessionsListGet()
   vi.useRealTimers()
   vi.restoreAllMocks()

@@ -1,9 +1,14 @@
 import { emitAppEvent } from '@biu/web-client/app-events'
+import {
+  getAgentStatusesSnapshot,
+  subscribeAgentStatuses,
+  switchAgentEngine,
+} from '@biu/web-client/agent-status'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
-import type { SessionAcpConfig, SessionRuntime } from '@biu/types/session'
+import type { SessionAcpConfig, SessionRuntime, SwitchEngineRequest } from '@biu/types/session'
 import type { ApprovalMode, SessionListItem, SessionViewService } from '@biu/web-session-view'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 export interface ComposerAcpPreset {
   id: string
@@ -510,18 +515,35 @@ async function fetchPresetAcpModels(acp: SessionAcpConfig): Promise<ComposerAcpM
   return mergeCatalogWithSelectedModel(resolved, acp.model, acp.configOptions)
 }
 
-async function patchSessionRuntime(
-  agentId: string,
-  body: { runtime: SessionRuntime; acp?: Record<string, unknown> | null },
-): Promise<boolean> {
+async function runSwitchAgentEngine(agentId: string, req: SwitchEngineRequest): Promise<boolean> {
   try {
-    const res = await callApiResult(SESSION_CONTRACTS.updateConfig, {
-      params: { id: agentId },
-      body,
-    })
-    return res.ok
+    await switchAgentEngine(agentId, req)
+    return true
   } catch {
     return false
+  }
+}
+
+export function terminalCliDisplayLabel(cliId?: string | null): string {
+  const normalized = String(cliId ?? '').trim().toLowerCase()
+  switch (normalized) {
+    case 'agy':
+    case 'antigravity':
+      return 'Antigravity CLI'
+    case 'claude-code':
+    case 'claude':
+      return 'Claude Code'
+    case 'codex':
+      return 'Codex CLI'
+    case 'gemini':
+      return 'Gemini CLI'
+    case 'cursor':
+    case 'cursor-agent':
+      return 'Cursor CLI'
+    case 'opencode':
+      return 'OpenCode'
+    default:
+      return String(cliId ?? '').trim() || 'CLI'
   }
 }
 
@@ -629,6 +651,12 @@ export function useComposerAcp(opts: {
   const latestAcpKeyRef = useRef('')
   const mutationSeqRef = useRef(0)
   const patchChainRef = useRef<Promise<void>>(Promise.resolve())
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
+  const storeEngine = agentId ? agentStatuses.get(agentId)?.engine ?? null : null
 
   useEffect(() => {
     hydrateFromStorage()
@@ -659,27 +687,34 @@ export function useComposerAcp(opts: {
     }
   }, [modelOpen])
 
+  const serverRuntime: SessionRuntime =
+    storeEngine?.kind === 'acp'
+      ? 'acp'
+      : storeEngine?.kind === 'terminal-cli'
+        ? (storeEngine.terminal?.fallbackKind ?? (activeSession?.runtime === 'acp' ? 'acp' : 'native'))
+        : storeEngine?.kind === 'native'
+          ? 'native'
+          : activeSession?.runtime === 'acp'
+            ? 'acp'
+            : 'native'
+  const serverAcp: SessionAcpConfig | null =
+    serverRuntime === 'acp' ? (storeEngine?.acp ?? activeSession?.acp ?? null) : null
   const effectiveRuntime: SessionRuntime =
-    optimistic && optimistic.agentId === agentId
-      ? optimistic.runtime
-      : activeSession?.runtime === 'acp'
-        ? 'acp'
-        : 'native'
+    optimistic && optimistic.agentId === agentId ? optimistic.runtime : serverRuntime
   const activeAcp: SessionAcpConfig | null =
     effectiveRuntime === 'acp'
-      ? (optimistic && optimistic.agentId === agentId ? (optimistic.acp ?? null) : (activeSession?.acp ?? null))
+      ? (optimistic && optimistic.agentId === agentId ? (optimistic.acp ?? null) : serverAcp)
       : null
   const isAcp = effectiveRuntime === 'acp' && Boolean(activeAcp?.command)
 
-  // 当服务端 sessions 列表同步完成后清理本地乐观态
+  // 当权威状态同步完成后清理本地乐观态
   useEffect(() => {
     if (!optimistic || optimistic.agentId !== agentId) return
-    const serverRuntime: SessionRuntime = activeSession?.runtime === 'acp' ? 'acp' : 'native'
-    const serverPreset = activeSession?.acp?.preset ?? ''
-    const serverCmd = activeSession?.acp?.command ?? ''
-    const serverArgs = JSON.stringify(activeSession?.acp?.args ?? [])
-    const serverModel = activeSession?.acp?.model ?? ''
-    const serverOpts = JSON.stringify(activeSession?.acp?.configOptions ?? {})
+    const serverPreset = serverAcp?.preset ?? ''
+    const serverCmd = serverAcp?.command ?? ''
+    const serverArgs = JSON.stringify(serverAcp?.args ?? [])
+    const serverModel = serverAcp?.model ?? ''
+    const serverOpts = JSON.stringify(serverAcp?.configOptions ?? {})
     const optPreset = optimistic.acp?.preset ?? ''
     const optCmd = optimistic.acp?.command ?? ''
     const optArgs = JSON.stringify(optimistic.acp?.args ?? [])
@@ -697,14 +732,14 @@ export function useComposerAcp(opts: {
       setOptimistic(null)
     }
   }, [
-    activeSession?.acp?.args,
-    activeSession?.acp?.command,
-    activeSession?.acp?.configOptions,
-    activeSession?.acp?.model,
-    activeSession?.acp?.preset,
-    activeSession?.runtime,
     agentId,
     optimistic,
+    serverAcp?.args,
+    serverAcp?.command,
+    serverAcp?.configOptions,
+    serverAcp?.model,
+    serverAcp?.preset,
+    serverRuntime,
   ])
 
   const activeAcpKey = isAcp && activeAcp ? acpModelCacheKey(activeAcp) : ''
@@ -830,15 +865,15 @@ export function useComposerAcp(opts: {
     }
   }, [activeAcpKey, activeAcpModel, activeAcpOptsKey, agentId, isAcp, modelOpen, serverMatchesActiveAcp])
 
-  function enqueuePatch(
+  function enqueueSwitch(
     seq: number,
     targetId: string,
-    body: { runtime: SessionRuntime; acp?: Record<string, unknown> | null },
+    req: SwitchEngineRequest,
   ): Promise<boolean> {
     const task = patchChainRef.current
       .catch(() => undefined)
       .then(async () => {
-        const ok = await patchSessionRuntime(targetId, body)
+        const ok = await runSwitchAgentEngine(targetId, req)
         if (mutationSeqRef.current !== seq) return ok
         if (ok) {
           emitAppEvent('fsdb:change', { scope: 'records', path: '/agents', source: 'session-realtime' })
@@ -860,6 +895,7 @@ export function useComposerAcp(opts: {
     const cur = activeAcpRef.current ?? activeAcp
     if (
       isAcp &&
+      storeEngine?.kind !== 'terminal-cli' &&
       cur &&
       cur.command.trim() === preset.command.trim() &&
       JSON.stringify(cur.args ?? []) === JSON.stringify(preset.args)
@@ -884,15 +920,14 @@ export function useComposerAcp(opts: {
     latestAcpKeyRef.current = nextKey
     activeAcpRef.current = nextAcp
     setOptimistic({ agentId: targetId, runtime: 'acp', acp: nextAcp })
-    sessionView?.patchSessionRuntimeOptimistic?.(targetId, 'acp', nextAcp)
     const cachedNext = mergeCatalogWithSelectedModel(
       cachedModelsByKey.get(nextKey) ?? null,
       nextAcp.model,
       nextAcp.configOptions,
     )
     setAcpModelsEntry(cachedNext ? { key: nextKey, catalog: cachedNext } : null)
-    return enqueuePatch(seq, targetId, {
-      runtime: 'acp',
+    return enqueueSwitch(seq, targetId, {
+      kind: 'acp',
       acp: { preset: preset.id, command: preset.command, args: [...preset.args] },
     })
   }
@@ -911,14 +946,13 @@ export function useComposerAcp(opts: {
     activeAcpRef.current = nextAcp
     latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
-    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'acp', nextAcp)
     setAcpModelsEntry((prev) =>
       prev && prev.key === key
         ? { key, catalog: { ...prev.catalog, currentModelId: trimmed || undefined } }
         : prev,
     )
-    return enqueuePatch(seq, agentId, {
-      runtime: 'acp',
+    return enqueueSwitch(seq, agentId, {
+      kind: 'acp',
       acp: { ...nextAcp },
     })
   }
@@ -940,7 +974,6 @@ export function useComposerAcp(opts: {
     activeAcpRef.current = nextAcp
     latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
-    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'acp', nextAcp)
     setAcpModelsEntry((prev) =>
       prev && prev.key === key
         ? {
@@ -954,22 +987,21 @@ export function useComposerAcp(opts: {
           }
         : prev,
     )
-    return enqueuePatch(seq, agentId, {
-      runtime: 'acp',
+    return enqueueSwitch(seq, agentId, {
+      kind: 'acp',
       acp: { ...nextAcp },
     })
   }
 
   async function switchToNative(): Promise<boolean> {
-    if (!isAcp) return true
+    if (!isAcp && storeEngine?.kind !== 'terminal-cli') return true
     if (!agentId) return true
     const seq = ++mutationSeqRef.current
     activeAcpRef.current = null
     latestAcpKeyRef.current = ''
     setOptimistic({ agentId, runtime: 'native' })
-    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'native', null)
     setAcpModelsEntry(null)
-    return enqueuePatch(seq, agentId, { runtime: 'native' })
+    return enqueueSwitch(seq, agentId, { kind: 'native' })
   }
 
   async function toggleApprovalMode(explicitMode?: ApprovalMode): Promise<void> {

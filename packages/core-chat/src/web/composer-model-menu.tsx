@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { ConfirmDialog } from '@biu/biu-ui'
@@ -8,10 +8,10 @@ import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { ChevronRightIcon, CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import {
-  getTerminalTakeoverForAgent,
-  getTerminalTakeoversSnapshot,
-  subscribeTerminalTakeovers,
-} from '@biu/web-client/terminal-takeover'
+  getAgentStatusesSnapshot,
+  getAgentTerminalBinding,
+  subscribeAgentStatuses,
+} from '@biu/web-client/agent-status'
 import {
   inferModelCapabilities,
   localizeEndpointLabel,
@@ -28,7 +28,13 @@ import type { ApprovalMode } from '@biu/web-session-view'
 import { copyText } from './copy-text.ts'
 import { choiceKnob, knobValue, modelKnobs, modelModeSuffix, patchKnob } from './model-mode.tsx'
 import { CHAT_I18N_NS } from './locales/index.ts'
-import { acpPresetShortName, type ComposerAcpConfigOption, type ComposerAcpModelCatalog, type ComposerAcpPreset } from './use-composer-acp.ts'
+import {
+  acpPresetShortName,
+  terminalCliDisplayLabel,
+  type ComposerAcpConfigOption,
+  type ComposerAcpModelCatalog,
+  type ComposerAcpPreset,
+} from './use-composer-acp.ts'
 
 export type ComposerModelOption = {
   id: string
@@ -93,7 +99,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   mode: ModelModeValues
   capabilities: ModelCapabilities
   disabled?: boolean
-  onSelect: (option: T) => void
+  onSelect: (option: T) => unknown
   onMode: (next: Partial<ModelModeValues>) => void
   onAddModels: () => void
   acpSupported?: boolean
@@ -102,8 +108,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   acpModels?: ComposerAcpModelCatalog | null
   acpModelsLoading?: boolean
   approvalMode?: ApprovalMode
-  onSelectAcp?: (preset: ComposerAcpPreset) => void
-  onSelectNative?: () => void
+  onSelectAcp?: (preset: ComposerAcpPreset) => unknown
+  onSelectNative?: () => unknown
   onSelectAcpModel?: (modelId: string) => void
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
@@ -119,7 +125,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     title?: string,
     initialCommand?: string,
     agentId?: string,
-  ) => void
+  ) => unknown
 }) {
   const {
     models,
@@ -161,16 +167,20 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const [pendingEngineSwitch, setPendingEngineSwitch] = useState<{
     cliLabel: string
     targetLabel: string
-    takeoverAgentId: string
-    takeoverPaneId: string
-    proceed: () => void
+    proceed: () => unknown
   } | null>(null)
-  const terminalTakeovers = useSyncExternalStore(
-    subscribeTerminalTakeovers,
-    getTerminalTakeoversSnapshot,
-    getTerminalTakeoversSnapshot,
+  const [engineSwitchBusy, setEngineSwitchBusy] = useState(false)
+  const engineSwitchInFlightRef = useRef(false)
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
   )
-  const activeTakeover = agentId?.trim() ? terminalTakeovers.get(agentId.trim()) ?? null : null
+  const activeTerminalBinding = agentId?.trim()
+    ? (agentStatuses.get(agentId.trim())?.engine.kind === 'terminal-cli'
+        ? agentStatuses.get(agentId.trim())!.engine.terminal ?? null
+        : null)
+    : null
   const isAcp = Boolean(activeAcp?.command)
   const showLocalCli = Boolean((acpSupported || isAcp) && acpPresets.length > 0 && onSelectAcp)
   const acpAvailableModels = acpModels?.availableModels ?? []
@@ -278,17 +288,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     }
   }, [flyoutEl, flyoutOpen, pane, panelEl])
 
-  function confirmEngineSwitchIfTakenOver(targetLabel: string, proceed: () => void) {
-    const takeover = activeTakeover ?? getTerminalTakeoverForAgent(agentId)
-    if (!takeover) {
-      proceed()
+  function confirmEngineSwitchIfTakenOver(targetLabel: string, proceed: () => unknown) {
+    if (engineSwitchInFlightRef.current) return
+    const binding = activeTerminalBinding ?? getAgentTerminalBinding(agentId)
+    if (!binding) {
+      void proceed()
       return
     }
     setPendingEngineSwitch({
-      cliLabel: takeover.cliLabel,
+      cliLabel: terminalCliDisplayLabel(binding.cliId),
       targetLabel,
-      takeoverAgentId: takeover.agentId,
-      takeoverPaneId: takeover.paneId,
       proceed,
     })
   }
@@ -327,8 +336,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
       openMode === 'interactive' ? agentTitle?.trim() || title : title
     const launch = () => {
       if (onOpenCliTerminal) {
-        onOpenCliTerminal(cliId, openMode, resolvedTitle, initialCommand, resolvedAgentId)
-        return
+        return onOpenCliTerminal(cliId, openMode, resolvedTitle, initialCommand, resolvedAgentId)
       }
       emitAppEvent('biu:open-terminal-tab', {
         cliId,
@@ -339,15 +347,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
       })
     }
-    const takeover = openMode === 'interactive' ? (activeTakeover ?? getTerminalTakeoverForAgent(resolvedAgentId)) : null
+    const binding =
+      openMode === 'interactive' ? (activeTerminalBinding ?? getAgentTerminalBinding(resolvedAgentId)) : null
     const requestedCli = cliId?.trim().toLowerCase() ?? ''
-    const currentCli = takeover?.cliId.trim().toLowerCase() ?? ''
-    if (takeover && requestedCli && currentCli && requestedCli !== currentCli) {
+    const currentCli = binding?.cliId.trim().toLowerCase() ?? ''
+    if (binding && requestedCli && currentCli && requestedCli !== currentCli && requestedCli !== 'biu') {
       const targetEngineLabel = title?.trim() || cliId?.trim() || t('modelMenu.localCliShort')
       confirmEngineSwitchIfTakenOver(targetEngineLabel, launch)
       return
     }
-    launch()
+    void launch()
   }
 
   /** 在终端打开 BIU CLI：有会话时 `biu attach <agentId>`，否则 `biu`。 */
@@ -765,21 +774,31 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         <ConfirmDialog
           testId="composer-engine-switch-confirm"
           danger
+          confirmDisabled={engineSwitchBusy}
           title={t('composer.engineSwitchConfirmTitle')}
           message={t('composer.engineSwitchConfirmMessage', {
             cli: pendingEngineSwitch.cliLabel,
             target: pendingEngineSwitch.targetLabel,
           })}
           confirmLabel={t('composer.engineSwitchConfirmAction')}
-          onCancel={() => setPendingEngineSwitch(null)}
-          onConfirm={() => {
-            const next = pendingEngineSwitch
+          onCancel={() => {
+            if (engineSwitchInFlightRef.current) return
             setPendingEngineSwitch(null)
-            emitAppEvent('biu:release-terminal-takeover', {
-              agentId: next.takeoverAgentId,
-              paneId: next.takeoverPaneId,
-            })
-            next.proceed()
+          }}
+          onConfirm={() => {
+            if (engineSwitchInFlightRef.current) return
+            const next = pendingEngineSwitch
+            engineSwitchInFlightRef.current = true
+            setEngineSwitchBusy(true)
+            void (async () => {
+              try {
+                await Promise.resolve(next.proceed())
+              } finally {
+                engineSwitchInFlightRef.current = false
+                setEngineSwitchBusy(false)
+                setPendingEngineSwitch(null)
+              }
+            })()
           }}
         />
       ) : null}

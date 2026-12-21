@@ -13,6 +13,7 @@ import {
   type ResolvedConfig,
 } from '../config.ts'
 import { formatTable, printJson, type CommandContext } from '../context.ts'
+import { isAgentStateActive } from '../events.ts'
 import { readAll, writeLine, type CliIO } from '../io.ts'
 
 async function ask(io: CliIO, question: string, options: { secret?: boolean } = {}): Promise<string> {
@@ -276,7 +277,8 @@ export async function cmdDoctor(ctx: CommandContext): Promise<number> {
     })
     await run('agents', async () => {
       const agents = await client.listAgents()
-      return { ok: true, detail: `${agents.length} agent(s) visible, ${agents.filter((agent) => agent.busy).length} running` }
+      const activeCount = agents.filter((agent) => isAgentStateActive(agent.agentState?.state)).length
+      return { ok: true, detail: `${agents.length} agent(s) visible, ${activeCount} running` }
     })
     await run('stream', async () => {
       const stream = new EventStream(client)

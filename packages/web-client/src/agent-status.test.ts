@@ -1,20 +1,63 @@
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
+import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import {
+  applyHostAgentState,
   clearAgentStatusesForTests,
+  deriveAgentActivityState,
+  deriveAgentStatesRecord,
+  formatAgentActivitySummary,
+  getAgentEngine,
   getAgentStatus,
   getAgentStatusesSnapshot,
+  getAgentTerminalBinding,
+  hydrateHostAgentStates,
+  isAgentBusy,
+  markAgentReviewed,
+  resetAgentStateRevisions,
   resetAgentStatuses,
-  setAgentStatuses,
   subscribeAgentStatuses,
-  type AgentStatusSnapshot,
+  switchAgentEngine,
+  type HostAgentStateSnapshot,
 } from './agent-status.ts'
+
+const { callApiResultMock } = vi.hoisted(() => ({
+  callApiResultMock: vi.fn(),
+}))
+
+vi.mock('./typed-api.ts', () => ({
+  callApiResult: callApiResultMock,
+}))
 
 afterEach(() => {
   clearAgentStatusesForTests()
+  callApiResultMock.mockReset()
 })
 
-test('setAgentStatuses publishes snapshots, deduplicates identical updates, and notifies subscribers', () => {
+function makeHostState(
+  agentId: string,
+  overrides: Partial<HostAgentStateSnapshot> = {},
+): HostAgentStateSnapshot {
+  return {
+    agentId,
+    revision: 1,
+    state: 'idle',
+    engine: { kind: 'native' },
+    updatedAt: 1000,
+    ...overrides,
+  }
+}
+
+test('deriveAgentActivityState enforces strict priority: waiting > working > error > review > idle', () => {
+  assert.equal(deriveAgentActivityState({ hostState: 'waiting', hasUnreadReview: true }), 'waiting')
+  assert.equal(deriveAgentActivityState({ hostState: 'working', hasUnreadReview: true }), 'working')
+  assert.equal(deriveAgentActivityState({ hostState: 'error', hasUnreadReview: true }), 'error')
+  assert.equal(deriveAgentActivityState({ hostState: 'error', errorReviewed: true, hasUnreadReview: true }), 'idle')
+  assert.equal(deriveAgentActivityState({ hostState: 'idle', hasUnreadReview: true }), 'review')
+  assert.equal(deriveAgentActivityState({ hostState: 'idle', hasUnreadReview: false }), 'idle')
+})
+
+test('applyHostAgentState enforces monotonic revision gating and notifies subscribers only on changes', () => {
   let calls = 0
   const unsub = subscribeAgentStatuses(() => {
     calls += 1
@@ -22,105 +65,276 @@ test('setAgentStatuses publishes snapshots, deduplicates identical updates, and 
   try {
     assert.equal(getAgentStatusesSnapshot().size, 0)
     assert.equal(getAgentStatus('a1'), null)
-    assert.equal(getAgentStatus(''), null)
-    assert.equal(getAgentStatus(null), null)
 
-    const map1 = new Map<string, AgentStatusSnapshot>([
-      ['a1', { state: 'working', summary: 'Working', updatedAt: 100 }],
-      ['a2', { state: 'waiting', waitingCount: 2, summary: 'Waiting for 2 approvals', updatedAt: 100 }],
-    ])
-    setAgentStatuses(map1)
-    assert.equal(calls, 1)
-    assert.deepEqual(getAgentStatus('a1'), { state: 'working', summary: 'Working', updatedAt: 100 })
-    assert.deepEqual(getAgentStatus('a2'), {
-      state: 'waiting',
-      waitingCount: 2,
-      summary: 'Waiting for 2 approvals',
-      updatedAt: 100,
-    })
-
-    // Semantically identical map (even with fresh Map instance and different updatedAt) does not trigger re-render
-    setAgentStatuses(
-      new Map<string, AgentStatusSnapshot>([
-        ['a1', { state: 'working', summary: 'Working', updatedAt: 999 }],
-        ['a2', { state: 'waiting', waitingCount: 2, summary: 'Waiting for 2 approvals', updatedAt: 999 }],
-      ]),
+    assert.equal(
+      applyHostAgentState(makeHostState('a1', { revision: 2, state: 'working', step: 1 }), {
+        title: 'Research Bot',
+        mascot: { shape: 'circle', color: '#38bdf8', eye: 2 },
+      }),
+      true,
     )
     assert.equal(calls, 1)
+    assert.equal(getAgentStatus('a1')?.state, 'working')
+    assert.equal(isAgentBusy('a1'), true)
+    assert.equal(getAgentStatus('a1')?.title, 'Research Bot')
 
-    // State transition triggers notification
-    setAgentStatuses({
-      a1: { state: 'review', summary: 'Ready for review', updatedAt: 200 },
-    })
+    // Stale revision (< 2) is dropped completely
+    assert.equal(applyHostAgentState(makeHostState('a1', { revision: 1, state: 'idle' })), false)
+    assert.equal(getAgentStatus('a1')?.state, 'working')
+    assert.equal(calls, 1)
+
+    // Equal revision (= 2) does NOT overwrite state/engine
+    assert.equal(applyHostAgentState(makeHostState('a1', { revision: 2, state: 'idle' })), false)
+    assert.equal(getAgentStatus('a1')?.state, 'working')
+    assert.equal(calls, 1)
+
+    // Equal revision with updated metadata refreshes title without overwriting state
+    assert.equal(
+      applyHostAgentState(makeHostState('a1', { revision: 2, state: 'idle' }), { title: 'Renamed Bot' }),
+      true,
+    )
+    assert.equal(getAgentStatus('a1')?.state, 'working')
+    assert.equal(getAgentStatus('a1')?.title, 'Renamed Bot')
     assert.equal(calls, 2)
-    assert.equal(getAgentStatus('a1')?.state, 'review')
-    assert.equal(getAgentStatus('a2'), null)
+
+    // Higher revision transitions to waiting (PTY terminal-prompt)
+    assert.equal(
+      applyHostAgentState(
+        makeHostState('a1', {
+          revision: 3,
+          state: 'waiting',
+          waitingCount: 1,
+          waitingSource: 'terminal-prompt',
+        }),
+      ),
+      true,
+    )
+    assert.equal(getAgentStatus('a1')?.state, 'waiting')
+    assert.equal(getAgentStatus('a1')?.summary, 'Waiting for terminal input')
+    assert.equal(isAgentBusy('a1'), true)
+    assert.equal(calls, 3)
+
+    // After WS reconnect, resetAgentStateRevisions allows restarted Host revision 1
+    resetAgentStateRevisions()
+    assert.equal(applyHostAgentState(makeHostState('a1', { revision: 1, state: 'idle' })), true)
+    assert.equal(getAgentStatus('a1')?.state, 'idle')
+    assert.equal(isAgentBusy('a1'), false)
   } finally {
     unsub()
   }
 })
 
-test('resetAgentStatuses respects owner guard and clearAgentStatusesForTests resets unconditionally', () => {
+test('orthogonal local review derives from lastCompletedRevision and respects markAgentReviewed', () => {
+  // Background agent finishes a turn -> idle + lastCompletedRevision => review
+  applyHostAgentState(
+    makeHostState('bg', {
+      revision: 4,
+      state: 'idle',
+      lastCompletedRevision: 4,
+      lastTurnEndedAt: 5000,
+      lastTurnEndReason: 'complete',
+    }),
+  )
+  assert.equal(getAgentStatus('bg')?.state, 'review')
+  assert.equal(getAgentStatus('bg')?.summary, 'Ready for review')
+  assert.deepEqual(deriveAgentStatesRecord(), { bg: 'review' })
+
+  // Dwell review clears review
+  markAgentReviewed('bg', { includeError: false })
+  assert.equal(getAgentStatus('bg')?.state, 'idle')
+  assert.deepEqual(deriveAgentStatesRecord(), {})
+
+  // Error at revision 5 -> error; dwell (includeError: false) does NOT clear error
+  applyHostAgentState(
+    makeHostState('bg', {
+      revision: 5,
+      state: 'error',
+      errorReason: 'rate_limit',
+      lastCompletedRevision: 5,
+      lastTurnEndedAt: 6000,
+      lastTurnEndReason: 'rate_limit',
+    }),
+  )
+  assert.equal(getAgentStatus('bg')?.state, 'error')
+  assert.equal(formatAgentActivitySummary({ state: 'error', errorReason: 'rate_limit' }), 'Stopped (rate_limit)')
+  markAgentReviewed('bg', { includeError: false })
+  assert.equal(getAgentStatus('bg')?.state, 'error')
+
+  // Explicit review clears error
+  markAgentReviewed('bg', { includeError: true })
+  assert.equal(getAgentStatus('bg')?.state, 'idle')
+
+  // New working turn at revision 6 immediately shows working
+  applyHostAgentState(makeHostState('bg', { revision: 6, state: 'working' }))
+  assert.equal(getAgentStatus('bg')?.state, 'working')
+})
+
+test('hydrateHostAgentStates batches updates, prunes missing, and exposes engine/terminal binding', () => {
   const owner1 = {}
   const owner2 = {}
-  setAgentStatuses({ a1: { state: 'working' } }, owner1)
-  setAgentStatuses({ a2: { state: 'error', summary: 'Stopped (error)' } }, owner2)
-
-  // Stale owner1 disposing does not clear owner2's state
-  resetAgentStatuses(owner1)
-  assert.equal(getAgentStatus('a2')?.state, 'error')
-
-  // Active owner2 disposing clears state
-  resetAgentStatuses(owner2)
-  assert.equal(getAgentStatusesSnapshot().size, 0)
-
-  setAgentStatuses({ a3: { state: 'waiting', waitingCount: 1 } }, owner2)
-  clearAgentStatusesForTests()
-  assert.equal(getAgentStatusesSnapshot().size, 0)
-  assert.equal(getAgentStatus('a3'), null)
-})
-
-test('title and mascot metadata are preserved and notify subscribers when changed', () => {
-  let calls = 0
+  let notifications = 0
   const unsub = subscribeAgentStatuses(() => {
-    calls += 1
+    notifications += 1
   })
   try {
-    setAgentStatuses({
-      a1: {
-        state: 'idle',
-        title: 'Research Bot',
-        mascot: { shape: 'circle', color: '#38bdf8', eye: 2 },
-      },
+    hydrateHostAgentStates(
+      [
+        {
+          id: 'a1',
+          title: 'One',
+          agentState: makeHostState('a1', {
+            revision: 3,
+            state: 'working',
+            engine: {
+              kind: 'terminal-cli',
+              terminal: { cliId: 'agy', terminalSessionId: 'agent-a1', fallbackKind: 'native' },
+            },
+          }),
+        },
+        {
+          id: 'a2',
+          title: 'Two',
+          agentState: makeHostState('a2', { revision: 1, state: 'idle' }),
+        },
+      ],
+      { owner: owner1 },
+    )
+    assert.equal(notifications, 1)
+    assert.equal(getAgentEngine('a1')?.kind, 'terminal-cli')
+    assert.deepEqual(getAgentTerminalBinding('a1'), {
+      cliId: 'agy',
+      terminalSessionId: 'agent-a1',
+      fallbackKind: 'native',
     })
-    assert.equal(calls, 1)
-    assert.deepEqual(getAgentStatus('a1'), {
-      state: 'idle',
-      title: 'Research Bot',
-      mascot: { shape: 'circle', color: '#38bdf8', eye: 2 },
-    })
+    assert.equal(getAgentTerminalBinding('a2'), null)
 
-    // Identical title + mascot does not re-notify
-    setAgentStatuses({
-      a1: {
-        state: 'idle',
-        title: 'Research Bot',
-        mascot: { shape: 'circle', color: '#38bdf8', eye: 2 },
-      },
-    })
-    assert.equal(calls, 1)
+    // Prune a2 in single batch
+    hydrateHostAgentStates([{ id: 'a1', title: 'One' }], { pruneMissing: true, owner: owner2 })
+    assert.equal(getAgentStatus('a2'), null)
+    assert.equal(getAgentStatus('a1')?.state, 'working')
 
-    // Renaming agent notifies subscribers
-    setAgentStatuses({
-      a1: {
-        state: 'idle',
-        title: 'Renamed Bot',
-        mascot: { shape: 'circle', color: '#38bdf8', eye: 2 },
-      },
-    })
-    assert.equal(calls, 2)
-    assert.equal(getAgentStatus('a1')?.title, 'Renamed Bot')
+    // Stale owner1 dispose does not wipe owner2
+    resetAgentStatuses(owner1)
+    assert.equal(getAgentStatus('a1')?.state, 'working')
+    resetAgentStatuses(owner2)
+    assert.equal(getAgentStatusesSnapshot().size, 0)
   } finally {
     unsub()
   }
+})
+
+test('switchAgentEngine calls POST /api/agents/:id/engine and applies returned agentState immediately', async () => {
+  const nextState = makeHostState('a1', {
+    revision: 7,
+    state: 'idle',
+    engine: {
+      kind: 'terminal-cli',
+      terminal: { cliId: 'claude-code', terminalSessionId: 'agent-a1', fallbackKind: 'native' },
+    },
+  })
+  callApiResultMock.mockResolvedValue({
+    ok: true,
+    status: 200,
+    data: {
+      ok: true,
+      agentId: 'a1',
+      agentState: nextState,
+      config: null,
+      terminalSessionId: 'agent-a1',
+    },
+  })
+
+  const res = await switchAgentEngine('a1', { kind: 'terminal-cli', cliId: 'claude-code' })
+  assert.equal(callApiResultMock.mock.calls[0]?.[0], SESSION_CONTRACTS.switchEngine)
+  assert.equal(res.terminalSessionId, 'agent-a1')
+  assert.equal(getAgentEngine('a1')?.kind, 'terminal-cli')
+  assert.equal(getAgentTerminalBinding('a1')?.cliId, 'claude-code')
+})
+
+test('Host restart (revision dropping 50 -> 3) still surfaces brand-new review and error turns when lastTurnEndedAt advances', () => {
+  // Agent reviewed at high revision (50) and timestamp T1=10_000 before Host restart
+  applyHostAgentState(
+    makeHostState('restart-review', {
+      revision: 50,
+      state: 'idle',
+      lastCompletedRevision: 50,
+      lastTurnEndedAt: 10_000,
+      lastTurnEndReason: 'complete',
+      updatedAt: 10_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-review')?.state, 'review')
+  markAgentReviewed('restart-review', { includeError: true })
+  assert.equal(getAgentStatus('restart-review')?.state, 'idle')
+
+  applyHostAgentState(
+    makeHostState('restart-err', {
+      revision: 50,
+      state: 'error',
+      errorReason: 'old_err',
+      lastCompletedRevision: 50,
+      lastTurnEndedAt: 10_000,
+      lastTurnEndReason: 'old_err',
+      updatedAt: 10_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-err')?.state, 'error')
+  markAgentReviewed('restart-err', { includeError: true })
+  assert.equal(getAgentStatus('restart-err')?.state, 'idle')
+
+  // Simulate full browser reload / Host restart without clearing localStorage reviewed watermarks:
+  // Host revisions restart at 1, and new turns finish at rev=3 with T2=20_000 > T1=10_000.
+  resetAgentStatuses()
+  applyHostAgentState(
+    makeHostState('restart-review', {
+      revision: 3,
+      state: 'idle',
+      lastCompletedRevision: 3,
+      lastTurnEndedAt: 20_000,
+      lastTurnEndReason: 'complete',
+      updatedAt: 20_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-review')?.state, 'review')
+
+  applyHostAgentState(
+    makeHostState('restart-err', {
+      revision: 3,
+      state: 'error',
+      errorReason: 'new_err',
+      lastCompletedRevision: 3,
+      lastTurnEndedAt: 20_000,
+      lastTurnEndReason: 'new_err',
+      updatedAt: 20_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-err')?.state, 'error')
+
+  // Live WS reconnect path: resetAgentStateRevisions strips rev/errorRev so
+  // even an error without lastTurnEndedAt (e.g., PTY exit) at rev=2 surfaces cleanly.
+  markAgentReviewed('restart-err', { includeError: true })
+  assert.equal(getAgentStatus('restart-err')?.state, 'idle')
+  resetAgentStateRevisions()
+  applyHostAgentState(
+    makeHostState('restart-err', {
+      revision: 2,
+      state: 'error',
+      errorReason: 'pty_exit_1',
+      updatedAt: 30_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-err')?.state, 'error')
+
+  // Replaying an ALREADY-reviewed completion (same T1=10_000) after reset stays idle
+  applyHostAgentState(
+    makeHostState('restart-review', {
+      revision: 1,
+      state: 'idle',
+      lastCompletedRevision: 1,
+      lastTurnEndedAt: 10_000,
+      lastTurnEndReason: 'complete',
+      updatedAt: 10_000,
+    }),
+  )
+  assert.equal(getAgentStatus('restart-review')?.state, 'idle')
 })

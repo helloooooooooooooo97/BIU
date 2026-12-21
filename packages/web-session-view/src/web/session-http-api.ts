@@ -2,7 +2,7 @@ import { t } from '@biu/public-i18n'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
-import type { SessionGoal } from '@biu/types/session'
+import type { HostAgentStateSnapshot, SessionGoal } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 import { invalidateSessionTurnsCache } from './session-seed.ts'
 import type { DerivedMessage, SessionEvent } from './session-project.ts'
@@ -251,7 +251,7 @@ export async function postSessionMessageApi(
     error?: string
     agentId?: string
     text?: string
-    busy?: boolean
+    agentState?: HostAgentStateSnapshot
     queued?: boolean
     inbox?: InboxQueueItem[]
   }
@@ -267,7 +267,7 @@ export async function postSessionMessageApi(
     error?: string
     agentId?: string
     text?: string
-    busy?: boolean
+    agentState?: HostAgentStateSnapshot
     queued?: boolean
     inbox?: InboxQueueItem[]
   }
@@ -335,26 +335,31 @@ export async function fetchSessionInboxApi(
   ) as Promise<InboxQueueItem[] | null>
 }
 
-export async function postCancelSessionApi(agentId: string): Promise<void> {
+export async function postCancelSessionApi(agentId: string): Promise<HostAgentStateSnapshot | undefined> {
   invalidateSessionInboxCache(agentId)
   invalidateSessionTurnsCache(agentId)
-  await callApiResult(SESSION_CONTRACTS.cancel, {
+  const res = await callApiResult(SESSION_CONTRACTS.cancel, {
     params: { id: agentId },
     allowEmptyResponse: true,
-  }).catch(() => undefined)
+  }).catch(() => null)
+  return res?.ok ? (res.data.agentState as HostAgentStateSnapshot | undefined) : undefined
 }
 
 export async function postControlGoalApi(
   agentId: string,
   action: 'pause' | 'resume' | 'clear',
-): Promise<{ ok: boolean; data: { error?: string; goal?: SessionGoal | null } }> {
+): Promise<{ ok: boolean; data: { error?: string; goal?: SessionGoal | null; agentState?: HostAgentStateSnapshot } }> {
   const res = await callApiResult(SESSION_CONTRACTS.controlGoal, {
     params: { id: agentId },
     body: { action },
   })
   return {
     ok: res.ok,
-    data: (res.ok ? res.data : res.body) as { error?: string; goal?: SessionGoal | null },
+    data: (res.ok ? res.data : res.body) as {
+      error?: string
+      goal?: SessionGoal | null
+      agentState?: HostAgentStateSnapshot
+    },
   }
 }
 

@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
-import { clearAgentStatusesForTests, setAgentStatuses } from '@biu/web-client/agent-status'
+import { applyHostAgentState, clearAgentStatusesForTests, getAgentStatus } from '@biu/web-client/agent-status'
 import type { SessionViewService, SessionViewState } from '@biu/web-session-view'
 import { afterEach, test, vi } from 'vitest'
 import { RECORD_CHAT_FETCH_TURNS, SessionRecordChat, sessionsChrome } from './sessions-chrome.tsx'
@@ -35,7 +35,14 @@ test('sessionsChrome renders standalone mascot icon, plain title label, and form
   assert.equal(iconView.container.querySelector('.agent-status-ring'), null)
   iconView.unmount()
 
-  setAgentStatuses({ 'sess-1': { state: 'waiting', waitingCount: 1 } })
+  applyHostAgentState({
+    agentId: 'sess-1',
+    revision: 1,
+    state: 'waiting',
+    waitingCount: 1,
+    engine: { kind: 'native' },
+    updatedAt: 100,
+  })
   const waitingIconView = render(createElement(Icon, { record, size: 24 }))
   assert.ok(waitingIconView.container.querySelector('.agent-status-ring.is-waiting'))
   waitingIconView.unmount()
@@ -123,4 +130,96 @@ test('SessionRecordChat fetches recent turns with no-store and subscribes to liv
       ),
     )
   })
+})
+
+test('SessionRecordChat ignores stale lower-revision agent/state and HTTP snapshots', async () => {
+  const handlers = new Map<string, Set<(payload: unknown) => void>>()
+  const snapshot = {
+    onMessage: (type: string, fn: (payload: unknown) => void) => {
+      let set = handlers.get(type)
+      if (!set) {
+        set = new Set()
+        handlers.set(type, set)
+      }
+      set.add(fn)
+      return () => {
+        set?.delete(fn)
+      }
+    },
+  }
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    return new Response(
+      JSON.stringify({
+        events: [],
+        agentState: {
+          agentId: 'sess-stale',
+          revision: 1,
+          state: 'idle',
+          engine: { kind: 'native' },
+          updatedAt: 100,
+        },
+        hasMore: false,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+
+  applyHostAgentState({
+    agentId: 'sess-stale',
+    revision: 5,
+    state: 'working',
+    engine: { kind: 'native' },
+    updatedAt: 500,
+  })
+
+  const state = {
+    agentId: 'other-session',
+    sessions: [],
+    nodes: [],
+    trajectory: [],
+    inbox: [],
+    switchingSession: false,
+    hasMoreOlder: false,
+    loadingOlder: false,
+    agentStates: {},
+  } as unknown as SessionViewState
+  const sessionView = {
+    subscribe: () => () => undefined,
+    get: () => state,
+  } as unknown as SessionViewService
+
+  render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(SessionRecordChat, {
+        path: '/agents',
+        record: { id: 'sess-stale' },
+        field: 'content',
+        spec: { type: 'file' },
+        value: null,
+        schema: { fields: { ...REQUIRED_RECORD_FIELDS } },
+        sessionView,
+        snapshot,
+      }),
+    ),
+  )
+
+  await waitFor(() => {
+    assert.equal(getAgentStatus('sess-stale')?.state, 'working')
+  })
+
+  // Stale WS agent/state (rev 2 < 5) must be dropped without overwriting active state
+  act(() => {
+    for (const fn of handlers.get('agent/state') ?? []) {
+      fn({
+        agentId: 'sess-stale',
+        revision: 2,
+        state: 'idle',
+        engine: { kind: 'native' },
+        updatedAt: 200,
+      })
+    }
+  })
+  assert.equal(getAgentStatus('sess-stale')?.state, 'working')
 })

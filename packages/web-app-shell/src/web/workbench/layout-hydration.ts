@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { isAgentStateActive } from '@biu/web-client/agent-status'
 import { resolveSessionMascot } from '@biu/public-mascot'
 import type { bindSessionView, SessionViewService, SessionViewState } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
@@ -61,12 +62,10 @@ export function useWorkbenchSessionViewData(
       })),
     [rawSessions],
   )
-  const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
-    Boolean(state.agentId && state.busyAgents[state.agentId]),
-  )
   const sessionStatus = useSessionViewState(sessionView, useSessionView, (state) =>
     state.agentId ? state.agentStates?.[state.agentId] : undefined,
   )
+  const sessionBusy = isAgentStateActive(sessionStatus)
   const sessionIdentity = useMemo(
     () => (agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null),
     [agentId, currentSession?.mascot],

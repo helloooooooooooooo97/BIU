@@ -10,7 +10,9 @@ import {
   buildSidebarSections,
   compareSessionRows,
   folderNameFromPath,
+  isAgentStateActive,
   sessionActivityAt,
+  type AgentActivityState,
   type SessionListItem,
   type SessionSidebarGroup,
   type SidebarSection,
@@ -102,12 +104,13 @@ export { formatRelativeTime as formatSessionTime } from '@biu/biu-ui/time-format
 
 export function filterSessionsByPrefs(
   sessions: SessionListItem[],
-  busyAgents: Record<string, true>,
+  agentStates: Record<string, AgentActivityState>,
   prefs: Pick<AgentSidebarPrefs, 'orderBy' | 'starred' | 'status'>,
 ): SessionListItem[] {
   const filtered = sessions.filter((item) => {
-    if (prefs.status === 'busy' && !busyAgents[item.id]) return false
-    if (prefs.status === 'idle' && busyAgents[item.id]) return false
+    const active = isAgentStateActive(agentStates[item.id])
+    if (prefs.status === 'busy' && !active) return false
+    if (prefs.status === 'idle' && active) return false
     if (prefs.starred === 'starred' && !item.pinned) return false
     return true
   })

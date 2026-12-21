@@ -1,10 +1,14 @@
-import { memo } from 'react'
+import { memo, useSyncExternalStore } from 'react'
 import { TagIcon } from '@heroicons/react/16/solid'
 import { RecordIconView, tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
-import { useAgentBusy } from '@biu/web-session-view'
+import {
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+} from '@biu/web-client/agent-status'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { TableGlyph } from './table-glyph.tsx'
 import { recordPreviewEmoji } from './sidebar-preview.ts'
@@ -44,7 +48,12 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
   mascotEye?: number
   size: 'sm' | 'lg'
 }) {
-  const busy = useAgentBusy(agentId)
+  const snap = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => getAgentStatusesSnapshot().get(agentId),
+    () => undefined,
+  )
+  const busy = isAgentStateActive(snap?.state)
   const mascot =
     mascotShape && mascotColor
       ? { shape: mascotShape, color: mascotColor, ...(mascotEye !== undefined ? { eye: mascotEye } : {}) }
@@ -55,6 +64,7 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
         size={size === 'lg' ? 32 : 16}
         agentId={agentId}
         identity={resolveSessionMascot(agentId, mascot)}
+        status={snap?.state}
         busy={busy}
         animate={false}
         title=""

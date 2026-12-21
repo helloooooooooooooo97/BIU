@@ -78,10 +78,11 @@ describe('card helpers', () => {
     expect(formatElapsed(65_000)).toBe('1m 05s')
   })
 
-  it('renders a box whose lines all have equal display width, even with CJK', () => {
+  it('renders a box whose lines all have equal display width, even with CJK and agentState badges', () => {
+    const plainPal = { ...pal, dim: (t: string) => t, bold: (t: string) => t, cyan: (t: string) => t, green: (t: string) => t, yellow: (t: string) => t, red: (t: string) => t }
     const card = renderSessionCard(
       { version: '0.1.6', title: '修复登录页面的问题', agentId: 'a1b2', host: 'http://127.0.0.1:3000', model: 'gpt-5', effort: 'high', engine: 'codex', workspaceId: 'ws-1', projectPath: '/Users/a97/项目/biu', width: 60 },
-      { ...pal, dim: (t) => t, bold: (t) => t, cyan: (t) => t, green: (t) => t, yellow: (t) => t },
+      plainPal,
     )
     const lines = card.split('\n')
     expect(lines[0].startsWith('╭─ BIU CLI v0.1.6 ')).toBe(true)
@@ -89,6 +90,19 @@ describe('card helpers', () => {
     expect(new Set(lines.map((l) => displayWidth(l))).size).toBe(1)
     expect(card).toContain('local')
     expect(card).toContain('Esc interrupt')
+
+    for (const [state, badge] of [
+      ['working', '● working'],
+      ['waiting', '● waiting'],
+      ['error', '● error'],
+    ] as const) {
+      const stateCard = renderSessionCard(
+        { version: '0.1.6', title: 'Long title for state badge', agentId: 'a1b2', host: 'http://127.0.0.1:3000', agentState: state, width: 60 },
+        plainPal,
+      )
+      expect(stateCard).toContain(badge)
+      expect(new Set(stateCard.split('\n').map((l) => displayWidth(l))).size).toBe(1)
+    }
   })
 })
 

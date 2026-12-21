@@ -73,6 +73,8 @@ export interface OpenTerminalTabEventDetail {
   initialCommand?: string
   /** 可选：关联来源代理 ID；从代理聊天框打开外部 CLI 终端时传入，用于原生 --resume 续聊或注入跨引擎交接摘要 */
   agentId?: string
+  /** 可选：已由 `POST /api/agents/:id/engine` 预分配的终端会话 ID（前端直接打开并连接该 PTY，不再重复创建） */
+  terminalSessionId?: string
   /** 是否在打开后分屏展示 */
   split?: 'right' | 'left' | 'down' | 'up'
 }
@@ -177,7 +179,6 @@ export interface BiuEventMap {
   'biu:workbench-rename-tab': WorkbenchRenameTabEventDetail | undefined
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
   'biu:focus-terminal-tab': { paneId: string }
-  'biu:release-terminal-takeover': { agentId: string; paneId?: string }
   'biu:terminal-session-exit': TerminalSessionExitEventDetail
   'biu:layout-phase': LayoutPhaseEventDetail
   'biu:split-resize-end': undefined

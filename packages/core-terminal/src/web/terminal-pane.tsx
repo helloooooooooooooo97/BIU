@@ -6,7 +6,6 @@ import {
   getAgentStatus,
   subscribeAgentStatuses,
 } from '@biu/web-client/agent-status'
-import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
 import {
   extractAgentIdFromTerminalPaneId,
   extractTerminalSessionId,
@@ -20,9 +19,7 @@ import {
   clearTerminalPaneRuntimeState,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
-  isExternalCliTakeover,
   peekTerminalPendingCommand,
-  publishTerminalTakeoverForPane,
   renameTerminalSessionRemote,
   setTerminalPaneRuntimeState,
   subscribeTerminalPanes,
@@ -134,15 +131,6 @@ export function TerminalWorkbenchPane({
     },
     [handleUserInteraction],
   )
-
-  useEffect(() => {
-    if (!isExternalCliTakeover(takeoverAgentId, cliId)) return
-    if (connState === 'exited' || connState === 'error') {
-      clearTerminalTakeoverByPane(paneId)
-      return
-    }
-    publishTerminalTakeoverForPane(paneId)
-  }, [paneId, takeoverAgentId, cliId, effectiveTitle, connState])
 
   const handleRename = useCallback(
     (nextTitle: string) => {

@@ -1,3 +1,4 @@
+import type { HostAgentState } from '../events.ts'
 import type { Palette } from '../io.ts'
 
 export interface SessionCardInfo {
@@ -10,7 +11,7 @@ export interface SessionCardInfo {
   effort?: string
   engine?: string
   projectPath?: string
-  busy?: boolean
+  agentState?: HostAgentState
   width?: number
 }
 
@@ -81,6 +82,25 @@ export function isLocalHost(host: string): boolean {
 
 const HINT = 'Esc interrupt · Ctrl+O expand · /switch · /model · /help'
 
+function stateBadge(state: HostAgentState | undefined, pal: Palette): { text: string; width: number } {
+  switch (state) {
+    case 'working': {
+      const text = ` ${pal.yellow('● working')}`
+      return { text, width: displayWidth(text) }
+    }
+    case 'waiting': {
+      const text = ` ${pal.cyan('● waiting')}`
+      return { text, width: displayWidth(text) }
+    }
+    case 'error': {
+      const text = ` ${pal.red('● error')}`
+      return { text, width: displayWidth(text) }
+    }
+    default:
+      return { text: '', width: 0 }
+  }
+}
+
 /** Render the session banner as a rounded box (no trailing newline). */
 export function renderSessionCard(info: SessionCardInfo, pal: Palette): string {
   const width = Math.max(28, Math.floor(info.width ?? 72))
@@ -106,11 +126,12 @@ export function renderSessionCard(info: SessionCardInfo, pal: Palette): string {
   const hostTag = local ? pal.green('● local') : pal.cyan('● cloud')
   const hostPlain = clipWidth(info.host, Math.max(4, contentWidth - labelWidth - 9))
 
-  const agentTitle = clipWidth(info.title || 'BIU CLI', Math.max(8, contentWidth - labelWidth - displayWidth(info.agentId) - 4 - (info.busy ? 7 : 0)))
+  const badge = stateBadge(info.agentState, pal)
+  const agentTitle = clipWidth(info.title || 'BIU CLI', Math.max(8, contentWidth - labelWidth - displayWidth(info.agentId) - 4 - badge.width))
   const lines: string[] = []
   lines.push(
     box(
-      `${pal.dim('Agent'.padEnd(labelWidth))}${pal.bold(agentTitle)} ${pal.dim(`(${info.agentId})`)}${info.busy ? ` ${pal.yellow('● busy')}` : ''}`,
+      `${pal.dim('Agent'.padEnd(labelWidth))}${pal.bold(agentTitle)} ${pal.dim(`(${info.agentId})`)}${badge.text}`,
     ),
   )
   const modelParts = [info.model, info.effort].filter((p): p is string => Boolean(p))

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { AgentActivityState, SessionListItem, SessionViewService } from '@biu/web-session-view'
-import { clearAgentStatusesForTests, setAgentStatuses } from '@biu/web-client/agent-status'
+import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { ChatSidebar, resolveSidebarGroupProjectPath } from './chat-sidebar.tsx'
 
 function makeSessions(count: number): SessionListItem[] {
@@ -233,16 +233,42 @@ test('ChatSidebar renders 5-state orbital rings, waiting/error row hints, and cl
     'ag-rev': 'review',
     'ag-work': 'working',
   }
-  setAgentStatuses({
-    'ag-wait': { state: 'waiting', waitingCount: 2, summary: '2 项待确认审批' },
-    'ag-err': { state: 'error', summary: '执行超时' },
-    'ag-rev': { state: 'review', summary: '刚完成' },
-    'ag-work': { state: 'working', summary: '运行中' },
+  applyHostAgentState({
+    agentId: 'ag-wait',
+    revision: 1,
+    state: 'waiting',
+    waitingCount: 2,
+    engine: { kind: 'native' },
+    updatedAt: 100,
+  })
+  applyHostAgentState({
+    agentId: 'ag-err',
+    revision: 1,
+    state: 'error',
+    errorReason: 'timeout',
+    engine: { kind: 'native' },
+    updatedAt: 100,
+  })
+  applyHostAgentState({
+    agentId: 'ag-rev',
+    revision: 1,
+    state: 'idle',
+    lastCompletedRevision: 1,
+    lastTurnEndedAt: 100,
+    lastTurnEndReason: 'complete',
+    engine: { kind: 'native' },
+    updatedAt: 100,
+  })
+  applyHostAgentState({
+    agentId: 'ag-work',
+    revision: 1,
+    state: 'working',
+    engine: { kind: 'native' },
+    updatedAt: 100,
   })
   const state = {
     sessions,
     agentId: 'ag-idle',
-    busyAgents: { 'ag-work': true } as Record<string, true>,
     agentStates,
   }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
@@ -277,11 +303,11 @@ test('ChatSidebar renders 5-state orbital rings, waiting/error row hints, and cl
   const waitHint = waitRow.querySelector('[data-testid="sidebar-session-status-hint"]')
   assert.ok(waitHint)
   assert.equal(waitHint.getAttribute('data-agent-status'), 'waiting')
-  assert.equal(waitHint.getAttribute('title'), '2 项待确认审批')
+  assert.equal(waitHint.getAttribute('title'), 'Waiting for 2 approvals')
   const errHint = errRow.querySelector('[data-testid="sidebar-session-status-hint"]')
   assert.ok(errHint)
   assert.equal(errHint.getAttribute('data-agent-status'), 'error')
-  assert.equal(errHint.getAttribute('title'), '执行超时')
+  assert.equal(errHint.getAttribute('title'), 'Stopped (timeout)')
   // Working/review/idle keep normal timestamps
   assert.ok(workRow.querySelector('[data-testid="sidebar-session-time"]'))
   assert.ok(revRow.querySelector('[data-testid="sidebar-session-time"]'))
@@ -370,14 +396,30 @@ test('P1 #12: ChatSidebar keeps agentStates and WindowedSessionList memoized whe
     updatedAt: Date.now() - 5_000,
   }
   const sessions: SessionListItem[] = [watchedSession, waitingSession]
-  setAgentStatuses({
-    'ag-work': { state: 'working', summary: 'Working', title: '运行代理' },
-    'ag-wait': { state: 'waiting', waitingCount: 1, summary: '1 项待确认审批', title: '审批代理' },
-  })
+  applyHostAgentState(
+    {
+      agentId: 'ag-work',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    },
+    { title: '运行代理' },
+  )
+  applyHostAgentState(
+    {
+      agentId: 'ag-wait',
+      revision: 1,
+      state: 'waiting',
+      waitingCount: 1,
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    },
+    { title: '审批代理' },
+  )
   const state = {
     sessions,
     agentId: 'ag-work',
-    busyAgents: { 'ag-work': true } as Record<string, true>,
     agentStates: {
       'ag-work': 'working',
       'ag-wait': 'waiting',
@@ -402,22 +444,47 @@ test('P1 #12: ChatSidebar keeps agentStates and WindowedSessionList memoized whe
   trackIdReads = true
   idReads = 0
 
-  // Updating title and working-agent summary must NOT rebuild agentStates or re-render WindowedSessionList
+  // Updating title and working-agent step must NOT rebuild agentStates or re-render WindowedSessionList
   await act(async () => {
-    setAgentStatuses({
-      'ag-work': { state: 'working', summary: 'Still working step 2', title: '运行代理 (更新)' },
-      'ag-wait': { state: 'waiting', waitingCount: 1, summary: '1 项待确认审批', title: '审批代理 (更新)' },
-    })
+    applyHostAgentState(
+      {
+        agentId: 'ag-work',
+        revision: 2,
+        state: 'working',
+        step: 2,
+        engine: { kind: 'native' },
+        updatedAt: 200,
+      },
+      { title: '运行代理 (更新)' },
+    )
+    applyHostAgentState(
+      {
+        agentId: 'ag-wait',
+        revision: 1,
+        state: 'waiting',
+        waitingCount: 1,
+        engine: { kind: 'native' },
+        updatedAt: 200,
+      },
+      { title: '审批代理 (更新)' },
+    )
   })
   assert.equal(idReads, 0, 'WindowedSessionList and status memos must stay memoized on title/working-summary updates')
 
   // Updating waiting-agent summary SHOULD update the waiting hint tooltip while still leaving agentStates untouched
   await act(async () => {
-    setAgentStatuses({
-      'ag-work': { state: 'working', summary: 'Still working step 2', title: '运行代理 (更新)' },
-      'ag-wait': { state: 'waiting', waitingCount: 2, summary: '2 项待确认审批', title: '审批代理 (更新)' },
-    })
+    applyHostAgentState(
+      {
+        agentId: 'ag-wait',
+        revision: 2,
+        state: 'waiting',
+        waitingCount: 2,
+        engine: { kind: 'native' },
+        updatedAt: 300,
+      },
+      { title: '审批代理 (更新)' },
+    )
   })
   const waitHint = view.container.querySelector('[data-biu-id="ag-wait"] [data-testid="sidebar-session-status-hint"]')
-  assert.equal(waitHint?.getAttribute('title'), '2 项待确认审批')
+  assert.equal(waitHint?.getAttribute('title'), 'Waiting for 2 approvals')
 })

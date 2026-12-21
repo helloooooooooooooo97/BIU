@@ -1,4 +1,9 @@
 import { onAppEvent } from '@biu/web-client/app-events'
+import {
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+} from '@biu/web-client/agent-status'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { useT } from '@biu/public-i18n/react'
 import './locales/index.ts'
@@ -21,7 +26,6 @@ import {
   isWorkbenchAppPath,
   parseAppPath,
   sessionAppPath,
-  useAgentBusy,
   useSessionViewValue,
   setSidebarPersist,
   SIDEBAR_PERSIST,
@@ -100,15 +104,19 @@ const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
   identity: ReturnType<typeof resolveSessionMascot>
 }) {
   const viewStatus = useSessionViewValue(sessionSource, (state) => (agentId ? state.agentStates?.[agentId] : undefined))
-  const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
-  const storeBusy = useAgentBusy(agentId)
+  const storeStatus = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => (agentId ? getAgentStatusesSnapshot().get(agentId)?.state : undefined),
+    () => undefined,
+  )
+  const effectiveStatus = viewStatus ?? storeStatus
   return (
     <SidebarMascot
       size={16}
       agentId={agentId}
       identity={identity}
-      status={viewStatus}
-      busy={viewBusy || storeBusy}
+      status={effectiveStatus}
+      busy={isAgentStateActive(effectiveStatus)}
       animate={false}
       title=""
     />

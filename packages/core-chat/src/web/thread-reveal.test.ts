@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { act, cleanup, render } from '@testing-library/react'
+import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { bindSessionView, type ChatNode, type SessionViewService, type SessionViewState } from '@biu/web-session-view'
 import { ChatThread } from './thread.tsx'
 import {
@@ -421,6 +422,13 @@ describe('thread follows the latest message', () => {
     }
     globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
 
+    applyHostAgentState({
+      agentId: 's-follow',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
     const listeners = new Set<() => void>()
     let state = {
       agentId: 's-follow',
@@ -428,11 +436,10 @@ describe('thread follows the latest message', () => {
       nodes: [user('u-1'), reply('r-1')],
       trajectory: [],
       inbox: [],
-      pending: true,
       switchingSession: false,
       hasMoreOlder: false,
       loadingOlder: false,
-      busyAgents: {},
+      agentStates: { 's-follow': 'working' },
     } as unknown as SessionViewState
 
     const sessionView = {
@@ -499,12 +506,20 @@ describe('thread follows the latest message', () => {
       })
       expect(scroller.scrollTop).toBe(450)
     } finally {
+      clearAgentStatusesForTests()
       scroller.remove()
       globalThis.ResizeObserver = prevRO
     }
   })
 
   it('clears reserved min-height on the previous turn when a new turn arrives externally without pending', () => {
+    applyHostAgentState({
+      agentId: 's-external-sync',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
     const listeners = new Set<() => void>()
     let state = {
       agentId: 's-external-sync',
@@ -512,11 +527,10 @@ describe('thread follows the latest message', () => {
       nodes: [user('u-1'), reply('r-1')],
       trajectory: [],
       inbox: [],
-      pending: true,
       switchingSession: false,
       hasMoreOlder: false,
       loadingOlder: false,
-      busyAgents: {},
+      agentStates: { 's-external-sync': 'working' },
     } as unknown as SessionViewState
 
     const sessionView = {
@@ -556,15 +570,22 @@ describe('thread follows the latest message', () => {
       expect(firstTurn).toBeTruthy()
       expect(firstTurn?.style.minHeight).toBe('800px')
 
-      // Turn 1 finishes, then Turn 2 arrives from CLI sidecar sync with pending=false
+      // Turn 1 finishes, then Turn 2 arrives from CLI sidecar sync with idle host state
       act(() => {
+        applyHostAgentState({
+          agentId: 's-external-sync',
+          revision: 2,
+          state: 'idle',
+          engine: { kind: 'native' },
+          updatedAt: 200,
+        })
         state = {
           ...state,
-          pending: false,
           nodes: [user('u-1'), reply('r-1'), user('u-2'), reply('r-2')],
         }
         for (const fn of listeners) fn()
       })
+      clearAgentStatusesForTests()
 
       const olderTurn = scroller.querySelector<HTMLElement>('[data-turn-anchor="u-1"]')
       const syncedTurn = scroller.querySelector<HTMLElement>('[data-turn-anchor="u-2"]')

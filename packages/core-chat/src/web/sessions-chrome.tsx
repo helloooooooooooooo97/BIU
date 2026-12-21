@@ -1,5 +1,12 @@
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
-import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
+import {
+  applyHostAgentState,
+  getAgentStatus,
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+  type HostAgentStateSnapshot,
+} from '@biu/web-client/agent-status'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
@@ -14,7 +21,6 @@ import {
   applySessionEvent,
   projectNodes,
   reuseStableNodes,
-  useAgentBusy,
   type ApprovalMode,
   type ChatNode,
   type InboxKind,
@@ -65,13 +71,13 @@ function sessionMascot(record: DbRecord) {
 
 function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number }) {
   const agentId = String(record.id)
-  const busy = useAgentBusy(agentId)
   const statusSnap = useSyncExternalStore(
     subscribeAgentStatuses,
     () => getAgentStatusesSnapshot().get(agentId),
     () => undefined,
   )
-  const status = statusSnap?.state ?? (busy ? 'working' : undefined)
+  const status = statusSnap?.state
+  const busy = isAgentStateActive(status)
   const identity = resolveSessionMascot(agentId, sessionMascot(record))
   return <SidebarMascot size={size} agentId={agentId} identity={identity} status={status} busy={busy} animate={false} title="" />
 }
@@ -140,8 +146,6 @@ const EMPTY_LIVE_INBOX: InboxQueueItem[] = []
 type SessionRecordLiveSlice = {
   agentId: string | null
   nodes: ChatNode[]
-  pending: boolean
-  busy: boolean
   inbox: InboxQueueItem[]
   goal: SessionListItem['goal']
   sessionItem: SessionListItem | null
@@ -166,8 +170,6 @@ function useSessionRecordLive(
     const isLive = state.agentId === agentId
     const nextAgentId = isLive ? state.agentId : null
     const nextNodes = isLive ? state.nodes : EMPTY_LIVE_NODES
-    const nextPending = isLive ? Boolean(state.pending) : false
-    const nextBusy = Boolean(state.busyAgents?.[agentId])
     const nextInbox = isLive ? state.inbox : EMPTY_LIVE_INBOX
     const nextSessionItem = state.sessions?.find((item) => item.id === agentId) ?? null
     const nextGoal = nextSessionItem?.goal
@@ -180,8 +182,6 @@ function useSessionRecordLive(
       prev &&
       prev.agentId === nextAgentId &&
       prev.nodes === nextNodes &&
-      prev.pending === nextPending &&
-      prev.busy === nextBusy &&
       prev.inbox === nextInbox &&
       prev.goal === nextGoal &&
       prev.sessionItem === nextSessionItem &&
@@ -195,8 +195,6 @@ function useSessionRecordLive(
     const next: SessionRecordLiveSlice = {
       agentId: nextAgentId,
       nodes: nextNodes,
-      pending: nextPending,
-      busy: nextBusy,
       inbox: nextInbox,
       goal: nextGoal,
       sessionItem: nextSessionItem,
@@ -252,22 +250,25 @@ async function postSessionRecordMessage(
     const data = res.data as {
       error?: string
       text?: string
-      busy?: boolean
+      agentState?: HostAgentStateSnapshot
       inbox?: InboxQueueItem[]
     }
     if (Array.isArray(data.inbox)) opts.onSetInbox(data.inbox)
-    if (data.busy === false) {
-      opts.onSetPending(false)
-      void loadSessionNodes(agentId)
-        .then((reloaded: { events?: unknown; hasMore?: unknown } | null) => {
-          if (reloaded && Array.isArray(reloaded.events)) {
-            opts.onSetEvents(reloaded.events as SessionEvent[])
-          }
-          if (reloaded && typeof reloaded.hasMore === 'boolean') {
-            opts.onSetHasMoreOlder(reloaded.hasMore)
-          }
-        })
-        .catch(() => undefined)
+    if (data.agentState) {
+      applyHostAgentState(data.agentState)
+      if (!isAgentStateActive(getAgentStatus(agentId)?.state)) {
+        opts.onSetPending(false)
+        void loadSessionNodes(agentId)
+          .then((reloaded: { events?: unknown; hasMore?: unknown } | null) => {
+            if (reloaded && Array.isArray(reloaded.events)) {
+              opts.onSetEvents(reloaded.events as SessionEvent[])
+            }
+            if (reloaded && typeof reloaded.hasMore === 'boolean') {
+              opts.onSetHasMoreOlder(reloaded.hasMore)
+            }
+          })
+          .catch(() => undefined)
+      }
     }
     if (typeof data.text === 'string' && (data.text.startsWith('模型调用失败：') || data.text.startsWith('Model call failed:'))) {
       opts.onSetError(data.text)
@@ -377,11 +378,15 @@ export function SessionRecordChat({
   const [localHasMoreOlder, setLocalHasMoreOlder] = useState(false)
   const [localLoadingOlder, setLocalLoadingOlder] = useState(false)
 
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
+  const storeActive = isAgentStateActive(agentStatuses.get(agentId)?.state)
   const shown = live?.agentId === agentId ? live.nodes : nodes
   const isLiveSession = live?.agentId === agentId
-  const pending = isLiveSession
-    ? Boolean(live?.pending)
-    : localPending || Boolean(live?.busy)
+  const pending = isLiveSession ? storeActive : localPending || storeActive
   const inbox = isLiveSession ? (live?.inbox ?? []) : localInbox
   const goal = live?.goal
   const shownError = isLiveSession ? live?.error : localError
@@ -453,13 +458,14 @@ export function SessionRecordChat({
       setEvents((prev) => (prev.length === 0 ? seededEvents : prev))
     }
     const ac = new AbortController()
-    const apply = (body: { events?: unknown; busy?: unknown; hasMore?: unknown } | null) => {
+    const apply = (body: { events?: unknown; agentState?: HostAgentStateSnapshot; hasMore?: unknown } | null) => {
       if (!body) return
       if (Array.isArray(body.events)) {
         setEvents(body.events as SessionEvent[])
       }
-      if (typeof body.busy === 'boolean') {
-        setLocalPending(body.busy)
+      if (body.agentState) {
+        applyHostAgentState(body.agentState)
+        setLocalPending(isAgentStateActive(getAgentStatus(agentId)?.state))
       }
       if (typeof body.hasMore === 'boolean') {
         setLocalHasMoreOlder(body.hasMore)
@@ -467,8 +473,9 @@ export function SessionRecordChat({
     }
     void loadSessionNodes(agentId, ac.signal)
       .then((body) => {
-        apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null)
-        if (body && (body as { busy?: unknown }).busy) {
+        const parsed = body as { events?: unknown; agentState?: HostAgentStateSnapshot; hasMore?: unknown } | null
+        apply(parsed)
+        if (parsed?.agentState && isAgentStateActive(parsed.agentState.state)) {
           void callApi(SESSION_CONTRACTS.getInbox, {
             params: { id: agentId },
             signal: ac.signal,
@@ -485,7 +492,9 @@ export function SessionRecordChat({
       const detail = (event as CustomEvent<{ id?: string }>).detail
       if (detail?.id && detail.id !== agentId) return
       void loadSessionNodes(agentId, ac.signal)
-        .then((body) => apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null))
+        .then((body) =>
+          apply(body as { events?: unknown; agentState?: HostAgentStateSnapshot; hasMore?: unknown } | null),
+        )
         .catch(() => undefined)
     }
     const offRefresh = onAppEvent('fsdb:detail-refresh', (_detail, event) => onRefresh(event))
@@ -538,10 +547,12 @@ export function SessionRecordChat({
             : setTimeout(flushEvents, 0)
       }
     })
-    const offAgent = snapshot.onMessage('agent', (payload) => {
-      const detail = payload as { agentId?: string; status?: 'idle' | 'running' } | undefined
+    const offAgentState = snapshot.onMessage('agent/state', (payload) => {
+      const detail = payload as HostAgentStateSnapshot | undefined
       if (!detail || detail.agentId !== agentId) return
-      setLocalPending(detail.status === 'running')
+      if (applyHostAgentState(detail)) {
+        setLocalPending(isAgentStateActive(getAgentStatus(agentId)?.state))
+      }
     })
     const offInbox = snapshot.onMessage('inbox', (payload) => {
       const detail = payload as { agentId?: string; inbox?: InboxQueueItem[] } | undefined
@@ -552,7 +563,7 @@ export function SessionRecordChat({
       cancelFrame()
       pendingEvents = []
       offSession()
-      offAgent()
+      offAgentState()
       offInbox()
     }
   }, [agentId, setEvents, snapshot])

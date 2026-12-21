@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
-import { resetAgentBusyMap, syncAgentBusyMap } from '@biu/web-session-view'
+import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import type { DbRecord } from '@biu/type-file-system'
 import { AGENTS_COLLECTION_PATH } from './database-path.ts'
 import { CrumbItemGlyph } from './nav-glyphs.tsx'
@@ -10,7 +10,7 @@ import { RecordMark } from './record-mark.tsx'
 
 afterEach(() => {
   cleanup()
-  resetAgentBusyMap()
+  clearAgentStatusesForTests()
 })
 
 function agentRecord(id: string): DbRecord {
@@ -22,7 +22,7 @@ function agentRecord(id: string): DbRecord {
   }
 }
 
-test('RecordMark applies lightweight CSS breathing (.is-busy) only to running agents', () => {
+test('RecordMark applies lightweight CSS breathing (.is-busy) only to active agents', () => {
   const { container } = render(
     <div>
       <div data-testid="row-a">
@@ -44,7 +44,13 @@ test('RecordMark applies lightweight CSS breathing (.is-busy) only to running ag
   assert.equal(markB()?.classList.contains('is-busy'), false)
 
   act(() => {
-    syncAgentBusyMap({ 'agent-a': true })
+    applyHostAgentState({
+      agentId: 'agent-a',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
   })
 
   assert.equal(markA()?.classList.contains('is-busy'), true)
@@ -53,14 +59,20 @@ test('RecordMark applies lightweight CSS breathing (.is-busy) only to running ag
   assert.equal(markB()?.getAttribute('data-busy'), null)
 
   act(() => {
-    syncAgentBusyMap({})
+    applyHostAgentState({
+      agentId: 'agent-a',
+      revision: 2,
+      state: 'idle',
+      engine: { kind: 'native' },
+      updatedAt: 200,
+    })
   })
 
   assert.equal(markA()?.classList.contains('is-busy'), false)
   assert.equal(markA()?.getAttribute('data-busy'), null)
 })
 
-test('CrumbItemGlyph for /agents record subscribes to live agent busy breathing even without mascot payload', () => {
+test('CrumbItemGlyph for /agents record subscribes to live agent status even without mascot payload', () => {
   const { container } = render(
     <div data-testid="crumb-agent">
       <CrumbItemGlyph kind="record" collection={AGENTS_COLLECTION_PATH} recordId="agent-tab-1" />
@@ -73,7 +85,13 @@ test('CrumbItemGlyph for /agents record subscribes to live agent busy breathing 
   assert.equal(mark()?.querySelector('.sidebar-mascot-status'), null)
 
   act(() => {
-    syncAgentBusyMap({ 'agent-tab-1': true })
+    applyHostAgentState({
+      agentId: 'agent-tab-1',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
   })
 
   assert.equal(mark()?.classList.contains('is-busy'), true)
@@ -81,7 +99,13 @@ test('CrumbItemGlyph for /agents record subscribes to live agent busy breathing 
   assert.ok(mark()?.querySelector('.sidebar-mascot-status'))
 
   act(() => {
-    syncAgentBusyMap({})
+    applyHostAgentState({
+      agentId: 'agent-tab-1',
+      revision: 2,
+      state: 'idle',
+      engine: { kind: 'native' },
+      updatedAt: 200,
+    })
   })
 
   assert.equal(mark()?.classList.contains('is-busy'), false)

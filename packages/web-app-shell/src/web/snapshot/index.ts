@@ -4,6 +4,7 @@ import { subscribeLocale } from '@biu/public-i18n'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
+import { applyHostAgentState, type HostAgentStateSnapshot } from '@biu/web-client/agent-status'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { reportClientError } from '@biu/web-client/event-log'
 import { recordPerfSample } from '@biu/web-client/perf-rum'
@@ -614,37 +615,29 @@ export class SnapshotService extends Service {
             }
           }
         }
-        if (parsed.type === 'agent') {
-          const status =
+        if (parsed.type === 'agent/state') {
+          const snapshot =
             parsed.payload && typeof parsed.payload === 'object'
-              ? (parsed.payload as {
-                  agentId?: unknown
-                  status?: unknown
-                  step?: unknown
-                  version?: unknown
-                })
+              ? (parsed.payload as HostAgentStateSnapshot)
               : null
-          if (status && (status.status === 'idle' || status.status === 'running')) {
-            const agentId = typeof status.agentId === 'string' ? status.agentId : undefined
-            const step = typeof status.step === 'number' ? status.step : undefined
-            const version =
-              typeof status.version === 'number' && Number.isFinite(status.version)
-                ? status.version
-                : undefined
+          if (
+            snapshot &&
+            typeof snapshot.agentId === 'string' &&
+            snapshot.agentId.trim() &&
+            typeof snapshot.revision === 'number' &&
+            Number.isFinite(snapshot.revision) &&
+            (snapshot.state === 'idle' ||
+              snapshot.state === 'working' ||
+              snapshot.state === 'waiting' ||
+              snapshot.state === 'error')
+          ) {
             const view = this.ctx.get('sessionView') as
-              | {
-                  setAgentStatus: (
-                    status: 'idle' | 'running',
-                    step?: number,
-                    agentId?: string,
-                    opts?: { version?: number },
-                  ) => void
-                }
+              | { applyAgentState?: (snap: HostAgentStateSnapshot) => void }
               | undefined
-            if (version !== undefined) {
-              view?.setAgentStatus(status.status, step, agentId, { version })
+            if (typeof view?.applyAgentState === 'function') {
+              view.applyAgentState(snapshot)
             } else {
-              view?.setAgentStatus(status.status, step, agentId)
+              applyHostAgentState(snapshot)
             }
           }
         }

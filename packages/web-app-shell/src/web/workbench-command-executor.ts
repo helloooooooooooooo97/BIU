@@ -228,11 +228,11 @@ function openTerminalViaEvent(
         ? opts.placement
         : undefined
 
+    const launcher = target.launcher && target.launcher !== 'shell' ? target.launcher : undefined
+    const timeoutMs = target.agentId && launcher && launcher !== 'biu' ? 5000 : 600
     const timer = setTimeout(() => {
       finish({ ok: false, error: 'timeout' })
-    }, 600)
-
-    const launcher = target.launcher && target.launcher !== 'shell' ? target.launcher : undefined
+    }, timeoutMs)
     const detail: Record<string, unknown> = {
       mode: launcher ? 'interactive' : 'shell',
       ...(launcher ? { cliId: launcher } : {}),
