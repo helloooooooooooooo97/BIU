@@ -19,6 +19,9 @@ import {
   type SessionRuntime,
 } from '@biu/types/session'
 import {
+  TERMINAL_WS_BIN_TAG_OUTPUT,
+  TERMINAL_WS_BIN_TAG_REPLAY,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
   findTerminalCliLauncher,
   normalizeTerminalCliId,
   type CreateTerminalSessionRequest,
@@ -185,8 +188,11 @@ interface AgentLoopLookupService {
   disposeAcpSession?: (agentId: string) => boolean | void
 }
 
-export const TERMINAL_WS_BIN_TAG_OUTPUT = 0x01
-export const TERMINAL_WS_BIN_TAG_REPLAY = 0x02
+export {
+  TERMINAL_WS_BIN_TAG_OUTPUT,
+  TERMINAL_WS_BIN_TAG_REPLAY,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
+}
 
 export function encodeTerminalBinaryFrame(tag: number, data: string): Buffer {
   const byteLength = Buffer.byteLength(data, 'utf8')
@@ -216,14 +222,19 @@ function sendWsBinaryFrame(socket: WebSocket, tag: number, data: string): void {
   }
 }
 
-function parseWsQueryParams(request: IncomingMessage): { sessionId: string; binaryMode: boolean } {
+function parseWsQueryParams(request: IncomingMessage): {
+  sessionId: string
+  binaryMode: boolean
+  initialVisible: boolean
+} {
   try {
     const url = new URL(request.url ?? '', 'http://localhost')
     const sessionId = url.searchParams.get('id')?.trim() ?? ''
     const binaryMode = url.searchParams.get('bin') === '1'
-    return { sessionId, binaryMode }
+    const initialVisible = url.searchParams.get('visible') !== '0'
+    return { sessionId, binaryMode, initialVisible }
   } catch {
-    return { sessionId: '', binaryMode: false }
+    return { sessionId: '', binaryMode: false, initialVisible: true }
   }
 }
 
@@ -1294,7 +1305,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       socket.close(4403, 'terminal_desktop_only')
       return
     }
-    const { sessionId, binaryMode } = parseWsQueryParams(request)
+    const { sessionId, binaryMode, initialVisible } = parseWsQueryParams(request)
     if (!sessionId) {
       socket.close(4400, 'missing_session_id')
       return
@@ -1302,7 +1313,78 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
     let closed = false
     let detachFn: (() => void) | null = null
+    let attachedReady = false
+    let visible = initialVisible
+    let missedOutput = false
+    let restoringSnapshot = false
+    let revealSeq = 0
     const pendingFrames: TerminalClientFrame[] = []
+
+    const sendSnapshotData = (snapshot: string) => {
+      if (binaryMode) {
+        sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_SNAPSHOT, snapshot)
+      } else {
+        sendWsFrame(socket, { type: 'snapshot', data: snapshot })
+      }
+    }
+
+    const handleVisibilityChange = (nextVisible: boolean) => {
+      if (!nextVisible) {
+        visible = false
+        revealSeq += 1
+        if (restoringSnapshot) {
+          restoringSnapshot = false
+          missedOutput = true
+        }
+        return
+      }
+      visible = true
+      if (!attachedReady || !missedOutput || restoringSnapshot) return
+
+      missedOutput = false
+      restoringSnapshot = true
+      const seq = ++revealSeq
+
+      // Local pool fast-path: flush any pending output batch and deliver snapshot synchronously
+      // so subsequent live output on the same tick cannot race with an async microtask.
+      if (!pool.isDaemon) {
+        try {
+          const snapshot = pool.getSnapshotSync(sessionId)
+          if (!closed && visible && seq === revealSeq) {
+            restoringSnapshot = false
+            if (typeof snapshot === 'string') {
+              sendSnapshotData(snapshot)
+            }
+          } else {
+            restoringSnapshot = false
+            if (!closed && !visible) missedOutput = true
+          }
+        } catch {
+          restoringSnapshot = false
+          if (!closed && !visible) missedOutput = true
+        }
+        return
+      }
+
+      void pool
+        .getSnapshot(sessionId)
+        .then((snapshot) => {
+          if (closed) return
+          if (!visible || seq !== revealSeq) {
+            if (!visible) missedOutput = true
+            return
+          }
+          restoringSnapshot = false
+          if (typeof snapshot === 'string') {
+            sendSnapshotData(snapshot)
+          }
+        })
+        .catch(() => {
+          if (closed || seq !== revealSeq) return
+          restoringSnapshot = false
+          missedOutput = true
+        })
+    }
 
     const handleClientFrame = (frame: TerminalClientFrame) => {
       if (frame.type === 'input' && typeof frame.data === 'string') {
@@ -1310,6 +1392,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         void pool.write(sessionId, frame.data).catch(() => undefined)
       } else if (frame.type === 'resize') {
         void pool.resize(sessionId, frame.cols, frame.rows).catch(() => undefined)
+      } else if (frame.type === 'visibility' && typeof frame.visible === 'boolean') {
+        handleVisibilityChange(frame.visible)
       } else if (frame.type === 'ping') {
         sendWsFrame(socket, { type: 'pong', ts: frame.ts })
       }
@@ -1324,6 +1408,12 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         return
       }
       if (!frame || typeof frame !== 'object') return
+      // Apply visibility immediately even before attach resolves so a socket connecting in
+      // hidden state never receives useless initial replay or early live output.
+      if (frame.type === 'visibility' && typeof frame.visible === 'boolean') {
+        handleVisibilityChange(frame.visible)
+        return
+      }
       if (!detachFn) {
         pendingFrames.push(frame)
         return
@@ -1333,6 +1423,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
     socket.on('close', () => {
       closed = true
+      revealSeq += 1
+      restoringSnapshot = false
       pendingFrames.length = 0
       detachFn?.()
       detachFn = null
@@ -1342,6 +1434,10 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       .attach(sessionId, (event) => {
         if (closed) return
         if (event.type === 'output') {
+          if (!visible || restoringSnapshot) {
+            if (!visible) missedOutput = true
+            return
+          }
           if (binaryMode) {
             sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_OUTPUT, event.data)
           } else {
@@ -1363,12 +1459,17 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           return
         }
         detachFn = attached.detach
+        attachedReady = true
         sendWsFrame(socket, { type: 'ready', session: attached.session })
         if (attached.replay) {
-          if (binaryMode) {
-            sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_REPLAY, attached.replay)
+          if (visible) {
+            if (binaryMode) {
+              sendWsBinaryFrame(socket, TERMINAL_WS_BIN_TAG_REPLAY, attached.replay)
+            } else {
+              sendWsFrame(socket, { type: 'replay', data: attached.replay })
+            }
           } else {
-            sendWsFrame(socket, { type: 'replay', data: attached.replay })
+            missedOutput = true
           }
         }
         if (attached.session.exited) {
@@ -1384,6 +1485,14 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   })
 }
 
+export {
+  DEFAULT_MAX_SNAPSHOT_BYTES,
+  TerminalSnapshotBuffer,
+  compactCarriageReturns,
+  compactTerminalReplay,
+  type TerminalSnapshotBufferOptions,
+  type TrackedTerminalModes,
+} from './terminal-snapshot.ts'
 export {
   TerminalPtyPool,
   classifyOscTitleSignal,

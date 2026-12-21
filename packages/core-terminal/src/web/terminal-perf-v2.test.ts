@@ -12,7 +12,10 @@ import {
   type WebglTerminalLike,
 } from './terminal-webgl-pool.ts'
 import {
+  DEFAULT_BURST_BUDGET_BYTES,
   DEFAULT_MAX_QUEUED_BYTES,
+  DEFAULT_SYNC_MAX_BYTES,
+  DEFAULT_SYNC_TIMEOUT_MS,
   DEFAULT_WRITE_BUDGET_BYTES,
   LAYOUT_PHASE_EVENT,
   SPLIT_RESIZE_END_EVENT,
@@ -27,6 +30,7 @@ import {
 import {
   TERMINAL_BIN_TAG_OUTPUT,
   TERMINAL_BIN_TAG_REPLAY,
+  TERMINAL_BIN_TAG_SNAPSHOT,
   decodeBinaryTerminalFrame,
 } from './terminal-canvas.tsx'
 
@@ -402,6 +406,173 @@ describe('TerminalWriteQueue', () => {
     queue.dispose()
     smallQueue.dispose()
   })
+
+  test('coalesces DEC Mode 2026 synchronized output atomically across chunk boundaries (>64KB in one write)', () => {
+    vi.useFakeTimers()
+    expect(DEFAULT_BURST_BUDGET_BYTES).toBe(512 * 1024)
+    expect(DEFAULT_SYNC_MAX_BYTES).toBe(512 * 1024)
+    expect(DEFAULT_SYNC_TIMEOUT_MS).toBe(100)
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    const queue = new TerminalWriteQueue(terminal)
+    const enc = new TextEncoder()
+
+    // Split \x1b[?2026h across chunks and exceed 64KB (140KB payload)
+    queue.enqueue(enc.encode('\x1b[?202'))
+    queue.enqueue(enc.encode('6h' + 'A'.repeat(70_000)))
+    expect(queue.isSyncBuffering).toBe(true)
+
+    // Still inside sync block: advancing one rAF MUST NOT flush partial frame
+    vi.advanceTimersByTime(32)
+    expect(written).toHaveLength(0)
+
+    // Split \x1b[?2026l across chunks
+    queue.enqueue(enc.encode('B'.repeat(70_000) + '\x1b[?2026'))
+    vi.advanceTimersByTime(32)
+    expect(written).toHaveLength(0)
+
+    queue.enqueue(enc.encode('l'))
+    expect(queue.isSyncBuffering).toBe(false)
+
+    // Next rAF flushes the entire 140KB+ sync frame in ONE atomic term.write() call
+    vi.advanceTimersByTime(20)
+    expect(written).toHaveLength(1)
+    const decoded = new TextDecoder().decode(written[0] as Uint8Array)
+    expect(decoded).toBe(`\x1b[?2026h${'A'.repeat(70_000)}${'B'.repeat(70_000)}\x1b[?2026l`)
+    expect(queue.pendingBytes).toBe(0)
+
+    queue.dispose()
+  })
+
+  test('DEC Mode 2026 safety timeout and byte cap prevent unclosed sync blocks from stalling the terminal', () => {
+    vi.useFakeTimers()
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    // 1) Timeout safety (100ms)
+    const queue = new TerminalWriteQueue(terminal, { syncTimeoutMs: 100, syncMaxBytes: 1024 })
+    queue.enqueue('\x1b[?2026hunclosed-frame')
+    expect(queue.isSyncBuffering).toBe(true)
+
+    vi.advanceTimersByTime(80)
+    expect(written).toEqual([])
+
+    vi.advanceTimersByTime(40) // crosses 100ms timeout + rAF
+    expect(queue.isSyncBuffering).toBe(false)
+    expect(written).toEqual(['\x1b[?2026hunclosed-frame'])
+
+    // 2) Byte cap safety: exceeding syncMaxBytes flushes immediately on next rAF without waiting 100ms
+    written.length = 0
+    queue.enqueue('\x1b[?2026h' + 'X'.repeat(1200))
+    expect(queue.isSyncBuffering).toBe(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['\x1b[?2026h' + 'X'.repeat(1200)])
+
+    queue.dispose()
+  })
+
+  test('flushes full-screen clear redraws and reset() snapshots with 512KB burst budget instead of 64KB slow-scrolling', () => {
+    vi.useFakeTimers()
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    const queue = new TerminalWriteQueue(terminal)
+
+    // 1) Full-screen clear (\x1b[2J\x1b[3J\x1b[H) + 180KB TUI redraw flushes in ONE write
+    const redraw = `\x1b[2J\x1b[3J\x1b[H${'R'.repeat(180_000)}`
+    queue.enqueue(redraw)
+    vi.advanceTimersByTime(20)
+    expect(written).toHaveLength(1)
+    expect(written[0]).toBe(redraw)
+
+    // 2) Subsequent normal output (150KB without clear/sync) returns to 64KB/frame budget
+    written.length = 0
+    queue.enqueue('N'.repeat(150_000))
+    vi.advanceTimersByTime(20)
+    expect(written).toHaveLength(1)
+    expect((written[0] as string).length).toBe(DEFAULT_WRITE_BUDGET_BYTES)
+
+    // 3) reset(snapshot) flushes 200KB snapshot in ONE write, even if snapshot ends with unclosed \x1b[?2026h
+    written.length = 0
+    const onSettled = vi.fn()
+    const snapshot = `${'S'.repeat(200_000)}\x1b[?2026h`
+    queue.reset(snapshot, onSettled)
+    expect(terminal.reset).toHaveBeenCalledTimes(1)
+    expect(queue.isSyncBuffering).toBe(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toHaveLength(1)
+    expect(written[0]).toBe(snapshot)
+    expect(onSettled).toHaveBeenCalledTimes(1)
+
+    queue.dispose()
+  })
+
+  test('setHidden(true/false) pauses all xterm writes while hidden and resumes cleanly when visible', () => {
+    vi.useFakeTimers()
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    const queue = new TerminalWriteQueue(terminal, { initialHidden: true })
+    expect(queue.isHidden).toBe(true)
+    expect(queue.isFrozen()).toBe(true)
+
+    queue.enqueue('while-mounted-hidden')
+    vi.advanceTimersByTime(100)
+    expect(written).toEqual([])
+
+    // Layout settled event MUST NOT wake a hidden write queue
+    emitAppEvent('biu:layout-phase', { phase: 'settled' })
+    vi.advanceTimersByTime(50)
+    expect(written).toEqual([])
+
+    // Unhiding flushes buffered writes on next rAF
+    queue.setHidden(false)
+    expect(queue.isHidden).toBe(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['while-mounted-hidden'])
+
+    // Re-hiding pauses new writes immediately
+    written.length = 0
+    queue.setHidden(true)
+    queue.enqueue('hidden-again')
+    vi.advanceTimersByTime(100)
+    expect(written).toEqual([])
+
+    queue.setHidden(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['hidden-again'])
+
+    queue.dispose()
+  })
 })
 
 describe('TerminalFitScheduler', () => {
@@ -666,10 +837,88 @@ describe('TerminalFitScheduler', () => {
 
     scheduler.dispose()
   })
+
+  test('preserves bottom anchor after fit() when at bottom on normal buffer, but not when scrolled up or on alternate buffer', () => {
+    vi.useFakeTimers()
+    const scheduler = new TerminalFitScheduler()
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    Object.defineProperty(container, 'clientWidth', { get: () => 800, configurable: true })
+    Object.defineProperty(container, 'clientHeight', { get: () => 400, configurable: true })
+
+    const activeBuffer = { type: 'normal', viewportY: 50, baseY: 50 }
+    const scrollToBottom = vi.fn()
+    const viewportSync = vi.fn()
+    const viewportScrollToLine = vi.fn()
+
+    const terminal = {
+      cols: 100,
+      rows: 24,
+      buffer: { active: activeBuffer },
+      scrollToBottom,
+      options: { fontFamily: 'monospace', fontSize: 12, lineHeight: 1.35, scrollback: 2500 },
+      _core: {
+        _viewport: {
+          _sync: viewportSync,
+          scrollToLine: viewportScrollToLine,
+        },
+      },
+    }
+
+    const fitFn = vi.fn(() => {
+      // Simulate xterm _reflowSmaller narrowing cols and increasing baseY from 50 -> 85
+      terminal.cols = 70
+      activeBuffer.baseY = 85
+      activeBuffer.viewportY = 85
+    })
+
+    scheduler.register({
+      id: 'anchor-term',
+      container,
+      terminal,
+      fitAddon: { fit: fitFn },
+      isActive: () => true,
+      isFocused: () => true,
+    })
+
+    // 1) Normal buffer at bottom (viewportY >= baseY) -> calls scrollToBottom() & syncs viewport to new baseY (85)
+    expect(scheduler.fitImmediateIfReady('anchor-term')).toBe(true)
+    expect(fitFn).toHaveBeenCalledTimes(1)
+    expect(scrollToBottom).toHaveBeenCalledTimes(1)
+    expect(viewportSync).toHaveBeenCalledWith(85)
+    expect(viewportScrollToLine).toHaveBeenCalledWith(85, true)
+
+    // 2) Normal buffer scrolled up in history (viewportY < baseY) -> MUST NOT call scrollToBottom()
+    scrollToBottom.mockClear()
+    viewportSync.mockClear()
+    viewportScrollToLine.mockClear()
+    activeBuffer.type = 'normal'
+    activeBuffer.baseY = 85
+    activeBuffer.viewportY = 30
+    scheduler.markDirty('anchor-term', { force: true })
+    vi.advanceTimersByTime(20)
+    expect(fitFn).toHaveBeenCalledTimes(2)
+    expect(scrollToBottom).not.toHaveBeenCalled()
+    expect(viewportSync).not.toHaveBeenCalled()
+    expect(viewportScrollToLine).not.toHaveBeenCalled()
+
+    // 3) Alternate buffer (vim/htop/TUI) -> MUST NOT call scrollToBottom()
+    scrollToBottom.mockClear()
+    activeBuffer.type = 'alternate'
+    activeBuffer.baseY = 0
+    activeBuffer.viewportY = 0
+    scheduler.markDirty('anchor-term', { force: true })
+    vi.advanceTimersByTime(20)
+    expect(fitFn).toHaveBeenCalledTimes(3)
+    expect(scrollToBottom).not.toHaveBeenCalled()
+
+    scheduler.dispose()
+  })
 })
 
 describe('decodeBinaryTerminalFrame', () => {
-  test('decodes 0x01 output, 0x02 replay, empty replay, and ignores invalid frames', () => {
+  test('decodes 0x01 output, 0x02 replay, 0x03 snapshot, empty frames, and ignores invalid frames', () => {
     const encoder = new TextEncoder()
     const payload = encoder.encode('hello world')
 
@@ -687,9 +936,20 @@ describe('decodeBinaryTerminalFrame', () => {
     expect(decodedReplay?.type).toBe('replay')
     expect(new TextDecoder().decode(decodedReplay?.data)).toBe('hello world')
 
+    const snapshot = new Uint8Array(1 + payload.byteLength)
+    snapshot[0] = TERMINAL_BIN_TAG_SNAPSHOT
+    snapshot.set(payload, 1)
+    const decodedSnapshot = decodeBinaryTerminalFrame(snapshot.buffer)
+    expect(decodedSnapshot?.type).toBe('snapshot')
+    expect(new TextDecoder().decode(decodedSnapshot?.data)).toBe('hello world')
+
     const emptyReplay = decodeBinaryTerminalFrame(new Uint8Array([TERMINAL_BIN_TAG_REPLAY]))
     expect(emptyReplay?.type).toBe('replay')
     expect(emptyReplay?.data.byteLength).toBe(0)
+
+    const emptySnapshot = decodeBinaryTerminalFrame(new Uint8Array([TERMINAL_BIN_TAG_SNAPSHOT]))
+    expect(emptySnapshot?.type).toBe('snapshot')
+    expect(emptySnapshot?.data.byteLength).toBe(0)
 
     expect(decodeBinaryTerminalFrame(new Uint8Array(0))).toBeNull()
     expect(decodeBinaryTerminalFrame(new Uint8Array([0x99, 1, 2]))).toBeNull()

@@ -32,6 +32,7 @@ import {
   type TerminalSessionExitInfo,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
+import { compactTerminalReplay } from './terminal-snapshot.ts'
 
 const DEFAULT_MAX_SESSIONS = 20
 const DEFAULT_CONNECT_TIMEOUT_MS = 8_000
@@ -161,6 +162,7 @@ export class PtyDaemonClient {
   private readonly pending = new Map<number, PendingRpc>()
   private readonly subscriptions = new Map<string, SubscriptionEntry>()
   private buffer = ''
+  private drainScheduled = false
   private cachedMaxSessions: number
 
   constructor(options?: PtyDaemonClientOptions) {
@@ -227,6 +229,7 @@ export class PtyDaemonClient {
     this.socket = null
     this.helloInfo = null
     this.buffer = ''
+    this.drainScheduled = false
     this.subscriptions.clear()
     this.rejectAllPending(new Error('pty_daemon_disconnected'))
     if (sock) {
@@ -266,6 +269,26 @@ export class PtyDaemonClient {
     if (!info) return null
     const res = await this.sendRpc<{ session: TerminalSessionSummary | null }>('get', { id })
     return res.session
+  }
+
+  async getSnapshot(id: string): Promise<string | null> {
+    const info = await this.connectIfRunning()
+    if (!info) return null
+    if (this.capabilities.includes('getSnapshot')) {
+      try {
+        const res = await this.sendRpc<{ snapshot: string | null }>('getSnapshot', { id })
+        return typeof res.snapshot === 'string' ? res.snapshot : null
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!msg.includes('unknown_method')) throw err
+      }
+    }
+    // Backward-compatible fallback for older running daemons without the `getSnapshot` RPC:
+    // perform a short-lived attach/detach to read the raw replay buffer and compact locally.
+    const attached = await this.attach(id, () => {})
+    if (!attached) return null
+    attached.detach()
+    return compactTerminalReplay(attached.replay)
   }
 
   async createOrGet(
@@ -516,17 +539,15 @@ export class PtyDaemonClient {
     }
     this.socket = sock
     this.buffer = ''
+    this.drainScheduled = false
     sock.setEncoding('utf8')
     sock.unref?.()
 
     sock.on('data', (chunk: string) => {
+      if (this.socket !== sock) return
       this.buffer += chunk
-      let nl = this.buffer.indexOf('\n')
-      while (nl >= 0) {
-        const line = this.buffer.slice(0, nl).trim()
-        this.buffer = this.buffer.slice(nl + 1)
-        if (line) this.handleLine(line)
-        nl = this.buffer.indexOf('\n')
+      if (!this.drainScheduled) {
+        this.drainBuffer(sock)
       }
     })
 
@@ -535,6 +556,7 @@ export class PtyDaemonClient {
       this.socket = null
       this.helloInfo = null
       this.buffer = ''
+      this.drainScheduled = false
       this.subscriptions.clear()
       this.rejectAllPending(new Error('pty_daemon_connection_closed'))
     }
@@ -542,24 +564,51 @@ export class PtyDaemonClient {
     sock.on('error', onDropped)
   }
 
-  private handleLine(line: string): void {
+  private drainBuffer(sock: Socket): void {
+    if (this.socket !== sock) return
+    let nl = this.buffer.indexOf('\n')
+    while (nl >= 0) {
+      const line = this.buffer.slice(0, nl).trim()
+      this.buffer = this.buffer.slice(nl + 1)
+      if (line) {
+        const resolvedRpc = this.handleLine(line)
+        if (this.socket !== sock) return
+        // When an RPC response (such as `getSnapshot`) settles while additional push events
+        // remain buffered in the same TCP/Unix chunk, yield via `setImmediate` so all async
+        // `.then()` / `await` continuations of the RPC complete before subsequent live push
+        // events are delivered (preserving strict FIFO order).
+        if (resolvedRpc && this.buffer.indexOf('\n') >= 0) {
+          this.drainScheduled = true
+          setImmediate(() => {
+            if (this.socket !== sock) return
+            this.drainScheduled = false
+            this.drainBuffer(sock)
+          })
+          return
+        }
+      }
+      nl = this.buffer.indexOf('\n')
+    }
+  }
+
+  private handleLine(line: string): boolean {
     let msg: Record<string, unknown>
     try {
       msg = JSON.parse(line) as Record<string, unknown>
     } catch {
-      return
+      return false
     }
-    if (!msg || typeof msg !== 'object') return
+    if (!msg || typeof msg !== 'object') return false
 
     if (typeof msg.id === 'number') {
       const resp = msg as unknown as PtyDaemonResponse
       const pending = this.pending.get(resp.id)
-      if (!pending) return
+      if (!pending) return false
       this.pending.delete(resp.id)
       clearTimeout(pending.timer)
       if (resp.ok) pending.resolve(resp.result)
       else pending.reject(new Error(resp.error || 'pty_daemon_rpc_error'))
-      return
+      return true
     }
 
     if (typeof msg.event === 'string') {
@@ -575,7 +624,7 @@ export class PtyDaemonClient {
         } catch {
           /* isolate callback error */
         }
-        return
+        return false
       }
       if (ev.event === 'ptySignal') {
         try {
@@ -583,10 +632,10 @@ export class PtyDaemonClient {
         } catch {
           /* isolate callback error */
         }
-        return
+        return false
       }
       const entry = this.subscriptions.get(ev.subId)
-      if (!entry) return
+      if (!entry) return false
       let termEvent: TerminalEvent | null = null
       if (ev.event === 'output') {
         termEvent = { type: 'output', data: ev.data }
@@ -599,13 +648,14 @@ export class PtyDaemonClient {
           ...(ev.signal !== undefined ? { signal: ev.signal } : {}),
         }
       }
-      if (!termEvent) return
+      if (!termEvent) return false
       if (entry.pendingEvents !== null) {
         entry.pendingEvents.push(termEvent)
-        return
+        return false
       }
       invokeListenerSafe(entry.listener, termEvent)
     }
+    return false
   }
 
   private sendRpc<T>(method: PtyDaemonMethod, params?: Record<string, unknown>, timeoutMs = this.rpcTimeoutMs): Promise<T> {
@@ -721,6 +771,20 @@ export class PersistentTerminalPool {
   async get(id: string): Promise<TerminalSessionSummary | null> {
     if (this.daemonClient) return this.daemonClient.get(id)
     return this.localPool!.get(id)
+  }
+
+  async getSnapshot(id: string): Promise<string | null> {
+    if (this.daemonClient) return this.daemonClient.getSnapshot(id)
+    return this.localPool!.getSnapshot(id)
+  }
+
+  /**
+   * Synchronous snapshot fast-path available only in local (non-daemon) pool mode.
+   * Returns `undefined` when backed by a remote daemon process.
+   */
+  getSnapshotSync(id: string): string | null | undefined {
+    if (this.daemonClient) return undefined
+    return this.localPool!.getSnapshot(id)
   }
 
   async createOrGet(

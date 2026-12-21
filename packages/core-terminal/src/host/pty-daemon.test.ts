@@ -6,7 +6,13 @@ import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
-import { apply } from './index.ts'
+import type { IncomingMessage } from 'node:http'
+import type { WebSocket } from 'ws'
+import {
+  apply,
+  TERMINAL_WS_BIN_TAG_OUTPUT,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
+} from './index.ts'
 import { encodeClaudeProjectDir } from './cli-transcript-sync.ts'
 import {
   PTY_DAEMON_CAPABILITIES,
@@ -363,7 +369,7 @@ describe('biu-pty-daemon detached lifecycle', () => {
       const hello = await validClient.connectIfRunning()
       assert.ok(hello)
       assert.deepEqual(hello.capabilities, [...PTY_DAEMON_CAPABILITIES])
-      assert.deepEqual(validClient.capabilities, ['updateSyncMeta', 'ptySignals'])
+      assert.deepEqual(validClient.capabilities, ['updateSyncMeta', 'ptySignals', 'getSnapshot'])
 
       // 2. Wrong explicit authToken is rejected with unauthorized
       const badClient = new PtyDaemonClient({ socketPath: sockPath, authToken: 'wrong-token' })
@@ -603,6 +609,305 @@ describe('biu-pty-daemon detached lifecycle', () => {
       client.disconnect()
     } finally {
       await daemon.close({ destroySessions: true })
+    }
+  })
+
+  test('getSnapshot RPC returns compacted snapshot from daemon and falls back cleanly on older daemons without getSnapshot capability', async () => {
+    const { sockPath } = makeTempSocket()
+    let emitToPty: ((chunk: string) => void) | null = null
+    const spawnFn: PtySpawnFn = () =>
+      ({
+        pid: 6100,
+        cols: 80,
+        rows: 24,
+        process: 'mock',
+        handleFlowControl: false,
+        onData: (cb: (d: string) => void) => {
+          emitToPty = cb
+          return { dispose: () => {} }
+        },
+        onExit: () => ({ dispose: () => {} }),
+        write: () => {},
+        resize: () => {},
+        kill: () => {},
+        pause: () => {},
+        resume: () => {},
+        clear: () => {},
+      }) as unknown as IPty
+
+    const daemon = await startPtyDaemonServer({ socketPath: sockPath, spawnFn })
+    try {
+      const client = new PtyDaemonClient({ socketPath: sockPath })
+      await client.createOrGet({ id: 'snap-daemon-1' })
+      emitToPty!('\x1b[?2031hstale-before-clear\r\n\x1b[2J\x1b[3J\x1b[H⠋ 1%\r⠙ 2%\r⠹ 3%\rReady!\r\n')
+
+      const snap = await client.getSnapshot('snap-daemon-1')
+      assert.equal(snap, '\x1b[?2031hReady!\r\n')
+      assert.equal(await client.getSnapshot('non-existent'), null)
+      client.disconnect()
+    } finally {
+      await daemon.close({ destroySessions: true })
+    }
+
+    // Backward-compatibility test: older daemon that does NOT advertise `getSnapshot` capability
+    const { sockPath: legacySock } = makeTempSocket()
+    writeFileSync(`${legacySock}.token`, 'legacy-tok\n', { mode: 0o600 })
+    const receivedMethods: string[] = []
+    const legacyServer = createServer((sock) => {
+      sock.setEncoding('utf8')
+      let buf = ''
+      sock.on('data', (chunk) => {
+        buf += chunk
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const req = JSON.parse(buf.slice(0, nl)) as { id: number; method: string; params?: Record<string, unknown> }
+          buf = buf.slice(nl + 1)
+          receivedMethods.push(req.method)
+          if (req.method === 'hello') {
+            sock.write(
+              `${JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: {
+                  version: 1,
+                  pid: process.pid,
+                  maxSessions: 20,
+                  activeCount: 1,
+                  capabilities: ['updateSyncMeta', 'ptySignals'],
+                },
+              })}\n`,
+            )
+          } else if (req.method === 'attach') {
+            const subId = String(req.params?.subId ?? '')
+            const id = String(req.params?.id ?? '')
+            sock.write(
+              `${JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: {
+                  attached:
+                    id === 'legacy-s1'
+                      ? {
+                          session: {
+                            id: 'legacy-s1',
+                            title: 'Legacy',
+                            titleLocked: false,
+                            cwd: '/tmp',
+                            shell: '/bin/sh',
+                            pid: 99,
+                            cols: 80,
+                            rows: 24,
+                            createdAt: 1,
+                            lastActiveAt: 1,
+                            exited: false,
+                          },
+                          replay: '\x1b[?2031hold\r\n\x1b[2J\x1b[3J\x1b[H1%\r2%\r3%\rLegacyOK\r\n',
+                          subId,
+                        }
+                      : null,
+                },
+              })}\n`,
+            )
+          } else if (req.method === 'detach') {
+            sock.write(`${JSON.stringify({ id: req.id, ok: true, result: { detached: true } })}\n`)
+          } else {
+            sock.write(`${JSON.stringify({ id: req.id, ok: false, error: `unknown_method:${req.method}` })}\n`)
+          }
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolveListen) => legacyServer.listen(legacySock, resolveListen))
+
+    try {
+      const legacyClient = new PtyDaemonClient({ socketPath: legacySock, authToken: 'legacy-tok' })
+      const snap = await legacyClient.getSnapshot('legacy-s1')
+      assert.equal(snap, '\x1b[?2031hLegacyOK\r\n')
+      assert.equal(receivedMethods.includes('getSnapshot'), false, 'must not call getSnapshot on older daemon')
+      assert.equal(receivedMethods.includes('attach'), true)
+      assert.equal(await legacyClient.getSnapshot('missing'), null)
+      legacyClient.disconnect()
+    } finally {
+      await new Promise<void>((r) => legacyServer.close(() => r()))
+    }
+  })
+
+  test('daemon-mode WS reveal does not drop post-snapshot live output arriving in the same TCP chunk as getSnapshot response, and retries after RPC error', async () => {
+    const { sockPath } = makeTempSocket()
+    writeFileSync(`${sockPath}.token`, 'snap-race-tok\n', { mode: 0o600 })
+
+    let attachedSubId = ''
+    let attachedDaemonSock: import('node:net').Socket | null = null
+    let failNextSnapshot = true
+
+    const server = createServer((sock) => {
+      sock.setEncoding('utf8')
+      let buf = ''
+      sock.on('data', (chunk) => {
+        buf += chunk
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const req = JSON.parse(buf.slice(0, nl)) as { id: number; method: string; params?: Record<string, unknown> }
+          buf = buf.slice(nl + 1)
+          if (req.method === 'hello') {
+            sock.write(
+              `${JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: {
+                  version: 1,
+                  pid: process.pid,
+                  maxSessions: 20,
+                  activeCount: 1,
+                  capabilities: ['updateSyncMeta', 'ptySignals', 'getSnapshot'],
+                },
+              })}\n`,
+            )
+          } else if (req.method === 'attach') {
+            attachedSubId = String(req.params?.subId ?? '')
+            attachedDaemonSock = sock
+            sock.write(
+              `${JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: {
+                  attached: {
+                    session: {
+                      id: 'snap-race-1',
+                      title: 'SnapRace',
+                      titleLocked: true,
+                      cwd: '/tmp',
+                      shell: '/bin/sh',
+                      pid: 777,
+                      cols: 80,
+                      rows: 24,
+                      createdAt: 1,
+                      lastActiveAt: 1,
+                      exited: false,
+                    },
+                    replay: '',
+                    subId: attachedSubId,
+                  },
+                },
+              })}\n`,
+            )
+          } else if (req.method === 'getSnapshot') {
+            if (failNextSnapshot) {
+              failNextSnapshot = false
+              sock.write(`${JSON.stringify({ id: req.id, ok: false, error: 'transient_snapshot_error' })}\n`)
+            } else {
+              // Write getSnapshot RPC response AND subsequent live output push in a SINGLE socket write!
+              const snapResp = JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: { snapshot: 'SNAP_BODY\r\n' },
+              })
+              const livePush = JSON.stringify({
+                event: 'output',
+                sessionId: 'snap-race-1',
+                subId: attachedSubId,
+                data: 'POST_SNAP_LIVE\r\n',
+              })
+              sock.write(`${snapResp}\n${livePush}\n`)
+            }
+          } else if (req.method === 'detach') {
+            sock.write(`${JSON.stringify({ id: req.id, ok: true, result: { detached: true } })}\n`)
+          }
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolveListen) => server.listen(sockPath, resolveListen))
+
+    let wsHandler: ((socket: WebSocket, request: IncomingMessage) => void) | null = null
+    const cleanups: Array<() => void> = []
+    const fakeCtx = {
+      http: {
+        route() {},
+        ws(path: string, handler: (socket: WebSocket, request: IncomingMessage) => void) {
+          if (path === '/ws/terminal') wsHandler = handler
+        },
+      },
+      on() {
+        return () => {}
+      },
+      get() {
+        return undefined
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+
+    apply(fakeCtx, {
+      useDaemon: true,
+      daemonSocketPath: sockPath,
+      daemonAuthToken: 'snap-race-tok',
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async () => null,
+    })
+
+    try {
+      const sent: Array<string | Buffer> = []
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+      const mockWs = {
+        OPEN: 1,
+        readyState: 1,
+        on(event: string, fn: (...args: unknown[]) => void) {
+          let set = listeners.get(event)
+          if (!set) {
+            set = new Set()
+            listeners.set(event, set)
+          }
+          set.add(fn)
+        },
+        send(data: string | Buffer) {
+          sent.push(data)
+        },
+        close() {
+          this.readyState = 3
+        },
+      }
+      const emitClient = (frame: unknown) => {
+        for (const fn of listeners.get('message') ?? []) fn(JSON.stringify(frame))
+      }
+
+      wsHandler!(
+        mockWs as unknown as WebSocket,
+        { url: '/ws/terminal?id=snap-race-1&bin=1&visible=0' } as IncomingMessage,
+      )
+      await waitFor(() => sent.length >= 1 && Boolean(attachedSubId), 3000, 'ws ready')
+
+      // Push output while hidden -> suppressed, sets missedOutput = true
+      attachedDaemonSock!.write(
+        `${JSON.stringify({ event: 'output', sessionId: 'snap-race-1', subId: attachedSubId, data: 'HIDDEN_OUT\r\n' })}\n`,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(sent.some((m) => Buffer.isBuffer(m)), false)
+
+      // 1st reveal fails transiently -> missedOutput MUST remain true so next reveal retries!
+      emitClient({ type: 'visibility', visible: true })
+      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(sent.some((m) => Buffer.isBuffer(m)), false)
+
+      // 2nd reveal succeeds and receives BOTH `getSnapshot` response AND `POST_SNAP_LIVE` in the SAME TCP chunk!
+      emitClient({ type: 'visibility', visible: true })
+      await waitFor(
+        () => sent.filter((m) => Buffer.isBuffer(m)).length >= 2,
+        3000,
+        'snapshot + post-snapshot live output',
+      )
+
+      const binFrames = sent.filter((m): m is Buffer => Buffer.isBuffer(m))
+      assert.equal(binFrames.length, 2)
+      assert.equal(binFrames[0]![0], TERMINAL_WS_BIN_TAG_SNAPSHOT)
+      assert.equal(binFrames[0]!.subarray(1).toString('utf8'), 'SNAP_BODY\r\n')
+      assert.equal(binFrames[1]![0], TERMINAL_WS_BIN_TAG_OUTPUT)
+      assert.equal(binFrames[1]!.subarray(1).toString('utf8'), 'POST_SNAP_LIVE\r\n')
+    } finally {
+      cleanups.forEach((fn) => fn())
+      await new Promise<void>((r) => server.close(() => r()))
     }
   })
 })

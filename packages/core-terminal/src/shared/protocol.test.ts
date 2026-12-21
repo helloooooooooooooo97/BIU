@@ -1,11 +1,16 @@
 import { describe, expect, test } from 'vitest'
 import {
   AGENT_TERMINAL_SESSION_PREFIX,
+  TERMINAL_WS_BIN_TAG_OUTPUT,
+  TERMINAL_WS_BIN_TAG_REPLAY,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
   buildAgentTerminalPaneId,
   buildAgentTerminalSessionId,
   extractAgentIdFromTerminalPaneId,
   formatBiuContextSnippet,
   parseBiuRouteContext,
+  type TerminalClientFrame,
+  type TerminalServerFrame,
 } from './protocol.ts'
 
 describe('parseBiuRouteContext', () => {
@@ -64,5 +69,20 @@ describe('agent terminal deterministic ID helpers', () => {
     expect(extractAgentIdFromTerminalPaneId('')).toBeUndefined()
     expect(extractAgentIdFromTerminalPaneId(null)).toBeUndefined()
     expect(extractAgentIdFromTerminalPaneId(undefined)).toBeUndefined()
+  })
+})
+
+describe('terminal WS protocol constants and frame types', () => {
+  test('exports canonical binary WS frame tags and supports visibility & snapshot frames', () => {
+    expect(TERMINAL_WS_BIN_TAG_OUTPUT).toBe(0x01)
+    expect(TERMINAL_WS_BIN_TAG_REPLAY).toBe(0x02)
+    expect(TERMINAL_WS_BIN_TAG_SNAPSHOT).toBe(0x03)
+
+    const visHide: TerminalClientFrame = { type: 'visibility', visible: false }
+    const visShow: TerminalClientFrame = { type: 'visibility', visible: true }
+    const snapFrame: TerminalServerFrame = { type: 'snapshot', data: 'compacted' }
+    expect(visHide).toEqual({ type: 'visibility', visible: false })
+    expect(visShow).toEqual({ type: 'visibility', visible: true })
+    expect(snapFrame).toEqual({ type: 'snapshot', data: 'compacted' })
   })
 })

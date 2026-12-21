@@ -15,10 +15,12 @@ const mockTerminalState = vi.hoisted(() => ({
     cols: number
     rows: number
     options: Record<string, unknown>
+    buffer: { active: { type: string; viewportY: number; baseY: number } }
     focus: ReturnType<typeof vi.fn>
     write: ReturnType<typeof vi.fn>
     reset: ReturnType<typeof vi.fn>
     clear: ReturnType<typeof vi.fn>
+    scrollToBottom: ReturnType<typeof vi.fn>
     oscHandlers: Map<number, Array<(data: string) => boolean>>
     csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }>
   }>,
@@ -40,13 +42,14 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     rows = 24
     options: Record<string, unknown> = {}
-    buffer = { active: { viewportY: 0, baseY: 0 } }
+    buffer = { active: { type: 'normal', viewportY: 0, baseY: 0 } }
     focus = vi.fn()
     write = vi.fn((_data: string | Uint8Array, cb?: () => void) => {
       cb?.()
     })
     reset = vi.fn()
     clear = vi.fn()
+    scrollToBottom = vi.fn()
     oscHandlers = new Map<number, Array<(data: string) => boolean>>()
     csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }> = []
     parser = {
@@ -111,6 +114,7 @@ import {
   RESIZING_SPLIT_SELECTOR,
   TERMINAL_BIN_TAG_OUTPUT,
   TERMINAL_BIN_TAG_REPLAY,
+  TERMINAL_BIN_TAG_SNAPSHOT,
   TERMINAL_FONT_SIZE,
   TERMINAL_LINE_HEIGHT,
   TERMINAL_SCROLLBACK,
@@ -670,6 +674,214 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     expect(onRemoteTitle).toHaveBeenCalledWith('Updated Title')
     expect(term.write.mock.calls[2]![0]).toBe('json-fallback')
     expect(onStateChange).toHaveBeenCalledWith('exited', 0)
+  })
+
+  test('sends WS visibility frames on hidden onopen & setActive(false/true), pauses writes while hidden, and applies binary & JSON snapshots', async () => {
+    vi.useFakeTimers()
+    const { sockets, sentFrames } = setupResizeAndWsHarness()
+    const onRemoteTitle = vi.fn()
+    const onStateChange = vi.fn()
+
+    const renderCanvas = (active: boolean) =>
+      createElement(TerminalCanvas, {
+        sessionId: 'hidden-gate-1',
+        active,
+        consumeInitialCommand: () => undefined,
+        onStateChange,
+        onSessionMeta: vi.fn(),
+        onRemoteTitle,
+        onRegisterControls: vi.fn(),
+      })
+
+    // 1) Mount hidden: WS URL includes &visible=0 and onopen confirms { type: 'visibility', visible: false }
+    const view = render(renderCanvas(false))
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(mockResolveWorkspaceWsUrl).toHaveBeenCalledWith(
+      '/ws/terminal?id=hidden-gate-1&bin=1&visible=0',
+      expect.any(Object),
+    )
+    expect(sockets).toHaveLength(1)
+    const sock = sockets[0]!
+    const term = mockTerminalState.instances[0]!
+
+    act(() => {
+      sock.open()
+    })
+    const visibilityFrames = () => sentFrames.filter((f) => f.type === 'visibility')
+    expect(visibilityFrames()).toEqual([{ type: 'visibility', visible: false }])
+
+    // Output received while hidden MUST NOT be written to xterm.js, while title still updates
+    act(() => {
+      sock.emitMessage(JSON.stringify({ type: 'output', data: 'stale-hidden-output' }))
+      sock.emitMessage(JSON.stringify({ type: 'title', title: 'Background Build' }))
+      vi.advanceTimersByTime(100)
+    })
+    expect(term.write).not.toHaveBeenCalled()
+    expect(onRemoteTitle).toHaveBeenCalledWith('Background Build')
+
+    // 2) Reveal tab (setActive(true)): sends { type: 'visibility', visible: true }
+    sentFrames.length = 0
+    act(() => {
+      view.rerender(renderCanvas(true))
+    })
+    expect(visibilityFrames()).toEqual([{ type: 'visibility', visible: true }])
+    // Flush the reveal fit rAF before testing snapshot anchoring in isolation
+    act(() => {
+      vi.advanceTimersByTime(20)
+    })
+
+    // 3) Binary snapshot (0x03) replaces stale buffered output in one burst write, preserves ?2031h theme sync, and anchors to bottom
+    const encoder = new TextEncoder()
+    const largeSnapshotText = `\x1b[?2031h${'Z'.repeat(120_000)}`
+    const snapshotPayload = encoder.encode(largeSnapshotText)
+    const snapshotBuf = new Uint8Array(1 + snapshotPayload.byteLength)
+    snapshotBuf[0] = TERMINAL_BIN_TAG_SNAPSHOT
+    snapshotBuf.set(snapshotPayload, 1)
+
+    sentFrames.length = 0
+    term.reset.mockClear()
+    term.write.mockClear()
+    term.scrollToBottom.mockClear()
+    act(() => {
+      sock.emitMessage(snapshotBuf.buffer)
+      vi.advanceTimersByTime(20)
+    })
+    expect(term.reset).toHaveBeenCalledTimes(1)
+    expect(term.write).toHaveBeenCalledTimes(1)
+    expect(new TextDecoder().decode(term.write.mock.calls[0]![0] as Uint8Array)).toBe(largeSnapshotText)
+    expect(term.scrollToBottom).toHaveBeenCalledTimes(1)
+    expect(sentFrames.some((f) => f.type === 'input' && typeof f.data === 'string' && f.data.startsWith('\x1b[?997;'))).toBe(true)
+
+    // 4) JSON snapshot frame also resets & writes cleanly, and does NOT force scrollToBottom when scrolled up
+    term.reset.mockClear()
+    term.write.mockClear()
+    term.scrollToBottom.mockClear()
+    term.buffer.active.baseY = 100
+    term.buffer.active.viewportY = 40
+    act(() => {
+      sock.emitMessage(JSON.stringify({ type: 'snapshot', data: 'json-snapshot-body' }))
+      vi.advanceTimersByTime(20)
+    })
+    expect(term.reset).toHaveBeenCalledTimes(1)
+    expect(term.write).toHaveBeenCalledTimes(1)
+    expect(term.write.mock.calls[0]![0]).toBe('json-snapshot-body')
+    expect(term.scrollToBottom).not.toHaveBeenCalled()
+    term.buffer.active.viewportY = 100
+
+    // 5) Switching back to hidden (setActive(false)) sends { type: 'visibility', visible: false } and pauses writes
+    sentFrames.length = 0
+    term.write.mockClear()
+    act(() => {
+      view.rerender(renderCanvas(false))
+    })
+    expect(visibilityFrames()).toEqual([{ type: 'visibility', visible: false }])
+    act(() => {
+      sock.emitMessage(JSON.stringify({ type: 'output', data: 'paused-again' }))
+      vi.advanceTimersByTime(100)
+    })
+    expect(term.write).not.toHaveBeenCalled()
+
+    // 6) document.visibilitychange to visible MUST NOT unhide an inactive tab
+    sentFrames.length = 0
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(50)
+    })
+    expect(visibilityFrames()).toEqual([])
+    expect(term.write).not.toHaveBeenCalled()
+
+    // 7) Active tab pauses when document becomes hidden and restores when document becomes visible
+    act(() => {
+      view.rerender(renderCanvas(true))
+    })
+    act(() => {
+      vi.advanceTimersByTime(20)
+    })
+    sentFrames.length = 0
+    term.write.mockClear()
+    let docVisibility: DocumentVisibilityState = 'hidden'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => docVisibility)
+
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      sock.emitMessage(JSON.stringify({ type: 'output', data: 'doc-hidden-output' }))
+      vi.advanceTimersByTime(100)
+    })
+    expect(visibilityFrames()).toEqual([{ type: 'visibility', visible: false }])
+    expect(term.write).not.toHaveBeenCalled()
+
+    sentFrames.length = 0
+    docVisibility = 'visible'
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(20)
+    })
+    expect(visibilityFrames()).toEqual([{ type: 'visibility', visible: true }])
+    expect(term.write).toHaveBeenCalledWith('doc-hidden-output', expect.any(Function))
+  })
+
+  test('sends visibility: true on open when mounted hidden (&visible=0) and revealed before WS connects, and controls.clear() resets replaying flag', async () => {
+    vi.useFakeTimers()
+    const { sockets, sentFrames } = setupResizeAndWsHarness()
+    let registeredControls: { clear: () => void } | null = null
+
+    const renderCanvas = (active: boolean) =>
+      createElement(TerminalCanvas, {
+        sessionId: 'hidden-reveal-race-1',
+        active,
+        consumeInitialCommand: () => undefined,
+        onStateChange: vi.fn(),
+        onSessionMeta: vi.fn(),
+        onRemoteTitle: vi.fn(),
+        onRegisterControls: (controls) => {
+          registeredControls = controls
+        },
+      })
+
+    // 1) Mount hidden -> connects with &visible=0
+    const view = render(renderCanvas(false))
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(mockResolveWorkspaceWsUrl).toHaveBeenCalledWith(
+      '/ws/terminal?id=hidden-reveal-race-1&bin=1&visible=0',
+      expect.any(Object),
+    )
+    expect(sockets).toHaveLength(1)
+    const sock = sockets[0]!
+    const term = mockTerminalState.instances[0]!
+
+    // Become visible BEFORE socket.onopen fires -> onopen MUST immediately send { type: 'visibility', visible: true }
+    act(() => {
+      view.rerender(renderCanvas(true))
+    })
+    act(() => {
+      sock.open()
+    })
+    expect(sentFrames.filter((f) => f.type === 'visibility')).toEqual([
+      { type: 'visibility', visible: true },
+    ])
+
+    // 2) Queue a replay/snapshot (sets replaying = true), then call controls.clear() BEFORE rAF drains it
+    act(() => {
+      sock.emitMessage(JSON.stringify({ type: 'snapshot', data: 'pending-snapshot' }))
+    })
+    expect(registeredControls).not.toBeNull()
+    act(() => {
+      registeredControls!.clear()
+    })
+
+    // After controls.clear(), replaying MUST be false so DSR 996 & OSC 11 queries are answered immediately
+    sentFrames.length = 0
+    const nHandler = term.csiHandlers.find((h) => h.id.prefix === '?' && h.id.final === 'n')!
+    const osc11Handler = term.oscHandlers.get(11)![0]!
+    expect(nHandler.cb([996])).toBe(true)
+    expect(osc11Handler('?')).toBe(true)
+    const sentInputs = sentFrames.filter((f) => f.type === 'input').map((f) => f.data)
+    expect(sentInputs.some((d) => typeof d === 'string' && d.startsWith('\x1b[?997;'))).toBe(true)
+    expect(sentInputs.some((d) => typeof d === 'string' && d.startsWith('\x1b]11;rgb:'))).toBe(true)
   })
 })
 

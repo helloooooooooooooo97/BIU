@@ -9,6 +9,7 @@ import {
   encodeTerminalBinaryFrame,
   TERMINAL_WS_BIN_TAG_OUTPUT,
   TERMINAL_WS_BIN_TAG_REPLAY,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
 } from './index.ts'
 import {
   TerminalPtyPool,
@@ -616,6 +617,226 @@ describe('Host WebSocket binary frame protocol (/ws/terminal?id=...&bin=1)', () 
       const replay0 = JSON.parse(sockBin0.sent[1] as string) as { type: string; data: string }
       assert.equal(replay0.type, 'replay')
       assert.equal(replay0.data, 'legacy-replay\r\nlive-chunk-1live-chunk-2')
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  test('Hidden Delivery Gate (binary mode): suppresses output while hidden, keeps title/exit flowing, restores compacted 0x03 snapshot only when missedOutput', async () => {
+    vi.useFakeTimers()
+    const harness = createWsHostHarness()
+    try {
+      await harness.createSession('ws-gate-bin')
+      const pty = harness.created[0]!
+
+      const sockHidden = await harness.connectWs('/ws/terminal?id=ws-gate-bin&bin=1')
+      const sockVisible = await harness.connectWs('/ws/terminal?id=ws-gate-bin&bin=1')
+      sockHidden.sent.length = 0
+      sockVisible.sent.length = 0
+
+      // 1. Hide -> reveal with NO output in between: must NOT send any snapshot
+      sockHidden.emit('message', JSON.stringify({ type: 'visibility', visible: false }))
+      sockHidden.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+      assert.equal(sockHidden.sent.length, 0)
+
+      // 2. Hide again, emit theme-notify + pre-clear garbage + spinner burst + OSC title
+      sockHidden.emit('message', JSON.stringify({ type: 'visibility', visible: false }))
+      pty.emitData('\x1b[?2031h\x1b]0;working-tab\x07old-hidden-output\r\n')
+      pty.emitData('\x1b[2J\x1b[3J\x1b[H')
+      pty.emitData('⠋ 1%\r⠙ 2%\r⠹ 3%\r✓ Done!\r\n')
+      // Intentionally leave the last chunks inside the 8ms micro-batch before revealing!
+
+      // Hidden socket received ZERO binary output frames, but DID receive the JSON title frame
+      assert.equal(sockHidden.sent.some((m) => Buffer.isBuffer(m)), false)
+      const hiddenTitles = sockHidden.sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((s) => JSON.parse(s) as { type: string; title?: string })
+        .filter((f) => f.type === 'title')
+      assert.equal(hiddenTitles.length, 1)
+      assert.equal(hiddenTitles[0]!.title, 'working-tab')
+
+      // Visible peer socket continued receiving live output unaffected
+      assert.ok(sockVisible.sent.some((m) => Buffer.isBuffer(m) && m[0] === TERMINAL_WS_BIN_TAG_OUTPUT))
+
+      // 3. Reveal hidden socket: must receive ONE compacted binary 0x03 snapshot frame and zero duplicates when batch timer fires
+      sockHidden.sent.length = 0
+      sockHidden.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+
+      const snapFrames = sockHidden.sent.filter(
+        (m): m is Buffer => Buffer.isBuffer(m) && m[0] === TERMINAL_WS_BIN_TAG_SNAPSHOT,
+      )
+      assert.equal(snapFrames.length, 1)
+      assert.equal(snapFrames[0]!.subarray(1).toString('utf8'), '\x1b[?2031h✓ Done!\r\n')
+
+      // Advancing batch timer must NOT re-deliver already-snapshotted chunks
+      vi.advanceTimersByTime(20)
+      assert.equal(
+        sockHidden.sent.filter((m) => Buffer.isBuffer(m) && m[0] === TERMINAL_WS_BIN_TAG_OUTPUT).length,
+        0,
+      )
+
+      // 4. Subsequent live output resumes normally via 0x01 frames
+      pty.emitData('live-after-reveal\r\n')
+      const liveFrames = sockHidden.sent.filter(
+        (m): m is Buffer => Buffer.isBuffer(m) && m[0] === TERMINAL_WS_BIN_TAG_OUTPUT,
+      )
+      assert.equal(liveFrames.length, 1)
+      assert.equal(liveFrames[0]!.subarray(1).toString('utf8'), 'live-after-reveal\r\n')
+
+      // 5. Hide again and exit PTY: exit frame MUST still be forwarded while hidden
+      sockHidden.sent.length = 0
+      sockHidden.emit('message', JSON.stringify({ type: 'visibility', visible: false }))
+      pty.emitData('final-hidden-line\r\n')
+      pty.emitExit(7)
+      assert.equal(sockHidden.sent.some((m) => Buffer.isBuffer(m)), false)
+      assert.deepEqual(JSON.parse(sockHidden.sent[sockHidden.sent.length - 1] as string), {
+        type: 'exit',
+        exitCode: 7,
+      })
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  test('Hidden Delivery Gate (JSON mode & early visibility=false on connect): suppresses initial replay until revealed', async () => {
+    vi.useFakeTimers()
+    const harness = createWsHostHarness()
+    try {
+      await harness.createSession('ws-gate-json')
+      const pty = harness.created[0]!
+      pty.emitData('pre-connect-1\r\n\x1b[2J\x1b[3J\x1b[Hboot-clean\r\n')
+
+      // Connected in JSON mode: hide, output arrives, reveal -> JSON snapshot frame
+      const sockJson = await harness.connectWs('/ws/terminal?id=ws-gate-json')
+      assert.equal(sockJson.sent.length, 2)
+      assert.deepEqual(JSON.parse(sockJson.sent[1] as string), {
+        type: 'replay',
+        data: 'boot-clean\r\n',
+      })
+
+      sockJson.sent.length = 0
+      sockJson.emit('message', JSON.stringify({ type: 'visibility', visible: false }))
+      pty.emitData('spin 1\rspin 2\rspin 3\rfinal-json\r\n')
+      vi.advanceTimersByTime(20)
+      assert.equal(sockJson.sent.length, 0, 'output must be suppressed while hidden in JSON mode')
+
+      sockJson.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+      assert.equal(sockJson.sent.length, 1)
+      assert.deepEqual(JSON.parse(sockJson.sent[0] as string), {
+        type: 'snapshot',
+        data: 'boot-clean\r\nfinal-json\r\n',
+      })
+
+      // Live output after reveal resumes as JSON output
+      pty.emitData('after-json-reveal\r\n')
+      assert.deepEqual(JSON.parse(sockJson.sent[1] as string), {
+        type: 'output',
+        data: 'after-json-reveal\r\n',
+      })
+    } finally {
+      harness.dispose()
+    }
+  })
+
+  test('Hidden Delivery Gate honors visibility:false sent before attach completes without pushing initial replay', async () => {
+    const { created, spawnFn } = createMockSpawn()
+    const routes = new Map<string, (rc: unknown) => Promise<void> | void>()
+    let wsHandler: ((socket: WebSocket, request: IncomingMessage) => void) | null = null
+    const cleanups: Array<() => void> = []
+
+    const fakeCtx = {
+      http: {
+        route(method: string, path: string, handler: (rc: unknown) => Promise<void> | void) {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws(path: string, handler: (socket: WebSocket, request: IncomingMessage) => void) {
+          if (path === '/ws/terminal') wsHandler = handler
+        },
+      },
+      on() {
+        return () => {}
+      },
+      get() {
+        return undefined
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+
+    apply(fakeCtx, {
+      useDaemon: false,
+      spawnFn,
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async () => null,
+      resolveBiuCliTarget: async () => null,
+      initialCommandDelayMs: 60_000,
+    })
+
+    try {
+      await routes.get('POST /api/terminal/sessions')!({
+        req: { headers: {}, socket: {} },
+        params: {},
+        json: async () => ({ id: 'ws-early-hide' }),
+        send() {},
+      })
+      created[0]!.emitData('initial-banner\r\n')
+
+      const sock = new MockWebSocket()
+      wsHandler!(sock as unknown as WebSocket, { url: '/ws/terminal?id=ws-early-hide&bin=1' } as IncomingMessage)
+      // Client sends visibility: false immediately BEFORE attach promise resolves
+      sock.emit('message', JSON.stringify({ type: 'visibility', visible: false }))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Only `ready` is sent; initial binary replay is suppressed while hidden!
+      assert.equal(sock.sent.length, 1)
+      assert.equal((JSON.parse(sock.sent[0] as string) as { type: string }).type, 'ready')
+
+      // Reveal -> sends compacted 0x03 snapshot containing the missed initial banner
+      sock.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+      assert.equal(sock.sent.length, 2)
+      assert.ok(Buffer.isBuffer(sock.sent[1]))
+      assert.equal((sock.sent[1] as Buffer)[0], TERMINAL_WS_BIN_TAG_SNAPSHOT)
+      assert.equal((sock.sent[1] as Buffer).subarray(1).toString('utf8'), 'initial-banner\r\n')
+    } finally {
+      cleanups.forEach((fn) => fn())
+    }
+  })
+
+  test('Hidden Delivery Gate honors ?visible=0 query param on connect/reconnect before any client frame arrives', async () => {
+    const harness = createWsHostHarness()
+    try {
+      await harness.createSession('ws-query-hidden-1')
+      const pty1 = harness.created[0]!
+      pty1.emitData('pre-existing-banner\r\n')
+
+      // Connect with visible=0 without sending any client visibility frame:
+      // only `ready` is sent; initial replay and early output are suppressed!
+      const sock1 = await harness.connectWs('/ws/terminal?id=ws-query-hidden-1&bin=1&visible=0')
+      assert.equal(sock1.sent.length, 1)
+      assert.equal((JSON.parse(sock1.sent[0] as string) as { type: string }).type, 'ready')
+
+      pty1.emitData('more-hidden-output\r\n')
+      assert.equal(sock1.sent.length, 1)
+
+      // Reveal -> receives compacted 0x03 snapshot with both initial banner and hidden output
+      sock1.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+      assert.equal(sock1.sent.length, 2)
+      assert.ok(Buffer.isBuffer(sock1.sent[1]))
+      assert.equal((sock1.sent[1] as Buffer)[0], TERMINAL_WS_BIN_TAG_SNAPSHOT)
+      assert.equal(
+        (sock1.sent[1] as Buffer).subarray(1).toString('utf8'),
+        'pre-existing-banner\r\nmore-hidden-output\r\n',
+      )
+
+      // Session with empty replay + visible=0 + no hidden output -> reveal sends NO empty snapshot
+      await harness.createSession('ws-query-hidden-empty')
+      const sockEmpty = await harness.connectWs('/ws/terminal?id=ws-query-hidden-empty&bin=1&visible=0')
+      assert.equal(sockEmpty.sent.length, 1)
+      sockEmpty.emit('message', JSON.stringify({ type: 'visibility', visible: true }))
+      assert.equal(sockEmpty.sent.length, 1)
     } finally {
       harness.dispose()
     }
