@@ -105,6 +105,8 @@ export function ImageLightbox({
   'aria-label': ariaLabel,
 }: ImageLightboxProps) {
   const t = useT(BIU_UI_I18N_NS)
+  const workspaceEndpoint = useSyncExternalStore(subscribeWorkspaceEndpoint, getWorkspaceEndpoint, getWorkspaceEndpoint)
+  const resolvedSrc = src && workspaceEndpoint ? resolveAssetUrl(src) : src
   const resolvedAriaLabel = ariaLabel ?? t('image.previewAria')
   const [internalZoomed, setInternalZoomed] = useState(false)
   const isZoomed = zoomed ?? internalZoomed
@@ -176,7 +178,7 @@ export function ImageLightbox({
         </Button>
       ) : null}
       <img
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         className={cn(
           'biu-image-preview-shot max-h-[86vh] max-w-[86vw] rounded-[var(--biu-radius-md)] border border-biu-border object-contain transition-transform',

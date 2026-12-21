@@ -869,7 +869,8 @@ export class HttpRouter {
             accountId = ''
           }
         }
-        if (!accountId && isAssetTicketEligiblePath(method, url.pathname)) {
+        const assetTicketEligible = isAssetTicketEligiblePath(method, url.pathname)
+        if (assetTicketEligible && (!accountId || !req.headers['x-biu-workspace-id'])) {
           const blob = getBlobPort(ctx)
           const verified: { accountId: string; workspaceId: string; sessionId?: string } | null =
             verifyAssetTicket(url.searchParams) ?? (blob ? blob.verifyAssetTicket(url.searchParams) : null)
@@ -881,8 +882,12 @@ export class HttpRouter {
                   )
                 : true
             if (sessionValid) {
-              accountId = verified.accountId
-              ticketWorkspace = verified.workspaceId
+              if (!accountId) {
+                accountId = verified.accountId
+                ticketWorkspace = verified.workspaceId
+              } else if (verified.accountId === accountId) {
+                ticketWorkspace = verified.workspaceId
+              }
             }
           }
         }
@@ -902,7 +907,8 @@ export class HttpRouter {
           if (pendingSend) await pendingSend
           return
         }
-        const headerWorkspace = ticketWorkspace || String(req.headers['x-biu-workspace-id'] ?? '').trim()
+        const queryWorkspace = assetTicketEligible ? String(url.searchParams.get('workspaceId') ?? '').trim() : ''
+        const headerWorkspace = ticketWorkspace || String(req.headers['x-biu-workspace-id'] ?? '').trim() || queryWorkspace
         const requestedWorkspace = await runWithAccount(accountId, async () => {
           if (headerWorkspace) return headerWorkspace
           if (!accountId) return ''

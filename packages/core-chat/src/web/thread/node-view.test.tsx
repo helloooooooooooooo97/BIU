@@ -1,11 +1,17 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
+import {
+  resetWorkspaceEndpoint,
+  setWorkspaceEndpoint,
+  updateWorkspaceAssetTicket,
+} from '@biu/web-client/workspace-transport'
 import type { ChatNode } from '@biu/web-session-view'
 import { extractUserBubbleMedia, NodeViewMemo } from './node-view.tsx'
 
 afterEach(() => {
   cleanup()
+  resetWorkspaceEndpoint()
 })
 
 const noopInspect = () => undefined
@@ -84,5 +90,34 @@ describe('NodeView user image presentation', () => {
     )
     expect(extracted.displayImages).toHaveLength(1)
     expect(extracted.displayText).toBe('看 <pick kind="task" id="t1" action="open" route="/tasks" label="写需求" /> 吧')
+  })
+
+  it('resolves pasted image artifact URLs with active local workspaceId and reactively updates on asset ticket', () => {
+    setWorkspaceEndpoint({
+      mode: 'local',
+      origin: '',
+      workspaceId: 'ws_local_97',
+    })
+    const node: ChatNode = {
+      id: 'u-ws',
+      kind: 'user',
+      text: '发出去的图片\n<pick>{"kind":"file","id":"file:paste:image-3.png","label":"image-3.png","title":"image-3.png","path":".local-data/.biu/artifacts/ag-1/image-3.png"}</pick>',
+      images: [{ name: 'image-3.png', mime: 'image/png', url: '/api/agents/ag-1/artifacts/image-3.png' }],
+      ts: 4000,
+    }
+    const { container } = render(
+      <NodeViewMemo node={node} agentId="ag-1" onInspect={noopInspect} onFork={noopFork} />,
+    )
+    expect(container.querySelector('[data-testid="composer-image-thumbs"] img')?.getAttribute('src')).toBe(
+      '/api/agents/ag-1/artifacts/image-3.png?workspaceId=ws_local_97',
+    )
+
+    const exp = Date.now() + 60_000
+    act(() => {
+      updateWorkspaceAssetTicket({ uid: 'acc_1', ws: 'ws_local_97', exp, sig: 'sig_97' })
+    })
+    expect(container.querySelector('[data-testid="composer-image-thumbs"] img')?.getAttribute('src')).toBe(
+      `/api/agents/ag-1/artifacts/image-3.png?uid=acc_1&ws=ws_local_97&exp=${exp}&sig=sig_97`,
+    )
   })
 })
