@@ -106,6 +106,8 @@ export interface TerminalPtyPoolOptions {
   ptySignalInterruptIdleDebounceMs?: number
   /** Throttle interval (ms) for raw `output_activity` telemetry updates (default 2000). */
   ptyActivityThrottleMs?: number
+  /** Throttle interval (ms) for ANSI tail regex analysis during PTY output bursts (default 100, auto-scaled for small debounces). */
+  ptySignalTailThrottleMs?: number
   /** Micro-batch coalescing window (ms) for rapid PTY output bursts (default 8; 0 disables batching). */
   outputBatchMs?: number
   /** Immediate-flush byte threshold for buffered PTY output chunks (default 32768). */
@@ -123,6 +125,7 @@ const DEFAULT_WAITING_DEBOUNCE_MS = 1_200
 const DEFAULT_IDLE_DEBOUNCE_MS = 2_500
 const DEFAULT_INTERRUPT_IDLE_DEBOUNCE_MS = 1_500
 const DEFAULT_ACTIVITY_THROTTLE_MS = 2_000
+const DEFAULT_SIGNAL_TAIL_THROTTLE_MS = 100
 const DEFAULT_OUTPUT_BATCH_MS = 8
 const DEFAULT_OUTPUT_BATCH_MAX_BYTES = 32 * 1024
 const DEFAULT_RESIZE_COALESCE_MS = 40
@@ -285,6 +288,7 @@ function normalizeOsc7501State(raw: string): PtySignalState | undefined {
 }
 
 export function parseOsc7501Signals(chunk: string): { probe: boolean; state?: PtySignalState } {
+  if (!chunk || !chunk.includes('\x1b]7501;')) return { probe: false }
   let probe = false
   let state: PtySignalState | undefined
   OSC_7501_RE.lastIndex = 0
@@ -420,6 +424,7 @@ function sanitizeId(raw?: string): string {
 }
 
 function extractOscTitle(chunk: string): string | null {
+  if (!chunk || !chunk.includes('\x1b]')) return null
   let latest: string | null = null
   OSC_TITLE_RE.lastIndex = 0
   let match: RegExpExecArray | null
@@ -505,11 +510,14 @@ interface InternalSession {
   lastInterruptAt: number
   lastActivitySignalAt: number
   oscTitleSpinner: boolean
+  oscTitleSpinnerSawVisibleOutput: boolean
   hasActiveSpinner: boolean
   hasActiveBackgroundWorkers: boolean
   lastEmittedSignal?: PtySignalState
   lastEmittedBackgroundWorkers: boolean
   tailBuffer: string
+  lastTailAnalysisAt: number
+  signalTailTimer: ReturnType<typeof setTimeout> | null
   signalDebounceTimer: ReturnType<typeof setTimeout> | null
   exited: boolean
   exitCode?: number
@@ -541,6 +549,7 @@ export class TerminalPtyPool {
   private readonly ptySignalIdleDebounceMs: number
   private readonly ptySignalInterruptIdleDebounceMs: number
   private readonly ptyActivityThrottleMs: number
+  private readonly ptySignalTailThrottleMs: number
   private readonly outputBatchMs: number
   private readonly outputBatchMaxBytes: number
   private readonly resizeCoalesceMs: number
@@ -561,6 +570,19 @@ export class TerminalPtyPool {
       options?.ptySignalInterruptIdleDebounceMs ?? DEFAULT_INTERRUPT_IDLE_DEBOUNCE_MS,
     )
     this.ptyActivityThrottleMs = Math.max(0, options?.ptyActivityThrottleMs ?? DEFAULT_ACTIVITY_THROTTLE_MS)
+    const minPromptDebounceMs = Math.min(
+      this.ptySignalWaitingDebounceMs,
+      this.ptySignalIdleDebounceMs,
+      this.ptySignalInterruptIdleDebounceMs,
+    )
+    const autoTailThrottleMs =
+      minPromptDebounceMs > 0
+        ? Math.min(DEFAULT_SIGNAL_TAIL_THROTTLE_MS, Math.floor(minPromptDebounceMs / 4))
+        : 0
+    this.ptySignalTailThrottleMs =
+      options?.ptySignalTailThrottleMs !== undefined
+        ? Math.max(0, options.ptySignalTailThrottleMs)
+        : autoTailThrottleMs
     this.outputBatchMs = Math.max(0, options?.outputBatchMs ?? DEFAULT_OUTPUT_BATCH_MS)
     this.outputBatchMaxBytes = Math.max(1, options?.outputBatchMaxBytes ?? DEFAULT_OUTPUT_BATCH_MAX_BYTES)
     this.resizeCoalesceMs = Math.max(0, options?.resizeCoalesceMs ?? DEFAULT_RESIZE_COALESCE_MS)
@@ -676,10 +698,16 @@ export class TerminalPtyPool {
     if (isInterruptInput(data)) {
       session.lastInterruptAt = now
       session.oscTitleSpinner = false
-      const tailSignals = detectPtyTailSignals(session.tailBuffer)
-      session.hasActiveSpinner = tailSignals.hasActiveSpinner
-      if (!session.hasActiveSpinner && !session.hasActiveBackgroundWorkers && tailSignals.hasIdlePrompt) {
-        this.schedulePromptDebounce(session, 'idle', this.ptySignalInterruptIdleDebounceMs)
+      session.oscTitleSpinnerSawVisibleOutput = false
+      if (this.onPtySignal) {
+        this.clearSignalTailTimer(session)
+        const tailSignals = detectPtyTailSignals(session.tailBuffer)
+        session.lastTailAnalysisAt = now
+        session.hasActiveSpinner = tailSignals.hasActiveSpinner
+        session.hasActiveBackgroundWorkers = tailSignals.hasActiveBackgroundWorkers
+        if (!session.hasActiveSpinner && !session.hasActiveBackgroundWorkers && tailSignals.hasIdlePrompt) {
+          this.schedulePromptDebounce(session, 'idle', this.ptySignalInterruptIdleDebounceMs)
+        }
       }
     }
     session.pty.write(data)
@@ -847,6 +875,13 @@ export class TerminalPtyPool {
     }
   }
 
+  private clearSignalTailTimer(session: InternalSession): void {
+    if (session.signalTailTimer) {
+      clearTimeout(session.signalTailTimer)
+      session.signalTailTimer = null
+    }
+  }
+
   private schedulePromptDebounce(session: InternalSession, targetState: 'waiting' | 'idle', quietMs: number): void {
     this.clearSignalDebounceTimer(session)
     const scheduledOutputAt = session.lastOutputAt
@@ -862,77 +897,23 @@ export class TerminalPtyPool {
     session.signalDebounceTimer.unref?.()
   }
 
-  private handlePtySignalChunk(session: InternalSession, data: string, now: number): void {
-    // 1. Parse explicit OSC 7501 probe & status signals
-    const osc7501 = parseOsc7501Signals(data)
-    if (osc7501.probe && !session.exited) {
-      try {
-        session.pty.write('\x1b]7501;supported\x07')
-      } catch {
-        /* ignore */
-      }
-    }
-
-    if (osc7501.state === 'idle' || osc7501.state === 'waiting') {
-      session.oscTitleSpinner = false
-    }
-
-    // 2. Parse OSC 0/2 title signals (even when titleLocked is true)
-    let oscTitleSetWorking = false
-    const oscTitle = extractOscTitle(data)
-    if (oscTitle) {
-      const titleSignal = classifyOscTitleSignal(oscTitle)
-      if (titleSignal === 'working') {
-        session.oscTitleSpinner = true
-        oscTitleSetWorking = true
-      } else {
-        // Any non-working OSC title (explicit idle/done or restored CLI/shell title) clears sticky spinner.
-        session.oscTitleSpinner = false
-      }
-    }
-
-    // 3. Maintain rolling tail buffer (reset on clear-screen redraws)
-    SCREEN_CLEAR_RE.lastIndex = 0
-    let lastClearEnd = -1
-    let clearMatch: RegExpExecArray | null
-    while ((clearMatch = SCREEN_CLEAR_RE.exec(data)) !== null) {
-      lastClearEnd = clearMatch.index + clearMatch[0].length
-    }
-    if (lastClearEnd >= 0) {
-      session.tailBuffer = data.slice(lastClearEnd)
-    } else {
-      session.tailBuffer += data
-    }
-    if (session.tailBuffer.length > MAX_SIGNAL_TAIL_CHARS) {
-      session.tailBuffer = session.tailBuffer.slice(-MAX_SIGNAL_TAIL_CHARS)
-    }
-
+  private analyzeTailSignals(session: InternalSession, now: number): void {
+    session.lastTailAnalysisAt = now
     const tailSignals = detectPtyTailSignals(session.tailBuffer)
     // Clear sticky OSC title spinner when visible non-spinner output returns to a prompt.
     if (
       session.oscTitleSpinner &&
-      !oscTitleSetWorking &&
+      session.oscTitleSpinnerSawVisibleOutput &&
       !tailSignals.hasActiveSpinner &&
-      (tailSignals.hasIdlePrompt || tailSignals.hasInterruptedPrompt || tailSignals.hasApprovalPrompt) &&
-      stripAnsiForSignal(data).trim().length > 0
+      (tailSignals.hasIdlePrompt || tailSignals.hasInterruptedPrompt || tailSignals.hasApprovalPrompt)
     ) {
       session.oscTitleSpinner = false
+      session.oscTitleSpinnerSawVisibleOutput = false
     }
-    session.hasActiveSpinner =
-      osc7501.state === 'working'
-        ? true
-        : osc7501.state === 'idle' || osc7501.state === 'waiting'
-          ? false
-          : tailSignals.hasActiveSpinner || session.oscTitleSpinner
+    session.hasActiveSpinner = tailSignals.hasActiveSpinner || session.oscTitleSpinner
     session.hasActiveBackgroundWorkers = tailSignals.hasActiveBackgroundWorkers
 
-    // Output arrived: reset pending quiet-window debounce
     this.clearSignalDebounceTimer(session)
-
-    if (osc7501.state) {
-      this.emitPtySignal(session, osc7501.state, 'osc7501', now)
-      return
-    }
 
     if (session.hasActiveBackgroundWorkers) {
       if (
@@ -987,6 +968,110 @@ export class TerminalPtyPool {
         ? this.ptySignalInterruptIdleDebounceMs
         : this.ptySignalIdleDebounceMs
       this.schedulePromptDebounce(session, 'idle', quietMs)
+    }
+  }
+
+  private handlePtySignalChunk(
+    session: InternalSession,
+    data: string,
+    now: number,
+    preExtractedOscTitle?: string | null,
+  ): void {
+    // 1. Parse explicit OSC 7501 probe & status signals (fast-pathed when ESC ] 7501; is absent)
+    const osc7501 = parseOsc7501Signals(data)
+    if (osc7501.probe && !session.exited) {
+      try {
+        session.pty.write('\x1b]7501;supported\x07')
+      } catch {
+        /* ignore */
+      }
+    }
+
+    if (osc7501.state === 'idle' || osc7501.state === 'waiting') {
+      session.oscTitleSpinner = false
+      session.oscTitleSpinnerSawVisibleOutput = false
+    }
+
+    if (!this.onPtySignal) return
+
+    // 2. Parse OSC 0/2 title signals (even when titleLocked is true)
+    let oscTitleSetWorking = false
+    let oscTitleChanged = false
+    const oscTitle = preExtractedOscTitle !== undefined ? preExtractedOscTitle : extractOscTitle(data)
+    if (oscTitle) {
+      const titleSignal = classifyOscTitleSignal(oscTitle)
+      const prevSpinner = session.oscTitleSpinner
+      if (titleSignal === 'working') {
+        session.oscTitleSpinner = true
+        session.oscTitleSpinnerSawVisibleOutput = false
+        oscTitleSetWorking = true
+      } else {
+        // Any non-working OSC title (explicit idle/done or restored CLI/shell title) clears sticky spinner.
+        session.oscTitleSpinner = false
+        session.oscTitleSpinnerSawVisibleOutput = false
+      }
+      oscTitleChanged = session.oscTitleSpinner !== prevSpinner || titleSignal !== null
+    }
+    if (
+      session.oscTitleSpinner &&
+      !oscTitleSetWorking &&
+      !session.oscTitleSpinnerSawVisibleOutput &&
+      stripAnsiForSignal(data).trim().length > 0
+    ) {
+      session.oscTitleSpinnerSawVisibleOutput = true
+    }
+
+    // 3. Maintain rolling tail buffer (reset on clear-screen redraws)
+    let lastClearEnd = -1
+    if (data.includes('\x1b[')) {
+      SCREEN_CLEAR_RE.lastIndex = 0
+      let clearMatch: RegExpExecArray | null
+      while ((clearMatch = SCREEN_CLEAR_RE.exec(data)) !== null) {
+        lastClearEnd = clearMatch.index + clearMatch[0].length
+      }
+    }
+    if (lastClearEnd >= 0) {
+      session.tailBuffer = data.slice(lastClearEnd)
+    } else {
+      session.tailBuffer += data
+    }
+    if (session.tailBuffer.length > MAX_SIGNAL_TAIL_CHARS) {
+      session.tailBuffer = session.tailBuffer.slice(-MAX_SIGNAL_TAIL_CHARS)
+    }
+
+    // Output arrived: reset pending quiet-window debounce
+    this.clearSignalDebounceTimer(session)
+
+    if (osc7501.state) {
+      this.clearSignalTailTimer(session)
+      session.hasActiveSpinner = osc7501.state === 'working'
+      this.emitPtySignal(session, osc7501.state, 'osc7501', now)
+      return
+    }
+
+    // Leading-edge + trailing-edge throttle for expensive ANSI stripping / tail regexes so
+    // high-throughput PTY output bursts across 10+ terminals never saturate the host event loop.
+    const elapsed = now - session.lastTailAnalysisAt
+    const needsImmediate =
+      this.ptySignalTailThrottleMs <= 0 ||
+      elapsed >= this.ptySignalTailThrottleMs ||
+      oscTitleChanged ||
+      data.includes('Interrupted')
+
+    if (needsImmediate) {
+      this.clearSignalTailTimer(session)
+      this.analyzeTailSignals(session, now)
+      return
+    }
+
+    if (!session.signalTailTimer) {
+      const waitMs = Math.max(1, this.ptySignalTailThrottleMs - elapsed)
+      session.signalTailTimer = setTimeout(() => {
+        session.signalTailTimer = null
+        if (session.exited || this.sessions.get(session.id) !== session) return
+        this.analyzeTailSignals(session, Date.now())
+      }, waitMs)
+      session.signalTailTimer.unref?.()
     }
   }
 
@@ -1143,10 +1228,13 @@ export class TerminalPtyPool {
       lastInterruptAt: 0,
       lastActivitySignalAt: 0,
       oscTitleSpinner: false,
+      oscTitleSpinnerSawVisibleOutput: false,
       hasActiveSpinner: false,
       hasActiveBackgroundWorkers: false,
       lastEmittedBackgroundWorkers: false,
       tailBuffer: '',
+      lastTailAnalysisAt: Number.NEGATIVE_INFINITY,
+      signalTailTimer: null,
       signalDebounceTimer: null,
       exited: false,
       pty: ptyProc,
@@ -1188,15 +1276,16 @@ export class TerminalPtyPool {
       session.lastActiveAt = dataNow
       if (data) session.lastOutputAt = dataNow
       this.appendReplay(session, data)
+      let oscTitle: string | null | undefined
       if (!session.titleLocked) {
-        const oscTitle = extractOscTitle(data)
+        oscTitle = extractOscTitle(data)
         if (oscTitle && oscTitle !== session.title) {
           session.title = oscTitle
           this.emit(session, { type: 'title', title: oscTitle })
         }
       }
       if (data) {
-        this.handlePtySignalChunk(session, data, dataNow)
+        this.handlePtySignalChunk(session, data, dataNow, oscTitle)
       }
       this.enqueueOutputChunk(session, data)
       if (session.pendingCommandText) {
@@ -1216,6 +1305,7 @@ export class TerminalPtyPool {
       session.exited = true
       session.exitCode = exitCode
       session.pendingCommandText = null
+      this.clearSignalTailTimer(session)
       this.clearSignalDebounceTimer(session)
       if (session.pendingCommandTimer) {
         clearTimeout(session.pendingCommandTimer)
@@ -1369,6 +1459,7 @@ export class TerminalPtyPool {
   }
 
   private disposeSessionProcess(session: InternalSession): void {
+    this.clearSignalTailTimer(session)
     this.clearSignalDebounceTimer(session)
     this.clearResizeCoalesceTimer(session)
     if (session.outputBatchTimer) {

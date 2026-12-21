@@ -5,7 +5,7 @@ import {
 
 export const INACTIVE_STAGE_PANE_SELECTOR = '.inspector-stage-pane:not(.is-active)'
 
-const SESSION_INSPECTOR_SELECTOR = '.session-inspector'
+const SESSION_INSPECTOR_SELECTOR = '.inspector-split-leaf, .session-inspector'
 const CONTAINER_QUERY_PADDING_BREAKPOINT_PX = 960
 const MIN_FIT_COLS = 2
 const MIN_FIT_ROWS = 1
@@ -53,6 +53,7 @@ export interface FitScheduleTerminalLike {
       }
     }
     _viewport?: {
+      _latestYDisp?: number
       _sync?: (yDisp?: number) => void
       scrollToLine?: (line: number, disableSmoothScroll?: boolean) => void
     }
@@ -66,6 +67,12 @@ export function isTerminalAtBottom(terminal: FitScheduleTerminalLike): boolean {
   return active.viewportY >= active.baseY
 }
 
+export function clearStaleViewportYDisp(terminal: FitScheduleTerminalLike): void {
+  const viewport = terminal._core?._viewport
+  if (!viewport) return
+  viewport._latestYDisp = undefined
+}
+
 export function anchorTerminalToBottom(terminal: FitScheduleTerminalLike): void {
   const active = terminal.buffer?.active
   if (active && active.type !== undefined && active.type !== 'normal') return
@@ -73,8 +80,12 @@ export function anchorTerminalToBottom(terminal: FitScheduleTerminalLike): void 
   const viewport = terminal._core?._viewport
   if (viewport && active) {
     try {
+      // Clear xterm 6's Viewport._latestYDisp before & after syncing so future
+      // queueSync() / _sync() calls never reuse a stale pre-resize ydisp.
+      viewport._latestYDisp = undefined
       viewport._sync?.(active.baseY)
       viewport.scrollToLine?.(active.baseY, true)
+      viewport._latestYDisp = undefined
     } catch {
       /* ignore internal xterm viewport sync failures */
     }
@@ -400,8 +411,9 @@ export class TerminalFitScheduler {
 
     // Fast path: if we have cached cell metrics and container query padding is stable,
     // skip fitAddon.fit() when the resulting (cols, rows) grid is unchanged.
-    // `@container inspector-pane (max-width: 960px)` applies to `.session-inspector`,
-    // so padding stays constant whenever `.session-inspector` remains > 960px or unchanged.
+    // `@container inspector-pane (max-width: 960px)` applies to the nearest
+    // `.inspector-split-leaf` (or `.session-inspector` fallback), so padding stays
+    // constant whenever that container remains > 960px or unchanged.
     const paddingStable =
       (inspectorWidth > CONTAINER_QUERY_PADDING_BREAKPOINT_PX &&
         entry.lastInspectorWidth > CONTAINER_QUERY_PADDING_BREAKPOINT_PX) ||
@@ -427,6 +439,10 @@ export class TerminalFitScheduler {
     } catch {
       return false
     }
+
+    // xterm 6.0.0 Viewport does not clear _latestYDisp on buffer resize; clear it
+    // unconditionally (both at-bottom and scrolled-up) so scrollTop stays synced with ydisp.
+    clearStaleViewportYDisp(target.terminal)
 
     if (wasAtBottom) {
       anchorTerminalToBottom(target.terminal)

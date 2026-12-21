@@ -18,6 +18,15 @@ export interface TerminalWebGLPoolOptions {
   createAddon?: () => WebglAddonLike
 }
 
+export interface AcquireWebglOptions {
+  /**
+   * When false, only reuses an existing slot or claims a free slot without evicting
+   * another active visible terminal's WebGL2 context (avoids LRU thrash on clicks
+   * across 5+ visible split panes). Defaults to true.
+   */
+  allowEvict?: boolean
+}
+
 interface PoolEntry {
   terminal: WebglTerminalLike
   addon: WebglAddonLike
@@ -81,7 +90,7 @@ export class TerminalWebGLPool {
    * Lazily attaches a WebglAddon to an active visible terminal.
    * Returns true if WebGL is active on this terminal, false on graceful fallback.
    */
-  acquire(id: string, terminal: WebglTerminalLike): boolean {
+  acquire(id: string, terminal: WebglTerminalLike, options?: AcquireWebglOptions): boolean {
     const existing = this.active.get(id)
     if (existing && !existing.disposing) {
       if (existing.terminal === terminal) {
@@ -89,6 +98,10 @@ export class TerminalWebGLPool {
         return true
       }
       this.release(id)
+    }
+
+    if (this.active.size >= this.maxContexts && options?.allowEvict === false) {
+      return false
     }
 
     while (this.active.size >= this.maxContexts) {

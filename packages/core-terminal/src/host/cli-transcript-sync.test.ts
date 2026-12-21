@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, test } from 'vitest'
+import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 import { deriveMessages, rebuildHealedEvents } from '@biu/host-sessions'
 import { buildCliRemoteSessionPatch, findAcpRemoteSessionForCli } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
@@ -2545,5 +2545,53 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     assert.equal(resMine.remoteSessionId, sidMine)
     assert.equal(mgr4.isAgentBusy('ag-agy-idle-guard'), true)
     mgr4.disposeAll()
+  })
+
+  test('shares a single staggered poll timer across 10+ registered terminals instead of per-terminal setIntervals', () => {
+    vi.useFakeTimers()
+    try {
+      const root = mkdtempSync(join(tmpdir(), 'cli-sync-shared-poll-'))
+      const sink = new MemorySink()
+      const mgr = new TerminalCliSyncManager(sink, {
+        homeDir: root,
+        pollIntervalMs: 1200,
+        now: () => Date.now(),
+      })
+
+      const syncedIds: string[] = []
+      const origSync = mgr.syncTerminal.bind(mgr)
+      vi.spyOn(mgr, 'syncTerminal').mockImplementation((id: string) => {
+        syncedIds.push(id)
+        return origSync(id)
+      })
+
+      for (let i = 0; i < 10; i += 1) {
+        mgr.registerTerminal({
+          terminalSessionId: `shared-poll-${i}`,
+          agentId: `ag-shared-${i}`,
+          cliId: 'claude-code',
+          cwd: root,
+        })
+      }
+
+      // 10 terminals share EXACTLY 1 active timer (not 10 independent setIntervals)
+      assert.equal(vi.getTimerCount(), 1)
+
+      // At 1200ms, only 1 terminal polls on this tick (no thundering herd)
+      vi.advanceTimersByTime(1200)
+      assert.equal(syncedIds.length, 1)
+      assert.equal(vi.getTimerCount(), 1)
+
+      // Advancing through the staggered 120ms slots polls all 10 terminals smoothly
+      vi.advanceTimersByTime(1200)
+      assert.equal(new Set(syncedIds).size, 10)
+      assert.equal(vi.getTimerCount(), 1)
+
+      // Disposing clears the shared timer completely
+      mgr.disposeAll()
+      assert.equal(vi.getTimerCount(), 0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

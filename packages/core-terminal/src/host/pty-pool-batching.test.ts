@@ -841,4 +841,59 @@ describe('Host WebSocket binary frame protocol (/ws/terminal?id=...&bin=1)', () 
       harness.dispose()
     }
   })
+
+  test('throttles synchronous ANSI tail regex scans during PTY bursts while preserving OSC 7501, Interrupted, and debounced prompts', () => {
+    vi.useFakeTimers()
+    const { created, spawnFn } = createMockSpawn()
+    const signals: PtySignalEvent[] = []
+    const pool = new TerminalPtyPool({
+      spawnFn,
+      outputBatchMs: 0,
+      ptySignalWaitingDebounceMs: 200,
+      ptySignalIdleDebounceMs: 400,
+      ptySignalInterruptIdleDebounceMs: 200,
+      ptySignalTailThrottleMs: 100,
+      ptyActivityThrottleMs: 5000,
+      onPtySignal: (sig) => signals.push(sig),
+    })
+
+    pool.createOrGet({ id: 'burst-sig-1', cliId: 'claude-code' })
+    const pty = created[0]!
+
+    // Emit 100 noisy ANSI chunks in a single tick followed by an idle prompt at the tail
+    for (let i = 0; i < 100; i += 1) {
+      pty.emitData(`\x1b[32mline-${i}\x1b[0m\r\n`)
+    }
+    pty.emitData('❯ ')
+
+    // Leading-edge emitted initial output_activity; trailing-edge timer coalesces chunks 2..101
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0]!.source, 'output_activity')
+
+    // After tail throttle (100ms), trailing analysis runs once and arms idle debounce (400ms)
+    vi.advanceTimersByTime(100)
+    assert.equal(signals.some((s) => s.state === 'idle'), false)
+
+    vi.advanceTimersByTime(400)
+    assert.equal(signals.at(-1)?.state, 'idle')
+    assert.equal(signals.at(-1)?.source, 'prompt_debounce')
+
+    // Explicit Interrupted prompt bypasses tail throttle and fires immediately
+    signals.length = 0
+    pty.emitData('\x1b[2J\x1b[Hstreaming...\r\n')
+    pty.emitData('\x1b[2J\x1b[HInterrupted · What should Antigravity CLI do\r\n> \r\n')
+    assert.equal(signals.at(-1)?.state, 'idle')
+    assert.equal(signals.at(-1)?.source, 'interrupt_prompt')
+
+    // Without onPtySignal configured, OSC 7501 probe is still answered with zero tail timers armed
+    const noSignalPool = new TerminalPtyPool({ spawnFn, outputBatchMs: 0 })
+    noSignalPool.createOrGet({ id: 'no-sig-1' })
+    const pty2 = created[1]!
+    pty2.emitData('bulk-output\r\n')
+    pty2.emitData('\x1b]7501;?\x07')
+    assert.ok(pty2.writes.includes('\x1b]7501;supported\x07'))
+
+    pool.destroyAll()
+    noSignalPool.destroyAll()
+  })
 })

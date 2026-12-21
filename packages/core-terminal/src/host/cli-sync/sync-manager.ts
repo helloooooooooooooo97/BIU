@@ -138,7 +138,7 @@ interface SyncState {
   backgroundBusyHold: boolean
   deferredBackgroundTurnEnd?: { reason: string; externalId?: string }
   lastCommittedCursor?: CommittedCursorInfo
-  timer?: ReturnType<typeof setInterval>
+  nextPollAt?: number
   silenceFallbackTimer?: ReturnType<typeof setTimeout>
   chain: Promise<unknown>
   inflight: number
@@ -159,6 +159,7 @@ export class TerminalCliSyncManager {
   private readonly seenByAgent = new Map<string, Set<string>>()
   private readonly seededAgents = new Set<string>()
   private readonly claimedFiles = new Map<string, string>()
+  private pollTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(sink: CliTranscriptSyncSink, options?: TerminalCliSyncManagerOptions) {
     this.sink = sink
@@ -264,11 +265,8 @@ export class TerminalCliSyncManager {
         /* ignore */
       }
     }
-    state.timer = setInterval(() => {
-      if (state.inflight > 0) return
-      void this.syncTerminal(state.terminalSessionId).catch(() => undefined)
-    }, this.pollIntervalMs)
-    state.timer.unref?.()
+    state.nextPollAt = this.now() + this.pollIntervalMs
+    this.scheduleNextPoll()
   }
 
   /**
@@ -449,8 +447,8 @@ export class TerminalCliSyncManager {
   async flushAndUnregister(terminalSessionId: string): Promise<IngestCliHookResult> {
     const state = this.states.get(terminalSessionId)
     if (!state) return { ok: false, syncedCount: 0 }
-    if (state.timer) clearInterval(state.timer)
-    state.timer = undefined
+    state.nextPollAt = undefined
+    this.scheduleNextPoll()
     try {
       return await this.enqueue(state, { stop: true, closing: true })
     } finally {
@@ -459,10 +457,13 @@ export class TerminalCliSyncManager {
   }
 
   disposeAll(): void {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer)
+      this.pollTimer = null
+    }
     const busyToIdle = new Map<string, CliSyncContext>()
     for (const s of this.states.values()) {
-      if (s.timer) clearInterval(s.timer)
-      s.timer = undefined
+      s.nextPollAt = undefined
       if (s.silenceFallbackTimer) clearTimeout(s.silenceFallbackTimer)
       s.silenceFallbackTimer = undefined
       if (s.openTurn || s.backgroundBusyHold) {
@@ -482,6 +483,72 @@ export class TerminalCliSyncManager {
   }
 
   // ───────────── internals ─────────────
+
+  /**
+   * Single shared self-staggering poll timer across all registered CLI terminals.
+   * Replaces per-terminal `setInterval` timers so 10+ terminals share 1 timer handle
+   * and never execute synchronous filesystem scans in a thundering-herd burst.
+   */
+  private scheduleNextPoll(overrideDelayMs?: number): void {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer)
+      this.pollTimer = null
+    }
+    let minNextPollAt = Number.POSITIVE_INFINITY
+    for (const s of this.states.values()) {
+      if (!s.registered || !s.provider || s.nextPollAt === undefined) continue
+      if (s.nextPollAt < minNextPollAt) {
+        minNextPollAt = s.nextPollAt
+      }
+    }
+    if (!Number.isFinite(minNextPollAt)) return
+    const delay =
+      overrideDelayMs !== undefined
+        ? Math.max(1, Math.floor(overrideDelayMs))
+        : Math.max(0, minNextPollAt - this.now())
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null
+      this.runPollTick()
+    }, delay)
+    this.pollTimer.unref?.()
+  }
+
+  private runPollTick(): void {
+    const now = this.now()
+    let registeredCount = 0
+    let picked: SyncState | null = null
+    let hasOtherDue = false
+
+    for (const s of this.states.values()) {
+      if (!s.registered || !s.provider || s.nextPollAt === undefined) continue
+      registeredCount += 1
+      if (s.nextPollAt > now) continue
+      if (s.inflight > 0) {
+        s.nextPollAt = now + this.pollIntervalMs
+        continue
+      }
+      if (!picked) {
+        picked = s
+      } else if (s.nextPollAt < picked.nextPollAt!) {
+        hasOtherDue = true
+        picked = s
+      } else {
+        hasOtherDue = true
+      }
+    }
+
+    if (picked) {
+      picked.nextPollAt = now + this.pollIntervalMs
+      void this.syncTerminal(picked.terminalSessionId).catch(() => undefined)
+      if (hasOtherDue && registeredCount > 1) {
+        const staggerMs = Math.max(25, Math.floor(this.pollIntervalMs / registeredCount))
+        this.scheduleNextPoll(staggerMs)
+        return
+      }
+    }
+
+    this.scheduleNextPoll()
+  }
 
   private scanContext(state: SyncState): DriverScanContext {
     return { homeDir: this.homeDir, cwd: state.cwd, startedAt: state.startedAt }
@@ -598,8 +665,8 @@ export class TerminalCliSyncManager {
   }
 
   private dropState(state: SyncState): void {
-    if (state.timer) clearInterval(state.timer)
-    state.timer = undefined
+    const hadPoll = state.nextPollAt !== undefined
+    state.nextPollAt = undefined
     if (state.silenceFallbackTimer) clearTimeout(state.silenceFallbackTimer)
     state.silenceFallbackTimer = undefined
     const wasBusy = Boolean(state.openTurn || state.backgroundBusyHold)
@@ -608,6 +675,7 @@ export class TerminalCliSyncManager {
     state.deferredBackgroundTurnEnd = undefined
     if (this.states.get(state.terminalSessionId) === state) this.states.delete(state.terminalSessionId)
     for (const [file, tid] of this.claimedFiles) if (tid === state.terminalSessionId) this.claimedFiles.delete(file)
+    if (hadPoll) this.scheduleNextPoll()
     if (wasBusy && !this.isAgentBusy(state.agentId)) {
       this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
     }
