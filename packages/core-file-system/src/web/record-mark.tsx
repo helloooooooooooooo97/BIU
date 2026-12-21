@@ -117,7 +117,7 @@ export function RecordMark({
   if (Icon && record) {
     return (
       <span className={`fsdb-record-mark is-${size}`}>
-        <Icon record={record} />
+        <Icon record={record} size={size === 'lg' ? 32 : 16} />
       </span>
     )
   }

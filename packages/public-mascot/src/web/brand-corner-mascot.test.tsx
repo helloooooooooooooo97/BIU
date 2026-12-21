@@ -115,4 +115,9 @@ test('mascot status ring is never clipped by paint containment or svg stacking c
 
   const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../../core-file-system/src/web/fsdb.css'), 'utf8')
   assert.match(fsdbCss, /\.fsdb-record-mark:has\(\.sidebar-mascot\)\{overflow:visible\}/)
+  assert.match(fsdbCss, /\.fsdb-page \.fsdb-title-host:has\(\.sidebar-mascot\)\{overflow:visible\}/)
+  assert.match(fsdbCss, /\.fsdb-page \.fsdb-table-record-icon\{[^}]*overflow:visible/)
+  assert.match(fsdbCss, /\.fsdb-page \.fsdb-table-emoji-btn\{[^}]*overflow:visible/)
+  assert.match(fsdbCss, /\.fsdb-page \.tasks-queue-item-title:has\(\.sidebar-mascot\)\{overflow:visible\}/)
+  assert.match(fsdbCss, /\.fsdb-page \.tasks-table:not\(\.is-wrap\) \.fsdb-ref-chip:has\(\.sidebar-mascot\)\{overflow:visible\}/)
 })
