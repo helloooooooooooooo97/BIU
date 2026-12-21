@@ -1258,6 +1258,11 @@ test('GET /api/agents exposes lastTurnEndedAt and lastTurnEndReason for complete
   await ctx.sessions.append(busyAgent.id, { type: 'turn/end', turn: 1, reason: 'cancelled' })
   await ctx.sessions.append(busyAgent.id, { type: 'turn/start', turn: 2 })
 
+  ctx.agentState.setTerminalBinding(busyAgent.id, {
+    cliId: 'claude-code',
+    terminalSessionId: `agent-${busyAgent.id}`,
+    fallbackKind: 'native',
+  })
   ctx.agentState.reportTerminalState(busyAgent.id, { working: true })
   const res = await invoke('GET', '/api/agents')
   assert.equal(res.status, 200)

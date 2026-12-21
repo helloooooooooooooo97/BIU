@@ -189,4 +189,42 @@ describe('AgentStateService', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  test('ignores working=true and waiting=true from reportTerminalState when agent has no live terminal binding', async () => {
+    const ctx = new Context()
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+
+    try {
+      const rec = await ctx.sessions.create('ag-unbound-guard')
+      assert.equal(ctx.agentState.getSnapshot(rec.id).state, 'idle')
+
+      // Never bound -> working/waiting reports must be ignored
+      assert.equal(ctx.agentState.reportTerminalState(rec.id, { working: true, step: 0 }).state, 'idle')
+      assert.equal(ctx.agentState.reportTerminalState(rec.id, { waiting: true }).state, 'idle')
+
+      // Bind -> working/waiting accepted
+      ctx.agentState.setTerminalBinding(rec.id, {
+        cliId: 'agy',
+        terminalSessionId: 'agent-ag-unbound-guard',
+        fallbackKind: 'native',
+      })
+      assert.equal(ctx.agentState.reportTerminalState(rec.id, { working: true, step: 1 }).state, 'working')
+
+      // Clear binding in same call -> working=true must NOT re-arm working
+      assert.equal(
+        ctx.agentState.reportTerminalState(rec.id, { clearBinding: true, working: true }).state,
+        'idle',
+      )
+
+      // After unbind -> late working/waiting signals are ignored, while exitCode still records error
+      assert.equal(ctx.agentState.reportTerminalState(rec.id, { working: true }).state, 'idle')
+      assert.equal(ctx.agentState.reportTerminalState(rec.id, { waiting: true }).state, 'idle')
+      const errSnap = ctx.agentState.reportTerminalState(rec.id, { exitCode: 1 })
+      assert.equal(errSnap.state, 'error')
+      assert.equal(errSnap.errorReason, 'exit_code_1')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })

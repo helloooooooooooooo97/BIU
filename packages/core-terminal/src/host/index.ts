@@ -499,6 +499,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     emitAgentStatus(agentId, status, scope, step) {
       try {
         messageBridge.onAgentStatus(agentId, status)
+        if (status === 'running' && !messageBridge.getBinding(agentId)) return
         lookupAgentState()?.reportTerminalState?.(agentId, {
           working: status === 'running',
           ...(status === 'running' ? { ...(typeof step === 'number' ? { step } : {}) } : { waiting: false }),
@@ -568,7 +569,15 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         if (signal.state === 'waiting') {
           lookupAgentState()?.reportTerminalState?.(agentId, { waiting: true, scope: stateScope })
         } else if (signal.state === 'working') {
-          lookupAgentState()?.reportTerminalState?.(agentId, { working: true, waiting: false, scope: stateScope })
+          const isExplicitWorking =
+            signal.source !== 'output_activity' ||
+            signal.hasActiveSpinner ||
+            Boolean(signal.hasActiveBackgroundWorkers)
+          if (isExplicitWorking) {
+            lookupAgentState()?.reportTerminalState?.(agentId, { working: true, waiting: false, scope: stateScope })
+          }
+        } else if (signal.state === 'activity') {
+          lookupAgentState()?.reportTerminalState?.(agentId, { waiting: false, scope: stateScope })
         } else if (signal.state === 'idle') {
           const stillBusy = syncManager.isAgentBusy(agentId)
           lookupAgentState()?.reportTerminalState?.(agentId, {
@@ -599,7 +608,10 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       },
     })
   const messageBridge = new TerminalCliMessageBridge({
-    writePty: (terminalSessionId, data) => pool.write(terminalSessionId, data),
+    writePty: (terminalSessionId, data) => {
+      syncManager.notePtyInput?.(terminalSessionId, data)
+      return pool.write(terminalSessionId, data)
+    },
     isAgentBusy: (agentId) => syncManager.isAgentBusy(agentId),
     ...config?.cliBridgeOptions,
   })
@@ -661,6 +673,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         workspaceId: extras.workspaceId,
         accountId: extras.accountId,
         initialRemoteSessionId: extras.agentResume?.remoteSessionId,
+        requireInputBeforeDiscovery: true,
+        ...(extras.agentResume?.handoffText?.trim() ? { hasInitialPrompt: true } : {}),
         ...(opts?.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
         ...(opts?.initialFilePath ? { initialFilePath: opts.initialFilePath } : {}),
         ...(opts?.initialByteOffset !== undefined ? { initialByteOffset: opts.initialByteOffset } : {}),
@@ -1389,6 +1403,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     const handleClientFrame = (frame: TerminalClientFrame) => {
       if (frame.type === 'input' && typeof frame.data === 'string') {
         messageBridge.noteUserInput(sessionId)
+        syncManager.notePtyInput?.(sessionId, frame.data)
         void pool.write(sessionId, frame.data).catch(() => undefined)
       } else if (frame.type === 'resize') {
         void pool.resize(sessionId, frame.cols, frame.rows).catch(() => undefined)

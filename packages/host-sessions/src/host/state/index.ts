@@ -432,20 +432,30 @@ export class AgentStateService extends Service {
       entry.ptyWaiting = false
       if (!entry.nativeAcpWorking) entry.step = undefined
     }
+    const hasBinding = Boolean(entry.terminalBinding)
     if (typeof report.working === 'boolean') {
-      entry.terminalWorking = report.working
       if (report.working) {
-        entry.step = typeof report.step === 'number' ? report.step : (entry.step ?? 0)
-        entry.errorCleared = true
-        entry.terminalErrorReason = undefined
-      } else if (!entry.nativeAcpWorking) {
-        entry.step = undefined
+        if (hasBinding) {
+          entry.terminalWorking = true
+          entry.step = typeof report.step === 'number' ? report.step : (entry.step ?? 0)
+          entry.errorCleared = true
+          entry.terminalErrorReason = undefined
+        }
+      } else {
+        entry.terminalWorking = false
+        if (!entry.nativeAcpWorking) {
+          entry.step = undefined
+        }
       }
     }
     if (typeof report.waiting === 'boolean') {
-      entry.ptyWaiting = report.waiting
       if (report.waiting) {
-        entry.errorCleared = true
+        if (hasBinding) {
+          entry.ptyWaiting = true
+          entry.errorCleared = true
+        }
+      } else {
+        entry.ptyWaiting = false
       }
     }
     if (typeof report.exitCode === 'number') {

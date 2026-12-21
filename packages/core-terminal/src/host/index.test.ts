@@ -2435,6 +2435,45 @@ describe('external CLI sidecar transcript sync wiring', () => {
       assert.equal(signals.at(-1)?.state, 'working')
       assert.equal(signals.at(-1)?.hasActiveSpinner, true)
 
+      // 6b. Restoring a neutral OSC title (e.g. "agy" or "zsh") clears sticky oscTitleSpinner
+      signals.length = 0
+      pty.emitData('\x1b]0;agy\x07')
+      assert.equal(signals.at(-1)?.hasActiveSpinner, false)
+      assert.notEqual(signals.at(-1)?.state, 'working')
+
+      // 6c. Ctrl+C clears sticky oscTitleSpinner and lets debounced idle fire
+      signals.length = 0
+      pty.emitData('\x1b]0;⠋ Thinking...\x07')
+      assert.equal(signals.at(-1)?.hasActiveSpinner, true)
+      pool.write('sig-1', '\x03')
+      pty.emitData('\x1b[2J\x1b[H^C\r\n❯ ')
+      await new Promise((r) => setTimeout(r, 80))
+      assert.equal(signals.some((s) => s.state === 'idle'), true, 'Ctrl+C must clear sticky oscTitleSpinner so idle fires')
+
+      // 6d. Visible return to idle prompt clears sticky oscTitleSpinner even without another OSC title
+      signals.length = 0
+      pty.emitData('\x1b]0;⠋ Thinking...\x07')
+      assert.equal(signals.at(-1)?.hasActiveSpinner, true)
+      pty.emitData('\x1b[2J\x1b[HAll done.\r\n❯ ')
+      await new Promise((r) => setTimeout(r, 160))
+      assert.equal(signals.some((s) => s.state === 'idle'), true, 'returning to prompt must clear sticky oscTitleSpinner')
+
+      // 7. Plain non-spinner PTY output emits `activity` (NEVER `working`), and prose mentioning Swarm Worker
+      // or idle/waiting/ready/paused swarm rows NEVER triggers hasActiveBackgroundWorkers
+      signals.length = 0
+      pty.emitData('\x1b[2J\x1b[HWelcome to Antigravity CLI\r\nDiscussing Swarm Worker design\r\n● coordinator: waiting · alt+s board\r\n● Swarm Worker (coder) idle\r\n● Agent(worker: test) ready\r\n● Agent(worker: test) paused\r\n')
+      assert.equal(
+        signals.some((s) => s.state === 'working'),
+        false,
+        'plain banner / prose Swarm Worker / waiting-idle-ready-paused rows must never emit working',
+      )
+      assert.equal(
+        signals.some((s) => s.hasActiveBackgroundWorkers),
+        false,
+        'prose Swarm Worker and waiting/idle/ready/paused rows must never trigger hasActiveBackgroundWorkers',
+      )
+      assert.equal(signals.at(-1)?.state, 'activity')
+
       pool.destroyAll()
     })
   })
@@ -2760,6 +2799,22 @@ describe('external CLI sidecar transcript sync wiring', () => {
           agentState.getSnapshot('ag-restart-fail').engine.kind,
           'native',
           'failed terminal restart must clear stale terminal-cli binding on agentState',
+        )
+
+        // 6. Idle agy terminal receiving arbitrary non-spinner PTY output (welcome banner, redraws, no prompt match)
+        // MUST remain `idle` in AgentStateService instead of getting stuck in `working`
+        await call('POST /api/terminal/sessions', {
+          id: 'term-agy-idle-banner',
+          agentId: 'ag-agy-idle',
+          cliId: 'agy',
+          initialCommand: 'agy',
+        })
+        const agyIdlePty = createdPtys.at(-1)!
+        agyIdlePty.emitData('Antigravity CLI v1.0\r\nConnected to MCP server\r\nStatus: ready (no idle prompt pattern)\r\n')
+        assert.equal(
+          agentState.getSnapshot('ag-agy-idle').state,
+          'idle',
+          'arbitrary non-spinner PTY output must never flip idle agy agent to working',
         )
       } finally {
         await fiber.dispose()

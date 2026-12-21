@@ -1247,6 +1247,11 @@ test('getLastTurnEnd tracks latest turn/end across append, cache eviction, turn/
   })
 
   // Active terminal runtime in AgentStateService masks lastTurnEnd while working
+  ctx.agentState.setTerminalBinding(rec.id, {
+    cliId: 'claude-code',
+    terminalSessionId: `agent-${rec.id}`,
+    fallbackKind: 'native',
+  })
   ctx.agentState.reportTerminalState(rec.id, { working: true })
   assert.equal(ctx.sessions.getLastTurnEnd(rec.id), undefined)
   ctx.agentState.reportTerminalState(rec.id, { working: false })

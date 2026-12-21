@@ -717,6 +717,11 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
   assert.equal(errRec?.lastTurnEndedAt, endEv.ts)
   assert.equal(errRec?.lastTurnEndReason, 'cancelled')
 
+  ctx.agentState.setTerminalBinding(liveAgent.id, {
+    cliId: 'claude-code',
+    terminalSessionId: `agent-${liveAgent.id}`,
+    fallbackKind: 'native',
+  })
   ctx.agentState.reportTerminalState(liveAgent.id, { working: true })
   try {
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'working')

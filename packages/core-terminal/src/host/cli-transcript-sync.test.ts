@@ -2337,4 +2337,213 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     assert.equal(endEv.reason, 'end_turn')
     mgr.disposeAll()
   })
+
+  test('status-machine regressions: non-openTurn backgroundBusyHold/ptyReportedWorking settle, synced===0 file growth never disables L2, closing never emits running, and unbound agy requires real submit', async () => {
+    // 1. backgroundBusyHold without openTurn clears after silenceFallbackMs even when PTY never emits `idle`
+    const cwd1 = join(root, 'sm-bg-no-turn')
+    mkdirSync(cwd1)
+    let fakeNow = 10_000
+    const sink1 = new MemorySink()
+    const mgr1 = new TerminalCliSyncManager(sink1, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      silenceFallbackMs: 2_500,
+      staleTurnTimeoutMs: 25_000,
+      now: () => fakeNow,
+    })
+    mgr1.registerTerminal({ terminalSessionId: 't-bg-noturn', agentId: 'ag-bg-noturn', cliId: 'agy', cwd: cwd1 })
+    mgr1.reportPtySignal({
+      sessionId: 't-bg-noturn',
+      state: 'working',
+      source: 'background_workers',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 0,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+      hasActiveBackgroundWorkers: true,
+    })
+    assert.equal(mgr1.isAgentBusy('ag-bg-noturn'), true)
+
+    // Workers disappear, but PTY only emits `activity` (not `idle` prompt)
+    fakeNow = 11_000
+    mgr1.reportPtySignal({
+      sessionId: 't-bg-noturn',
+      state: 'activity',
+      source: 'output_activity',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 0,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+      hasActiveBackgroundWorkers: false,
+    })
+    await mgr1.syncTerminal('t-bg-noturn')
+    assert.equal(mgr1.isAgentBusy('ag-bg-noturn'), true, 'waits silenceFallbackMs before clearing backgroundBusyHold')
+
+    fakeNow = 13_600
+    await mgr1.syncTerminal('t-bg-noturn')
+    assert.equal(mgr1.isAgentBusy('ag-bg-noturn'), false, 'backgroundBusyHold without openTurn must clear when workers are gone')
+    assert.equal(sink1.statusEvents.at(-1)?.status, 'idle')
+
+    // 1b. Transient spinner working without openTurn settles via L3 stale watchdog even without idle prompt
+    sink1.statusEvents.length = 0
+    fakeNow = 20_000
+    mgr1.reportPtySignal({
+      sessionId: 't-bg-noturn',
+      state: 'working',
+      source: 'osc_title',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 0,
+      lastInterruptAt: 0,
+      hasActiveSpinner: true,
+    })
+    fakeNow = 21_000
+    mgr1.reportPtySignal({
+      sessionId: 't-bg-noturn',
+      state: 'activity',
+      source: 'output_activity',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 0,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+    })
+    fakeNow = 47_000
+    await mgr1.syncTerminal('t-bg-noturn')
+    assert.equal(sink1.statusEvents.at(-1)?.status, 'idle', 'non-openTurn ptyReportedWorking must settle via L3 watchdog')
+    mgr1.disposeAll()
+
+    // 2. Ignored file growth (synced === 0) must NOT bump lastTranscriptEventAt or disable L2 silence fallback
+    const cwd2 = join(root, 'sm-l2-meta-growth')
+    mkdirSync(cwd2)
+    const sid2 = '99999999-1111-2222-3333-444444444444'
+    const logDir2 = join(root, '.gemini', 'antigravity-cli', 'brain', sid2, '.system_generated', 'logs')
+    const file2 = join(logDir2, 'transcript.jsonl')
+    fakeNow = 50_000
+    const sink2 = new MemorySink()
+    const mgr2 = new TerminalCliSyncManager(sink2, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      silenceFallbackMs: 2_500,
+      staleTurnTimeoutMs: 60_000,
+      now: () => fakeNow,
+    })
+    mgr2.registerTerminal({ terminalSessionId: 't-l2-meta', agentId: 'ag-l2-meta', cliId: 'agy', cwd: cwd2 })
+    mkdirSync(logDir2, { recursive: true })
+    writeFileSync(
+      file2,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>run job</USER_REQUEST>' }),
+    )
+    await mgr2.syncTerminal('t-l2-meta')
+    assert.equal(mgr2.isAgentBusy('ag-l2-meta'), true)
+
+    // PTY settles on idle at t=51_000
+    fakeNow = 51_000
+    mgr2.reportPtySignal({
+      sessionId: 't-l2-meta',
+      state: 'idle',
+      source: 'prompt_debounce',
+      timestamp: fakeNow,
+      lastOutputAt: 50_500,
+      lastInputAt: 50_100,
+      lastInterruptAt: 50_100,
+      hasActiveSpinner: false,
+    })
+
+    // At t=52_000, an ignored SYSTEM_MESSAGE appends bytes to transcript.jsonl (file grows, synced === 0)
+    fakeNow = 52_000
+    appendFileSync(
+      file2,
+      j({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'heartbeat' }),
+    )
+    await mgr2.syncTerminal('t-l2-meta')
+    assert.equal(mgr2.isAgentBusy('ag-l2-meta'), true)
+
+    // At t=52_600 (> 2500ms after real event at t=50_000), L2 MUST still close openTurn!
+    fakeNow = 52_600
+    await mgr2.syncTerminal('t-l2-meta')
+    assert.equal(mgr2.isAgentBusy('ag-l2-meta'), false, 'synced===0 file growth must not disable L2 silence fallback')
+    assert.equal(sink2.statusEvents.at(-1)?.status, 'idle')
+    mgr2.disposeAll()
+
+    // 3. flushAndUnregister (closing: true) must NEVER emit `running` even when flushing a new trailing user turn
+    const cwd3 = join(root, 'sm-closing')
+    mkdirSync(cwd3)
+    const clDir3 = claudeDir(cwd3)
+    const file3 = join(clDir3, 'closing-sid.jsonl')
+    const sink3 = new MemorySink()
+    const mgr3 = new TerminalCliSyncManager(sink3, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr3.registerTerminal({ terminalSessionId: 't-close', agentId: 'ag-close', cliId: 'claude-code', cwd: cwd3 })
+    writeFileSync(file3, userLine('u-close', 'trailing prompt before exit'))
+    await mgr3.flushAndUnregister('t-close')
+    assert.equal(
+      sink3.statusEvents.some((e) => e.status === 'running'),
+      false,
+      'closing flush must never emit running status',
+    )
+    mgr3.disposeAll()
+
+    // 4. Unbound agy with requireInputBeforeDiscovery ignores global transcripts until real submit (\r/\n)
+    const cwd4 = join(root, 'sm-agy-global-guard')
+    mkdirSync(cwd4)
+    const sidOther = '77777777-1111-2222-3333-444444444444'
+    const sidMine = '88888888-1111-2222-3333-444444444444'
+    const logDirOther = join(root, '.gemini', 'antigravity-cli', 'brain', sidOther, '.system_generated', 'logs')
+    const logDirMine = join(root, '.gemini', 'antigravity-cli', 'brain', sidMine, '.system_generated', 'logs')
+    const sink4 = new MemorySink()
+    const baseWall = Date.now()
+    let now4 = baseWall - 10_000
+    const mgr4 = new TerminalCliSyncManager(sink4, { homeDir: root, pollIntervalMs: 60_000, now: () => now4 })
+    mgr4.registerTerminal({
+      terminalSessionId: 't-agy-idle',
+      agentId: 'ag-agy-idle-guard',
+      cliId: 'agy',
+      cwd: cwd4,
+      requireInputBeforeDiscovery: true,
+    })
+
+    // Theme DSR / OSC 11 / focus responses MUST NOT count as user prompt submission
+    mgr4.notePtyInput('t-agy-idle', '\x1b[?997;2n')
+    mgr4.notePtyInput('t-agy-idle', '\x1b]11;rgb:ffff/ffff/ffff\x1b\\')
+    mgr4.notePtyInput('t-agy-idle', '\x1b[I')
+
+    // Another agy session starts elsewhere
+    mkdirSync(logDirOther, { recursive: true })
+    writeFileSync(
+      join(logDirOther, 'transcript.jsonl'),
+      j({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: new Date(now4).toISOString(),
+        content: '<USER_REQUEST>from another window</USER_REQUEST>',
+      }),
+    )
+    await mgr4.syncTerminal('t-agy-idle')
+    assert.equal(mgr4.isAgentBusy('ag-agy-idle-guard'), false, 'idle unbound agy must not hijack global transcript')
+    assert.equal(sink4.events.length, 0)
+
+    // User actually submits a prompt on this terminal -> discovers new transcript created after submit
+    now4 = Date.now()
+    mgr4.notePtyInput('t-agy-idle', 'my prompt\r', now4)
+    mkdirSync(logDirMine, { recursive: true })
+    writeFileSync(
+      join(logDirMine, 'transcript.jsonl'),
+      j({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: new Date(now4 + 100).toISOString(),
+        content: '<USER_REQUEST>my prompt</USER_REQUEST>',
+      }),
+    )
+    const resMine = await mgr4.syncTerminal('t-agy-idle')
+    assert.equal(resMine.remoteSessionId, sidMine)
+    assert.equal(mgr4.isAgentBusy('ag-agy-idle-guard'), true)
+    mgr4.disposeAll()
+  })
 })

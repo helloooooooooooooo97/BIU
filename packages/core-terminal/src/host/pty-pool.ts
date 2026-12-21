@@ -42,7 +42,7 @@ export type TerminalEvent =
 
 export type TerminalListener = (event: TerminalEvent) => void
 
-export type PtySignalState = 'working' | 'waiting' | 'idle'
+export type PtySignalState = 'working' | 'waiting' | 'idle' | 'activity'
 export type PtySignalSource =
   | 'osc7501'
   | 'osc_title'
@@ -163,12 +163,12 @@ const IDLE_PROMPT_RE =
 // NOTE: Finished swarms still show `● Swarm(Work...)  Done · alt+s board · alt+x dismiss`,
 // so NEVER treat `alt+s board` alone as active working!
 const AGY_DONE_STATUS_WORD_RE =
-  /\b(?:done|completed|finished|exited|killed|stopped|failed|cancelled|canceled)\b/i
+  /\b(?:done|completed|finished|exited|killed|stopped|failed|cancelled|canceled|waiting|idle|ready|paused)\b/i
 const AGY_SWARM_SUMMARY_DONE_RE =
-  /\bSwarm\([^)]*\)[^\n]*\b(?:done|completed|finished|stopped|cancelled|canceled|failed)\b/i
-const AGY_SWARM_WORKER_ACTIVE_RE = /(?:●\s*)?Agent\(\s*worker\s*:|Swarm\s+Worker\b/i
-const AGY_SWARM_COORDINATOR_ACTIVE_RE = /●\s*coordinator\s*:/i
-const AGY_ACTIVE_SUBAGENT_LINE_RE = /●\s*Agent\([^)]+\)/i
+  /\bSwarm\([^)]*\)[^\n]*\b(?:done|completed|finished|stopped|cancelled|canceled|failed|waiting|idle|ready|paused)\b/i
+const AGY_SWARM_WORKER_ACTIVE_RE = /^\s*(?:[│├└─]\s*)?●\s*(?:Agent\(\s*worker\s*:|Swarm\s+Worker\b)/i
+const AGY_SWARM_COORDINATOR_ACTIVE_RE = /^\s*(?:[│├└─]\s*)?●\s*coordinator\s*:/i
+const AGY_ACTIVE_SUBAGENT_LINE_RE = /^\s*(?:[│├└─]\s*)?●\s*Agent\([^)]+\)/i
 const AGY_INTERRUPTED_PROMPT_RE = /\bInterrupted\s*·\s*What should Antigravity CLI do\b/i
 
 export function isExecutableOnPath(
@@ -675,7 +675,9 @@ export class TerminalPtyPool {
     session.lastInputAt = now
     if (isInterruptInput(data)) {
       session.lastInterruptAt = now
+      session.oscTitleSpinner = false
       const tailSignals = detectPtyTailSignals(session.tailBuffer)
+      session.hasActiveSpinner = tailSignals.hasActiveSpinner
       if (!session.hasActiveSpinner && !session.hasActiveBackgroundWorkers && tailSignals.hasIdlePrompt) {
         this.schedulePromptDebounce(session, 'idle', this.ptySignalInterruptIdleDebounceMs)
       }
@@ -871,12 +873,22 @@ export class TerminalPtyPool {
       }
     }
 
+    if (osc7501.state === 'idle' || osc7501.state === 'waiting') {
+      session.oscTitleSpinner = false
+    }
+
     // 2. Parse OSC 0/2 title signals (even when titleLocked is true)
+    let oscTitleSetWorking = false
     const oscTitle = extractOscTitle(data)
     if (oscTitle) {
       const titleSignal = classifyOscTitleSignal(oscTitle)
-      if (titleSignal === 'working') session.oscTitleSpinner = true
-      else if (titleSignal === 'idle') session.oscTitleSpinner = false
+      if (titleSignal === 'working') {
+        session.oscTitleSpinner = true
+        oscTitleSetWorking = true
+      } else {
+        // Any non-working OSC title (explicit idle/done or restored CLI/shell title) clears sticky spinner.
+        session.oscTitleSpinner = false
+      }
     }
 
     // 3. Maintain rolling tail buffer (reset on clear-screen redraws)
@@ -896,6 +908,16 @@ export class TerminalPtyPool {
     }
 
     const tailSignals = detectPtyTailSignals(session.tailBuffer)
+    // Clear sticky OSC title spinner when visible non-spinner output returns to a prompt.
+    if (
+      session.oscTitleSpinner &&
+      !oscTitleSetWorking &&
+      !tailSignals.hasActiveSpinner &&
+      (tailSignals.hasIdlePrompt || tailSignals.hasInterruptedPrompt || tailSignals.hasApprovalPrompt) &&
+      stripAnsiForSignal(data).trim().length > 0
+    ) {
+      session.oscTitleSpinner = false
+    }
     session.hasActiveSpinner =
       osc7501.state === 'working'
         ? true
@@ -943,12 +965,16 @@ export class TerminalPtyPool {
       return
     }
 
-    // Emit throttled output activity so L3 stale watchdog sees fresh PTY output
-    if (
-      session.lastEmittedBackgroundWorkers ||
-      now - session.lastActivitySignalAt >= this.ptyActivityThrottleMs
-    ) {
-      this.emitPtySignal(session, 'working', 'output_activity', now)
+    // Emit throttled non-working output activity telemetry so L3 stale watchdog sees fresh PTY output
+    // without promoting arbitrary banners/prompts/redraws into `working`.
+    const shouldEmitActivity =
+      !(session.lastEmittedSignal === 'waiting' && tailSignals.hasApprovalPrompt) &&
+      (session.lastEmittedBackgroundWorkers ||
+        session.lastEmittedSignal === 'working' ||
+        (session.lastEmittedSignal === 'waiting' && !tailSignals.hasApprovalPrompt) ||
+        now - session.lastActivitySignalAt >= this.ptyActivityThrottleMs)
+    if (shouldEmitActivity) {
+      this.emitPtySignal(session, 'activity', 'output_activity', now)
     }
 
     // Schedule debounced waiting / idle detection (never trust a single frame without debounce)
