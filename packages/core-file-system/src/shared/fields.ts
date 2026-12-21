@@ -536,6 +536,14 @@ export function formatField(field: FieldSpec | undefined, value: unknown): strin
     const tags = asStringList(value)
     return tags.length ? tags.join(', ') : ''
   }
+  if (typeof value === 'object') {
+    try {
+      const json = JSON.stringify(value)
+      return json === '{}' || json === '[]' ? '' : json
+    } catch {
+      return ''
+    }
+  }
   return String(value)
 }
 
