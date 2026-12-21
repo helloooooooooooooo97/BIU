@@ -75,7 +75,7 @@ import {
   TERMINAL_LINE_HEIGHT,
   TERMINAL_SCROLLBACK,
   TerminalCanvas,
-  extractClipboardImageFile,
+  hasClipboardImageWithoutText,
   readTerminalThemeMode,
   resolveTerminalFontFamily,
 } from './terminal-canvas.tsx'
@@ -528,29 +528,36 @@ describe('terminal light mode, scrollbar flush-right layout, and image paste', (
     root.classList.remove('dark', 'light')
   })
 
-  test('terminal.css keeps horizontal padding on .xterm instead of .biu-terminal-stage so scrollbar sits flush right', () => {
+  test('terminal.css keeps horizontal padding on .xterm and pins .xterm-scrollable-element static so scrollbar sits flush right', () => {
     const cssPath = resolve(process.cwd(), 'packages/core-terminal/src/web/terminal.css')
     const css = readFileSync(cssPath, 'utf8')
     expect(css).toMatch(/\.biu-terminal-stage\s*\{[^}]*padding:\s*10px\s+0\s+12px;/)
     expect(css).toMatch(/\.biu-terminal-xterm-host\s+\.xterm\s*\{[^}]*padding:\s*0\s+var\(--biu-pad-page,\s*24px\);/)
+    expect(css).toMatch(/\.biu-terminal-xterm-host\s+\.xterm\s+\.xterm-scrollable-element\s*\{[^}]*position:\s*static\s*!important;/)
   })
 
-  test('extractClipboardImageFile picks supported image files and ignores plain text/empty files', () => {
+  test('hasClipboardImageWithoutText detects image-only paste and ignores text or non-image clipboard data', () => {
     const png = new File(['abc'], 'clip.png', { type: 'image/png' })
     const txt = new File(['hello'], 'note.txt', { type: 'text/plain' })
-    const fakeDataTransfer = {
-      items: [
-        { kind: 'string', type: 'text/plain', getAsFile: () => null },
-        { kind: 'file', type: 'image/png', getAsFile: () => png },
-      ],
+    const imageOnly = {
+      getData: () => '',
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }],
       files: [png],
     } as unknown as DataTransfer
-    expect(extractClipboardImageFile(fakeDataTransfer)).toBe(png)
+    expect(hasClipboardImageWithoutText(imageOnly)).toBe(true)
+
+    const withText = {
+      getData: () => 'copied text',
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }],
+      files: [png],
+    } as unknown as DataTransfer
+    expect(hasClipboardImageWithoutText(withText)).toBe(false)
 
     const textOnly = {
+      getData: () => '',
       items: [{ kind: 'file', type: 'text/plain', getAsFile: () => txt }],
       files: [txt],
     } as unknown as DataTransfer
-    expect(extractClipboardImageFile(textOnly)).toBeNull()
+    expect(hasClipboardImageWithoutText(textOnly)).toBe(false)
   })
 })

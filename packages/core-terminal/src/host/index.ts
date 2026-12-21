@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
@@ -651,51 +650,6 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         return
       }
       rc.send(200, { sessions: await pool.list() })
-    },
-    routeOpts,
-  )
-
-  ctx.http.route(
-    'POST',
-    '/api/terminal/paste-image',
-    async (rc) => {
-      if (!isDesktopAllowed()) {
-        rc.send(403, { error: 'terminal_desktop_only' })
-        return
-      }
-      let body: { name?: string; mime?: string; dataUrl?: string } = {}
-      try {
-        body = (await rc.json<{ name?: string; mime?: string; dataUrl?: string }>()) ?? {}
-      } catch {
-        body = {}
-      }
-      const match = /^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(
-        String(body.dataUrl ?? '').trim(),
-      )
-      if (!match) {
-        rc.send(400, { error: 'invalid_image_data_url' })
-        return
-      }
-      const mime = match[1]!.toLowerCase()
-      const bytes = Buffer.from(match[2]!, 'base64')
-      const MAX_PASTE_BYTES = 20 * 1024 * 1024
-      if (!bytes.length || bytes.length > MAX_PASTE_BYTES) {
-        rc.send(413, { error: 'image_too_large' })
-        return
-      }
-      const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/gif' ? 'gif' : mime === 'image/webp' ? 'webp' : 'png'
-      try {
-        const dir = join(tmpdir(), 'biu-terminal-paste')
-        mkdirSync(dir, { recursive: true })
-        const filePath = join(dir, `paste-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`)
-        writeFileSync(filePath, bytes, { mode: 0o600 })
-        rc.send(200, { ok: true, path: filePath, mime, bytes: bytes.length })
-      } catch (err) {
-        rc.send(500, {
-          error: 'paste_image_write_failed',
-          message: err instanceof Error ? err.message : String(err),
-        })
-      }
     },
     routeOpts,
   )

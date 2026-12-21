@@ -39,6 +39,7 @@ export interface TerminalDockOptions {
   onEof?: () => void
   onExpand?: () => void // Ctrl+O
   onPasteImage?: () => void // Ctrl+V
+  onDropLastAttachment?: () => void // Backspace on empty input removes last attached image
   /** Debounce resize redraws so dragging the browser/terminal window doesn't send stale-width frames (default 60ms). */
   resizeDebounceMs?: number
 }
@@ -523,9 +524,12 @@ export class TerminalDock {
 
   private attachmentsRow(cols: number): string {
     const count = this.attachments.length
-    const preview = this.attachments.slice(0, 2).map((name, idx) => `[Image #${idx + 1}: ${clipWidth(name, 24)}]`).join(' ')
-    const more = count > 2 ? ` +${count - 2}` : ''
-    const plain = `  ${preview}${more}  · Enter to send · /clear-images to drop`
+    const chips = this.attachments
+      .slice(0, 3)
+      .map((name, idx) => (/^clipboard-\d+\.png$/i.test(name) ? `[Image #${idx + 1}]` : `[Image #${idx + 1}: ${clipWidth(name, 20)}]`))
+      .join(' ')
+    const more = count > 3 ? ` +${count - 3}` : ''
+    const plain = `  ${chips}${more}  · Backspace or /clear-images to remove`
     return this.pal.cyan(clipWidth(plain, cols))
   }
 
@@ -664,6 +668,9 @@ export class TerminalDock {
         else if (this.cursor > 0) {
           this.chars.splice(this.cursor - 1, 1)
           this.cursor--
+        } else if (this.chars.length === 0 && this.attachments.length > 0) {
+          this.options.onDropLastAttachment?.()
+          return
         }
         break
       case 'delete':

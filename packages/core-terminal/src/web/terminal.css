@@ -275,6 +275,12 @@
   background-color: var(--biu-color-bg) !important;
 }
 
+/* 让 .xterm-scrollable-element 退出定位上下文，使 .scrollbar.vertical 以 .xterm 的 padding box（即面板最右边缘）为参考贴边，
+   同时 .xterm-screen 仍留在 .xterm 的左右 padding 内，FitAddon 也会精确扣除左右 padding */
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element {
+  position: static !important;
+}
+
 /* 统一 @xterm/xterm 6.x 内置 DOM 滚动条为极细圆角条：默认隐身，仅滚动或悬停/拖拽滑块时淡入 */
 .biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar {
   opacity: 0 !important;
