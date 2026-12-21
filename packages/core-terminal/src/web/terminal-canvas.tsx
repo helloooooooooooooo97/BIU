@@ -86,6 +86,50 @@ let resizeStaggerCounter = 0
  * measurement, and Canvas 2D ignores CSS custom properties (`var(...)`), which
  * would otherwise cause xterm to fall back to the default monospace font.
  */
+export const ALLOWED_PASTE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const MAX_TERMINAL_PASTE_IMAGE_BYTES = 20 * 1024 * 1024
+
+function quotePathForTerminal(filePath: string): string {
+  return /[\s'"\\()[\]&;$`]/.test(filePath) ? `'${filePath.replace(/'/g, "'\\''")}'` : filePath
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('unexpected FileReader result'))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('failed to read pasted image'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+export function extractClipboardImageFile(clipboardData: DataTransfer | null | undefined): File | null {
+  if (!clipboardData) return null
+  if (clipboardData.items) {
+    for (let i = 0; i < clipboardData.items.length; i += 1) {
+      const item = clipboardData.items[i]
+      if (!item || item.kind !== 'file') continue
+      const mime = (item.type || '').toLowerCase()
+      if (!ALLOWED_PASTE_IMAGE_MIMES.has(mime)) continue
+      const file = item.getAsFile()
+      if (file && file.size > 0 && file.size <= MAX_TERMINAL_PASTE_IMAGE_BYTES) return file
+    }
+  }
+  if (clipboardData.files) {
+    for (let i = 0; i < clipboardData.files.length; i += 1) {
+      const file = clipboardData.files[i]
+      if (!file) continue
+      const mime = (file.type || '').toLowerCase()
+      if (ALLOWED_PASTE_IMAGE_MIMES.has(mime) && file.size > 0 && file.size <= MAX_TERMINAL_PASTE_IMAGE_BYTES) {
+        return file
+      }
+    }
+  }
+  return null
+}
+
 export function resolveTerminalFontFamily(): string {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
     return DEFAULT_TERMINAL_FONT_FAMILY
@@ -97,17 +141,27 @@ export function resolveTerminalFontFamily(): string {
   return raw
 }
 
+export function readTerminalThemeMode(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light'
+  const root = document.documentElement
+  const themeAttr = root.getAttribute('data-theme')
+  if (root.classList.contains('dark') || themeAttr === 'dark') return 'dark'
+  if (root.classList.contains('light') || themeAttr === 'light') return 'light'
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light'
+}
+
 function readTerminalTheme(): ITheme {
   const root = document.documentElement
   const style = getComputedStyle(root)
-  const themeAttr = root.getAttribute('data-theme')
-  const isDark =
-    root.classList.contains('dark') ||
-    themeAttr === 'dark' ||
-    (themeAttr !== 'light' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+  const isDark = readTerminalThemeMode() === 'dark'
   const bg = style.getPropertyValue('--biu-color-bg').trim() || (isDark ? '#191919' : '#ffffff')
   const fg = style.getPropertyValue('--biu-color-text').trim() || (isDark ? '#e5e7eb' : '#1f2937')
-  const cursor = style.getPropertyValue('--biu-color-accent').trim() || (isDark ? '#60a5fa' : '#2563eb')
+  const cursor =
+    style.getPropertyValue('--biu-color-emphasis').trim() ||
+    style.getPropertyValue('--biu-color-accent').trim() ||
+    (isDark ? '#60a5fa' : '#2563eb')
   const selectionBg = isDark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(37, 99, 235, 0.2)'
 
   if (isDark) {
@@ -259,6 +313,35 @@ function mountTerminalRuntime(
     sendFrame({ type: 'input', data })
   })
 
+  const handlePaste = (event: ClipboardEvent) => {
+    if (disposed) return
+    const imageFile = extractClipboardImageFile(event.clipboardData)
+    if (!imageFile) return
+    event.preventDefault()
+    event.stopPropagation()
+    void readBlobAsDataUrl(imageFile)
+      .then((dataUrl) =>
+        apiJson<{ ok?: boolean; path?: string }>('/api/terminal/paste-image', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name: imageFile.name || 'paste.png',
+            mime: imageFile.type || 'image/png',
+            dataUrl,
+          }),
+        }),
+      )
+      .then((res) => {
+        if (disposed || !res?.path) return
+        sendFrame({ type: 'input', data: `${quotePathForTerminal(res.path)} ` })
+        term.focus()
+      })
+      .catch(() => {
+        /* ignore failed clipboard image upload */
+      })
+  }
+  container.addEventListener('paste', handlePaste, true)
+
   // 默认隐藏终端滚动条，仅在用户主动滚轮/触控板滚动或翻阅历史缓冲区时短暂淡入
   const revealScrollbarBriefly = () => {
     if (disposed) return
@@ -305,6 +388,7 @@ function mountTerminalRuntime(
         cliId: meta.cliId,
         agentId: meta.agentId,
         initialCommand,
+        theme: readTerminalThemeMode(),
       }
       try {
         const res = await apiJson<{ session: TerminalSessionSummary }>('/api/terminal/sessions', {
@@ -436,6 +520,7 @@ function mountTerminalRuntime(
             cwd: initMetaRef.current.cwd,
             cliId: initMetaRef.current.cliId,
             agentId: initMetaRef.current.agentId,
+            theme: readTerminalThemeMode(),
           }),
         },
       )
@@ -497,7 +582,7 @@ function mountTerminalRuntime(
   })
   themeObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['data-theme', 'data-font', 'class', 'style'],
+    attributeFilter: ['data-theme', 'data-surface', 'data-accent', 'data-font', 'class', 'style'],
   })
 
   return {
@@ -519,6 +604,7 @@ function mountTerminalRuntime(
         window.removeEventListener(SPLIT_RESIZE_END_EVENT, onSplitResizeEnd)
       }
       container.classList.remove('is-scrolling')
+      container.removeEventListener('paste', handlePaste, true)
       container.removeEventListener('wheel', handleUserScrollGesture)
       container.removeEventListener('touchmove', handleUserScrollGesture)
       resizeObserver.disconnect()

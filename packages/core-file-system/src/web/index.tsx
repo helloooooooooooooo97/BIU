@@ -43,7 +43,7 @@ import { DatabaseInspectorBrowse, DatabaseInspectorTab, bindInspectorSnapshot, c
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
-import { emitAppEventCoalesced } from '@biu/web-client/app-events'
+import { emitAppEvent, emitAppEventCoalesced } from '@biu/web-client/app-events'
 import { applyDeltaToListCache, invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { CLIENT_TAB_ID, invalidateListReads } from './db-client.ts'
 import { emitFsdbChangeWithMeta } from './fsdb-events.ts'
@@ -582,6 +582,25 @@ export function apply(ctx: Context) {
     const offNotices = snapshot.onMessage('notices/change', () => {
       emitAppEventCoalesced('biu:notices-change')
     })
+    const offToast = snapshot.onMessage('ui/toast', (payload) => {
+      if (!payload || typeof payload !== 'object') return
+      const rec = payload as Record<string, unknown>
+      const title = typeof rec.title === 'string' ? rec.title.trim() : ''
+      if (!title) return
+      const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `toast-${Date.now()}`
+      const level =
+        rec.level === 'success' || rec.level === 'warning' || rec.level === 'error' ? rec.level : 'info'
+      emitAppEvent('biu:toast', {
+        id,
+        title,
+        ...(typeof rec.body === 'string' && rec.body.trim() ? { body: rec.body.trim() } : {}),
+        level,
+        ...(typeof rec.href === 'string' && rec.href.trim() ? { href: rec.href.trim() } : {}),
+        ...(typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) ? { durationMs: rec.durationMs } : {}),
+        ...(typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? { createdAt: rec.createdAt } : {}),
+        ...(typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? { workspaceId: rec.workspaceId.trim() } : {}),
+      })
+    })
     const off = snapshot.onMessage(DATABASE_CHANNEL, (payload) => {
       const parsed = parseDatabaseChannel(payload)
       const sessionState = (
@@ -645,6 +664,7 @@ export function apply(ctx: Context) {
         window.removeEventListener('ws/reconnect', onWsReconnect)
       }
       offNotices()
+      offToast()
       off()
     }
   })

@@ -32,6 +32,12 @@ export class BiuConnectionError extends Error {
 
 export type Query = Record<string, string | number | boolean | undefined | null>
 
+export interface CliMessageImage {
+  name: string
+  mime: string
+  url: string
+}
+
 export interface RequestOptions {
   query?: Query
   body?: unknown
@@ -326,7 +332,11 @@ export class BiuClient {
     }>(`/api/agents/${encodeURIComponent(id)}`, { turns: query.turns })
   }
 
-  sendMessage(id: string, body: { text: string; wait?: boolean; kind?: 'wake' | 'inject' }, signal?: AbortSignal) {
+  sendMessage(
+    id: string,
+    body: { text: string; wait?: boolean; kind?: 'wake' | 'inject'; images?: CliMessageImage[] },
+    signal?: AbortSignal,
+  ) {
     return this.post<{
       agentId?: string
       text?: string

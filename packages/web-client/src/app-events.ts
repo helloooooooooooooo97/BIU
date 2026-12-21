@@ -111,6 +111,17 @@ export interface TerminalSessionExitEventDetail {
   exitCode?: number
 }
 
+export interface UiToastEventDetail {
+  id: string
+  title: string
+  body?: string
+  level?: 'info' | 'success' | 'warning' | 'error'
+  href?: string
+  durationMs?: number
+  createdAt?: number
+  workspaceId?: string
+}
+
 export interface BiuEventMap {
   // Account & workspace
   'biu:account-token': { token?: string; action?: string } | undefined
@@ -118,6 +129,7 @@ export interface BiuEventMap {
   'biu:workspace-meta': { workspaceId?: string; name?: string; avatar?: string } | undefined
   'biu:workspace-switch': { workspaceId?: string } | undefined
   'biu:notices-change': Record<string, unknown> | undefined
+  'biu:toast': UiToastEventDetail
   'biu:starred-change': StarredChangeEventDetail | undefined
 
   // Agent, channel & chat

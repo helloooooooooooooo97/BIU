@@ -77,6 +77,7 @@ export interface CreateTerminalSessionRequest {
   agentId?: string
   initialCommand?: string
   workspaceId?: string
+  theme?: 'light' | 'dark'
 }
 
 export interface UpdateTerminalSessionRequest {
@@ -92,6 +93,7 @@ export interface RestartTerminalSessionRequest {
   cliId?: string
   agentId?: string
   workspaceId?: string
+  theme?: 'light' | 'dark'
 }
 
 export interface BiuRouteContext {

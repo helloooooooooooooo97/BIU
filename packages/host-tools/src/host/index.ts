@@ -121,6 +121,7 @@ export const FILE_TOOL_NAMES = [
   'db_content',
   'db_file',
   'db_media',
+  'notify',
   'workbench_get',
   'workbench_open',
 ] as const

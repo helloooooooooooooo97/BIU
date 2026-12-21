@@ -697,13 +697,16 @@ describe('core-terminal web UI', () => {
     expect(css).not.toMatch(/\.xterm-viewport\s*\{[^}]*scrollbar-width:\s*thin/s)
   })
 
-  test('terminal.css gives .biu-terminal-stage balanced --biu-pad-page horizontal padding with inspector-pane container fallback', () => {
+  test('terminal.css keeps horizontal --biu-pad-page padding on .xterm so the scrollbar stays flush right on .biu-terminal-stage', () => {
     const css = readFileSync(resolve(import.meta.dirname, 'terminal.css'), 'utf8')
     expect(css).toMatch(
-      /\.biu-terminal-stage\s*\{[^}]*box-sizing:\s*border-box[^}]*padding:\s*10px\s+var\(--biu-pad-page,\s*24px\)\s+12px/s,
+      /\.biu-terminal-stage\s*\{[^}]*box-sizing:\s*border-box[^}]*padding:\s*10px\s+0\s+12px/s,
     )
     expect(css).toMatch(
-      /@container\s+inspector-pane\s*\(max-width:\s*960px\)\s*\{\s*\.biu-terminal-stage\s*\{[^}]*padding-left:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)[^}]*padding-right:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)/s,
+      /\.biu-terminal-xterm-host\s+\.xterm\s*\{[^}]*padding:\s*0\s+var\(--biu-pad-page,\s*24px\)/s,
+    )
+    expect(css).toMatch(
+      /@container\s+inspector-pane\s*\(max-width:\s*960px\)\s*\{\s*\.biu-terminal-xterm-host\s+\.xterm\s*\{[^}]*padding-left:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)[^}]*padding-right:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)/s,
     )
   })
 

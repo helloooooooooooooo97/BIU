@@ -4,11 +4,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
-import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents, type UiToastEventDetail } from '@biu/web-client/app-events'
 import { apiFetch } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'
@@ -351,7 +351,138 @@ function NoticeBell({
           }}
         />
       ) : null}
+      <ShellToastViewport />
     </div>
+  )
+}
+
+type ActiveToast = UiToastEventDetail & {
+  level: 'info' | 'success' | 'warning' | 'error'
+  durationMs: number
+}
+
+const MAX_ACTIVE_TOASTS = 4
+const DEFAULT_TOAST_DURATION_MS = 4500
+
+function ShellToastViewport() {
+  const t = useT('shell')
+  const navigate = useNavigate()
+  const [toasts, setToasts] = useState<ActiveToast[]>([])
+  const timersRef = useRef<Map<string, number>>(new Map())
+
+  const dismiss = useCallback((id: string) => {
+    const existing = timersRef.current.get(id)
+    if (existing !== undefined) {
+      window.clearTimeout(existing)
+      timersRef.current.delete(id)
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id))
+  }, [])
+
+  const scheduleDismiss = useCallback(
+    (id: string, durationMs: number) => {
+      const existing = timersRef.current.get(id)
+      if (existing !== undefined) window.clearTimeout(existing)
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(id)
+        setToasts((prev) => prev.filter((item) => item.id !== id))
+      }, durationMs)
+      timersRef.current.set(id, timer)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const off = onAppEvent('biu:toast', (detail) => {
+      if (!detail?.title?.trim()) return
+      const id = detail.id?.trim() || `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const durationMs =
+        typeof detail.durationMs === 'number' && Number.isFinite(detail.durationMs)
+          ? Math.max(1500, Math.min(15000, Math.round(detail.durationMs)))
+          : DEFAULT_TOAST_DURATION_MS
+      const next: ActiveToast = {
+        ...detail,
+        id,
+        title: detail.title.trim(),
+        level:
+          detail.level === 'success' || detail.level === 'warning' || detail.level === 'error'
+            ? detail.level
+            : 'info',
+        durationMs,
+      }
+      setToasts((prev) => {
+        const merged = [...prev.filter((item) => item.id !== id), next]
+        if (merged.length > MAX_ACTIVE_TOASTS) {
+          for (const dropped of merged.slice(0, merged.length - MAX_ACTIVE_TOASTS)) {
+            const oldTimer = timersRef.current.get(dropped.id)
+            if (oldTimer !== undefined) {
+              window.clearTimeout(oldTimer)
+              timersRef.current.delete(dropped.id)
+            }
+          }
+          return merged.slice(-MAX_ACTIVE_TOASTS)
+        }
+        return merged
+      })
+      scheduleDismiss(id, durationMs)
+    })
+    return () => {
+      off()
+      for (const timer of timersRef.current.values()) window.clearTimeout(timer)
+      timersRef.current.clear()
+    }
+  }, [scheduleDismiss])
+
+  if (!toasts.length || typeof document === 'undefined') return null
+
+  return createPortal(
+    <div className="shell-toast-viewport" aria-live="polite" aria-atomic="false" data-testid="shell-toast-viewport">
+      {toasts.map((item) => {
+        const href = item.href?.trim()
+        const clickable = Boolean(href && href.startsWith('/') && !href.startsWith('//'))
+        const handleOpen = () => {
+          if (!clickable || !href) return
+          dismiss(item.id)
+          navigate(href)
+        }
+        return (
+          <div
+            key={item.id}
+            role={item.level === 'error' ? 'alert' : 'status'}
+            className={`shell-toast is-${item.level}${clickable ? ' is-clickable' : ''}`}
+            data-testid="shell-toast-item"
+            data-toast-level={item.level}
+            onMouseEnter={() => {
+              const timer = timersRef.current.get(item.id)
+              if (timer !== undefined) {
+                window.clearTimeout(timer)
+                timersRef.current.delete(item.id)
+              }
+            }}
+            onMouseLeave={() => scheduleDismiss(item.id, Math.min(item.durationMs, 2500))}
+            onClick={clickable ? handleOpen : undefined}
+          >
+            <span className="shell-toast-dot" aria-hidden />
+            <div className="shell-toast-copy">
+              <div className="shell-toast-title">{item.title}</div>
+              {item.body ? <div className="shell-toast-body">{item.body}</div> : null}
+            </div>
+            <button
+              type="button"
+              className="shell-toast-close"
+              aria-label={t('settings.close')}
+              onClick={(event) => {
+                event.stopPropagation()
+                dismiss(item.id)
+              }}
+            >
+              <XMarkIcon className="size-3.5" aria-hidden />
+            </button>
+          </div>
+        )
+      })}
+    </div>,
+    document.body,
   )
 }
 

@@ -216,4 +216,114 @@
   color: var(--biu-color-text-subtle);
   font-size: var(--biu-font-size-2);
 }
+
+.shell-toast-viewport {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: var(--biu-z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.shell-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: 10px;
+  background: var(--biu-color-bg-elevated, var(--biu-color-bg));
+  color: var(--biu-color-text);
+  box-shadow: var(--biu-shadow-md);
+  animation: shell-toast-in 160ms var(--biu-ease-out, ease-out);
+}
+
+.shell-toast.is-clickable {
+  cursor: pointer;
+}
+
+.shell-toast.is-clickable:hover {
+  background: var(--biu-color-bg-subtle);
+}
+
+.shell-toast-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--biu-color-emphasis);
+}
+
+.shell-toast.is-success .shell-toast-dot {
+  background: var(--biu-color-ok);
+}
+
+.shell-toast.is-warning .shell-toast-dot {
+  background: var(--biu-color-warning);
+}
+
+.shell-toast.is-error .shell-toast-dot {
+  background: var(--biu-color-danger);
+}
+
+.shell-toast-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shell-toast-title {
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.shell-toast-body {
+  font-size: var(--biu-font-size-2);
+  color: var(--biu-color-text-muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.shell-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  margin: -2px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-text-subtle);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.shell-toast-close:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+@keyframes shell-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 }

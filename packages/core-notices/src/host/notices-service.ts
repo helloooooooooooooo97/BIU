@@ -6,6 +6,19 @@ import { getHttpPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-run
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
+import { registerNoticeTools } from './notices-tools.ts'
+
+export type NoticeToastLevel = 'info' | 'success' | 'warning' | 'error'
+
+export type NoticeToastPayload = {
+  id: string
+  title: string
+  body?: string
+  level: NoticeToastLevel
+  href?: string
+  durationMs: number
+  createdAt: number
+}
 
 export class NoticesService extends Service {
   store = new NoticesStore()
@@ -35,6 +48,9 @@ export class NoticesService extends Service {
     }, 'notices.store-dispose')
     ctx.inject(['database'], (inner) => {
       inner.database.register(noticesCollection(this.store))
+    })
+    ctx.inject(['tools'], (inner) => {
+      registerNoticeTools(inner, this)
     })
     ctx.inject(['http'], (inner) => {
       inner.http.route('POST', '/api/db/notices/clear', async (route: { send: (status: number, body: unknown) => void }) => {
@@ -133,6 +149,22 @@ export class NoticesService extends Service {
       console.warn('[notices-service] async clear failed', err)
     })
     return 0
+  }
+
+  emitToast(payload: NoticeToastPayload, targetWorkspaceId?: string, targetAccountId?: string) {
+    const scope = currentTenantScope()
+    const workspaceId = (targetWorkspaceId ?? scope.workspaceId).trim()
+    const accountId = (targetAccountId ?? scope.accountId).trim()
+    const http = getHttpPort(this.ctx)
+    const eventPayload = {
+      ...payload,
+      ...(workspaceId ? { workspaceId } : {}),
+    }
+    if (accountId && http?.broadcastAccount) {
+      http.broadcastAccount(accountId, 'ui/toast', eventPayload)
+    } else {
+      http?.broadcast?.('ui/toast', eventPayload, workspaceId || undefined, accountId || undefined)
+    }
   }
 
   private bump(targetWorkspaceId?: string, targetAccountId?: string) {

@@ -38,6 +38,7 @@ export interface TerminalDockOptions {
   onSigint?: (currentLine: string) => void
   onEof?: () => void
   onExpand?: () => void // Ctrl+O
+  onPasteImage?: () => void // Ctrl+V
   /** Debounce resize redraws so dragging the browser/terminal window doesn't send stale-width frames (default 60ms). */
   resizeDebounceMs?: number
 }
@@ -175,6 +176,7 @@ export class TerminalDock {
   private frame = 0
   private timer: ReturnType<typeof setInterval> | null = null
   private inbox: DockInboxItem[] = []
+  private attachments: string[] = []
   private footerText = ''
   private resizeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -357,6 +359,11 @@ export class TerminalDock {
     this.redraw()
   }
 
+  setAttachments(names: string[]): void {
+    this.attachments = names.slice()
+    this.redraw()
+  }
+
   setFooter(text: string): void {
     this.footerText = text
     this.redraw()
@@ -455,6 +462,7 @@ export class TerminalDock {
     const optional: string[] = []
     if (this.activityLabel !== null) optional.push(this.activityRow(cols))
     if (this.inbox.length > 0) optional.push(this.inboxRow(cols))
+    if (this.attachments.length > 0) optional.push(this.attachmentsRow(cols))
     // On tiny screens drop the optional rows first (activity before inbox) so the composer always fits.
     while (optional.length > 0 && optional.length + 4 > rows - 1) optional.shift()
     const rule = pal.dim('─'.repeat(cols))
@@ -511,6 +519,14 @@ export class TerminalDock {
     const more = items.length > 2 ? ` +${items.length - 2}` : ''
     const plain = `↳ Queued (${items.length}): ${shown.join(' ')}${more}  · Enter to interrupt & send · /drop to clear`
     return this.pal.yellow(clipWidth(plain, cols))
+  }
+
+  private attachmentsRow(cols: number): string {
+    const count = this.attachments.length
+    const preview = this.attachments.slice(0, 2).map((name, idx) => `[Image #${idx + 1}: ${clipWidth(name, 24)}]`).join(' ')
+    const more = count > 2 ? ` +${count - 2}` : ''
+    const plain = `  ${preview}${more}  · Enter to send · /clear-images to drop`
+    return this.pal.cyan(clipWidth(plain, cols))
   }
 
   private composerRow(cols: number): { text: string; cursorCol: number } {
@@ -583,6 +599,9 @@ export class TerminalDock {
           break
         case 'o':
           this.options.onExpand?.()
+          return
+        case 'v':
+          this.options.onPasteImage?.()
           return
         case 'a':
           this.cursor = 0

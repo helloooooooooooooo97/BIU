@@ -245,16 +245,9 @@
   min-height: 0;
   min-width: 0;
   box-sizing: border-box;
-  padding: 10px var(--biu-pad-page, 24px) 12px;
+  padding: 10px 0 12px;
   overflow: hidden;
   background: var(--biu-color-bg);
-}
-
-@container inspector-pane (max-width: 960px) {
-  .biu-terminal-stage {
-    padding-left: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
-    padding-right: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
-  }
 }
 
 .biu-terminal-xterm-host {
@@ -265,8 +258,17 @@
 }
 
 .biu-terminal-xterm-host .xterm {
+  box-sizing: border-box;
   height: 100%;
+  padding: 0 var(--biu-pad-page, 24px);
   background-color: var(--biu-color-bg);
+}
+
+@container inspector-pane (max-width: 960px) {
+  .biu-terminal-xterm-host .xterm {
+    padding-left: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+    padding-right: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+  }
 }
 
 .biu-terminal-xterm-host .xterm-viewport {
