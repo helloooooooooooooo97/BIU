@@ -365,7 +365,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   registerDbTool({
     name: 'db_list',
     description:
-      '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（表级 blurb 每调用只含一次；不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；按标签筛选记录用 filter: { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }（filter.tagId 仅用于 /tags 表，且未传 columns 时默认只返回 title、tablePath、sourceId、tagId）。columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat，读单条记录（含 /tags/<id> 的 fields 定义）用 db_read。',
+      '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（表级 blurb 每调用只含一次，传 include_blurb=false 可省略省 token；不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；按标签筛选记录用 filter: { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }（filter.tagId 仅用于 /tags 表，且未传 columns 时默认只返回 title、tablePath、sourceId、tagId）。columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat，读单条记录（含 /tags/<id> 的 fields 定义）用 db_read。',
     parameters: {
       type: 'object',
       properties: {
@@ -399,6 +399,10 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         count_only: {
           type: 'boolean',
           description: 'true 时仅返回 { path, total }，不返回任何行数据，适合统计数量',
+        },
+        include_blurb: {
+          type: 'boolean',
+          description: '默认 true；传 false 时省略表级 blurb（重复列同一张表时省 token，完整说明书见 db_stat）',
         },
       },
       required: ['path'],
@@ -457,7 +461,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
                     : 0
               return { path, total }
             }
-            return agentDbCompact.query(body)
+            return agentDbCompact.query(body, args.include_blurb === false ? { includeBlurb: false } : undefined)
           }),
       )
     },
@@ -640,7 +644,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   registerDbTool({
     name: 'db_create',
     description:
-      '在已登记且允许新建的表中新增记录。路径为 /<表>，传 records 非空对象数组；记录内可直接附带正文（字段名 content）及标签 tag（统一分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}，支持对象或 JSON 字符串，含 + / - 等符号键名均可一步写入）。成功返回 {ok, path, ids}（单条带标签附带 tag，多条带标签附带 tags:[{id,tag}]，有丢弃/忽略字段时附带 warnings）。能否新建看 db_stat 的 caps。新建标签用 db_create path=/tags records=[{title}]。',
+      '在已登记且允许新建的表中新增记录。路径为 /<表>，传 records 非空对象数组；记录内可直接附带正文（字段名 content）及标签 tag（统一分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}，支持对象或 JSON 字符串，含 + / - 等符号键名均可一步写入）。在 /agents 创建时，单条记录内可附带可选字符串 prompt，创建后会自动异步触发（等效 db_action send wait=false）并在返回中带上 queued 状态。成功返回 {ok, path, ids}（单条带标签附带 tag，多条带标签附带 tags:[{id,tag}]，有丢弃/忽略字段时附带 warnings）。能否新建看 db_stat 的 caps。新建标签用 db_create path=/tags records=[{title}]。',
     parameters: {
       type: 'object',
       properties: {
@@ -649,7 +653,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
           type: 'array',
           items: { type: 'object' },
           description:
-            '要创建的记录（非空对象数组），按 schema 可写字段给初值；正文用 content 字段，标签 tag 统一用分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}（支持对象或 JSON 字符串）',
+            '要创建的记录（非空对象数组），按 schema 可写字段给初值；正文用 content 字段，标签 tag 统一用分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}（支持对象或 JSON 字符串）；/agents 可附带可选字符串 prompt 创建后异步触发',
         },
         scope: {
           type: 'string',
@@ -662,13 +666,58 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     annotations: { readOnly: false },
     execute: (args) => {
       const target = String(args.path)
-      const records = asCreateRecords(args)
+      const isAgentsCollection = target.trim().replace(/\/+$/, '') === '/agents'
+      const rawRecords = asCreateRecords(args)
+      const promptsByIndex: Array<string | undefined> = []
+      const records = isAgentsCollection
+        ? rawRecords.map((item) => {
+            if (!isPlainRecord(item) || typeof item.prompt !== 'string') {
+              promptsByIndex.push(undefined)
+              return item
+            }
+            const trimmed = item.prompt.trim()
+            promptsByIndex.push(trimmed || undefined)
+            const rest: Record<string, unknown> = { ...item }
+            delete rest.prompt
+            return rest
+          })
+        : rawRecords
+      const hasPrompts = promptsByIndex.some(Boolean)
       const requestedPayloads = records.filter((item): item is Record<string, unknown> => isPlainRecord(item))
-      return withInspectorReveal(ctx, target, () =>
-        db.create(target, records, {
+      return withInspectorReveal(ctx, target, async () => {
+        const body = await db.create(target, records, {
           scope: (args.scope as 'personal' | 'workspace' | 'shared' | 'local' | undefined) ?? 'personal',
-        }),
-      ).then((body) => formatWriteResult(body, target, requestedPayloads))
+        })
+        const out = formatWriteResult(body, target, requestedPayloads)
+        if (!hasPrompts || !isPlainRecord(out) || !Array.isArray(out.ids)) return out
+        const ids = out.ids.map((id) => String(id))
+        const queuedResults: Array<{ id: string; queued: boolean; error?: string }> = []
+        for (let i = 0; i < ids.length; i += 1) {
+          const prompt = promptsByIndex[i]
+          if (!prompt) continue
+          const id = ids[i]!
+          try {
+            await db.action(`/agents/${id}`, 'send', { text: prompt, wait: false })
+            queuedResults.push({ id, queued: true })
+          } catch (error) {
+            queuedResults.push({ id, queued: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+        if (!queuedResults.length) return out
+        if (ids.length === 1 && queuedResults.length === 1) {
+          const first = queuedResults[0]!
+          return {
+            ...out,
+            queued: first.queued,
+            ...(first.error ? { promptError: first.error } : {}),
+          }
+        }
+        return {
+          ...out,
+          queued: queuedResults.every((item) => item.queued),
+          queuedResults,
+        }
+      })
     },
   })
   registerDbTool({

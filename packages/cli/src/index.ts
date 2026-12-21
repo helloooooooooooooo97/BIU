@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ArgError, flagBool, flagString, parseArgs, type ParsedArgs } from './args.ts'
 import { BiuConnectionError, BiuHttpError } from './client.ts'
-import { createContext } from './context.ts'
+import { authFailureHint, createContext } from './context.ts'
 import { processIO, writeLine, type CliIO } from './io.ts'
 import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
@@ -224,7 +224,7 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
     }
     if (error instanceof BiuHttpError) {
       writeLine(io.stderr, `biu: ${error.message}`)
-      if (error.status === 401) writeLine(io.stderr, 'hint: run `biu login` or pass --token')
+      if (error.status === 401) writeLine(io.stderr, `hint: ${authFailureHint(ctx.config)}`)
       return 1
     }
     if (error instanceof BiuConnectionError) {

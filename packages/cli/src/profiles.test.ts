@@ -292,4 +292,45 @@ describe('biu login / profiles / use / logout', () => {
     expect(report.config.desktopRuntime).toMatchObject({ host: local.url, pid: process.pid })
     expect(json.out()).not.toContain('tok-login')
   })
+
+  it('gives clear desktop-runtime auth guidance on profiles, 401 errors, doctor and host-only login', async () => {
+    writeJson(runtimePath, { pid: process.pid, host: local.url, port: Number(new URL(local.url).port), updatedAt: Date.now() })
+
+    const profilesIo = createTestIO({ homeDir: home })
+    expect(await run(['profiles'], profilesIo)).toBe(0)
+    expect(profilesIo.out()).toContain('desktop runtime only provides host URL')
+    expect(profilesIo.out()).toContain('desktop runtime shares host only')
+    expect(profilesIo.out()).toContain(`biu login --host ${local.url} --email <you>`)
+
+    const profilesJson = createTestIO({ homeDir: home })
+    expect(await run(['profiles', '--json'], profilesJson)).toBe(0)
+    expect(JSON.parse(profilesJson.out()).effective).toMatchObject({
+      host: local.url,
+      source: 'desktop-runtime',
+      hasToken: false,
+    })
+
+    // 401 against auto-discovered desktop host explains that discovery carries no token.
+    const readIo = createTestIO({ homeDir: home })
+    expect(await run(['read', '/agents/a1'], readIo)).toBe(1)
+    expect(readIo.err()).toContain('401')
+    expect(readIo.err()).toContain('provides the host URL only')
+    expect(readIo.err()).toContain(`biu login --host ${local.url} --email <you>`)
+
+    // doctor reports actionable desktop-runtime guidance when unauthenticated.
+    const doctorIo = createTestIO({ homeDir: home })
+    await run(['doctor'], doctorIo)
+    expect(doctorIo.out()).toContain('provides the host URL only')
+
+    // Host-only login against the live desktop runtime warns that no token was saved.
+    const loginIo = createTestIO({ homeDir: home })
+    expect(await run(['login', '--host', local.url], loginIo)).toBe(0)
+    expect(loginIo.out()).toContain('no token saved (desktop runtime shares host URL only')
+
+    // A rejected saved token shows the refresh hint instead of the missing-token hint.
+    const badTokIo = createTestIO({ homeDir: home, env: { BIU_TOKEN: 'expired-tok' } })
+    expect(await run(['read', '/agents/a1'], badTokIo)).toBe(1)
+    expect(badTokIo.err()).toContain('was rejected (401)')
+    expect(badTokIo.err()).toContain('refresh it')
+  })
 })

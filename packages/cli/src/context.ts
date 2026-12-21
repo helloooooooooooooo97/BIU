@@ -101,3 +101,14 @@ export function relativeTime(ts: unknown, now = Date.now()): string {
   if (hours < 48) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
 }
+
+/** Actionable auth guidance for 401 responses, profiles, and doctor output. */
+export function authFailureHint(config: ResolvedConfig): string {
+  if (config.token) {
+    return `token for ${config.host} was rejected (401) — run \`biu login --host ${config.host} --email <you>\` to refresh it (or check --token / BIU_TOKEN)`
+  }
+  if (config.sources.host === 'desktop-runtime') {
+    return `detected running BIU desktop app at ${config.host}, which provides the host URL only (no session token for security). Run \`biu login --host ${config.host} --email <you>\` (or \`--token -\`), or open a terminal inside BIU where BIU_TOKEN is injected automatically`
+  }
+  return `run \`biu login --host ${config.host} --email <you>\` or pass --token`
+}

@@ -44,12 +44,12 @@ export class AgentDbCompact {
   }
 
   /** list / read / stat / content */
-  query(result: unknown) {
+  query(result: unknown, options?: { includeBlurb?: boolean }) {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return result
     const rec = result as Record<string, unknown>
     const kind = rec.kind
-    if (kind === 'root') return { kind: 'root', items: this.rootTables(rec.items ?? rec.collections) }
-    if (kind === 'collection') return this.collection(rec)
+    if (kind === 'root') return { kind: 'root', items: this.rootTables(rec.items ?? rec.collections, options) }
+    if (kind === 'collection') return this.collection(rec, options)
     if (kind === 'record') {
       const recPath = String(rec.path ?? '')
       const next: Record<string, unknown> = { kind: 'record', path: rec.path, value: this.recordValue(rec.value, recPath) }
@@ -113,14 +113,16 @@ export class AgentDbCompact {
     return tag
   }
 
-  private collection(rec: Record<string, unknown>) {
+  private collection(rec: Record<string, unknown>, options?: { includeBlurb?: boolean }) {
     const path = String(rec.path ?? '')
     const next: Record<string, unknown> = { kind: 'collection', path }
     const id = this.omitRedundantId(path, rec.id)
     if (id) next.id = id
     if (typeof rec.label === 'string' && rec.label && rec.label !== path.slice(1)) next.label = rec.label
-    const blurb = this.viewBlurb(rec)
-    if (blurb) next.blurb = blurb
+    if (options?.includeBlurb !== false) {
+      const blurb = this.viewBlurb(rec)
+      if (blurb) next.blurb = blurb
+    }
     if (Array.isArray(rec.caps)) next.caps = rec.caps
     if (Array.isArray(rec.items)) {
       if (typeof rec.total === 'number') next.total = rec.total
@@ -235,8 +237,9 @@ export class AgentDbCompact {
     return { columns, rows }
   }
 
-  private rootTables(entries: unknown) {
+  private rootTables(entries: unknown, options?: { includeBlurb?: boolean }) {
     if (!Array.isArray(entries)) return []
+    const includeBlurb = options?.includeBlurb !== false
     return entries.flatMap((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return []
       const rec = item as { path?: unknown; label?: unknown; id?: unknown; view?: unknown }
@@ -245,8 +248,10 @@ export class AgentDbCompact {
       const label = typeof rec.label === 'string' ? rec.label : ''
       const next: Record<string, unknown> = { path }
       if (label && label !== path.slice(1)) next.label = label
-      const blurb = this.viewBlurb(rec)
-      if (blurb) next.view = { blurb }
+      if (includeBlurb) {
+        const blurb = this.viewBlurb(rec)
+        if (blurb) next.view = { blurb }
+      }
       return [next]
     })
   }
