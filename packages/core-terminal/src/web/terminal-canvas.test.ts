@@ -16,6 +16,7 @@ const mockTerminalState = vi.hoisted(() => ({
     rows: number
     options: Record<string, unknown>
     buffer: { active: { type: string; viewportY: number; baseY: number } }
+    _core: { _viewport: { _latestYDisp: number | undefined } }
     focus: ReturnType<typeof vi.fn>
     write: ReturnType<typeof vi.fn>
     reset: ReturnType<typeof vi.fn>
@@ -23,6 +24,10 @@ const mockTerminalState = vi.hoisted(() => ({
     scrollToBottom: ReturnType<typeof vi.fn>
     oscHandlers: Map<number, Array<(data: string) => boolean>>
     csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }>
+    scrollListeners: Array<() => void>
+    resizeListeners: Array<(size: { cols: number; rows: number }) => void>
+    emitScroll: () => void
+    emitResize: (cols: number, rows: number) => void
   }>,
   nextFitCols: 80,
   nextFitRows: 24,
@@ -43,6 +48,7 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24
     options: Record<string, unknown> = {}
     buffer = { active: { type: 'normal', viewportY: 0, baseY: 0 } }
+    _core = { _viewport: { _latestYDisp: undefined as number | undefined } }
     focus = vi.fn()
     write = vi.fn((_data: string | Uint8Array, cb?: () => void) => {
       cb?.()
@@ -52,6 +58,8 @@ vi.mock('@xterm/xterm', () => ({
     scrollToBottom = vi.fn()
     oscHandlers = new Map<number, Array<(data: string) => boolean>>()
     csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }> = []
+    scrollListeners: Array<() => void> = []
+    resizeListeners: Array<(size: { cols: number; rows: number }) => void> = []
     parser = {
       registerOscHandler: (ident: number, cb: (data: string) => boolean) => {
         const list = this.oscHandlers.get(ident) ?? []
@@ -86,8 +94,33 @@ vi.mock('@xterm/xterm', () => ({
     onData() {
       return { dispose() {} }
     }
-    onScroll() {
-      return { dispose() {} }
+    onScroll(cb?: () => void) {
+      if (cb) this.scrollListeners.push(cb)
+      return {
+        dispose: () => {
+          if (!cb) return
+          const idx = this.scrollListeners.indexOf(cb)
+          if (idx >= 0) this.scrollListeners.splice(idx, 1)
+        },
+      }
+    }
+    onResize(cb?: (size: { cols: number; rows: number }) => void) {
+      if (cb) this.resizeListeners.push(cb)
+      return {
+        dispose: () => {
+          if (!cb) return
+          const idx = this.resizeListeners.indexOf(cb)
+          if (idx >= 0) this.resizeListeners.splice(idx, 1)
+        },
+      }
+    }
+    emitScroll() {
+      for (const cb of [...this.scrollListeners]) cb()
+    }
+    emitResize(cols: number, rows: number) {
+      this.cols = cols
+      this.rows = rows
+      for (const cb of [...this.resizeListeners]) cb({ cols, rows })
     }
     dispose() {}
   },
@@ -941,6 +974,168 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     releaseSpy.mockClear()
     view.unmount()
     expect(releaseSpy).toHaveBeenCalledTimes(1)
+  })
+
+  test('shares 1 MutationObserver, defers theme updates for hidden tabs, pauses hidden cursorBlink/onScroll timers, clears _latestYDisp on resize, and avoids WebGL2 click eviction', async () => {
+    vi.useFakeTimers()
+    const { sockets } = setupResizeAndWsHarness()
+    const root = document.documentElement
+    root.classList.remove('dark', 'light')
+    root.classList.add('dark')
+    root.style.setProperty('--biu-color-bg', '#191919')
+
+    const acquireSpy = vi.spyOn(terminalWebGLPool, 'acquire')
+
+    const renderGroup = (hiddenActive: boolean) =>
+      createElement(
+        'div',
+        null,
+        createElement(TerminalCanvas, {
+          sessionId: 'perf-vis-1',
+          active: true,
+          consumeInitialCommand: () => undefined,
+          onStateChange: vi.fn(),
+          onSessionMeta: vi.fn(),
+          onRemoteTitle: vi.fn(),
+          onRegisterControls: vi.fn(),
+        }),
+        createElement(TerminalCanvas, {
+          sessionId: 'perf-hid-1',
+          active: hiddenActive,
+          consumeInitialCommand: () => undefined,
+          onStateChange: vi.fn(),
+          onSessionMeta: vi.fn(),
+          onRemoteTitle: vi.fn(),
+          onRegisterControls: vi.fn(),
+        }),
+        createElement(TerminalCanvas, {
+          sessionId: 'perf-hid-2',
+          active: false,
+          consumeInitialCommand: () => undefined,
+          onStateChange: vi.fn(),
+          onSessionMeta: vi.fn(),
+          onRemoteTitle: vi.fn(),
+          onRegisterControls: vi.fn(),
+        }),
+      )
+
+    const view = render(renderGroup(false))
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(sockets).toHaveLength(3)
+
+    const visTerm = mockTerminalState.instances[0]!
+    const hidTerm1 = mockTerminalState.instances[1]!
+    const hidTerm2 = mockTerminalState.instances[2]!
+    const hosts = view.getAllByTestId('terminal-xterm-host')
+
+    // 1) cursorBlink is enabled only on visible terminals, disabled on hidden terminals
+    expect(visTerm.options.cursorBlink).toBe(true)
+    expect(hidTerm1.options.cursorBlink).toBe(false)
+    expect(hidTerm2.options.cursorBlink).toBe(false)
+
+    // 2) Hidden onScroll MUST NOT add `is-scrolling` or arm scrollbar timer
+    hidTerm1.buffer.active.baseY = 100
+    hidTerm1.buffer.active.viewportY = 20
+    act(() => {
+      hidTerm1.emitScroll()
+    })
+    expect(hosts[1]!.classList.contains('is-scrolling')).toBe(false)
+
+    // Visible onScroll reveals scrollbar, and hiding clears it immediately
+    visTerm.buffer.active.baseY = 100
+    visTerm.buffer.active.viewportY = 20
+    act(() => {
+      visTerm.emitScroll()
+    })
+    expect(hosts[0]!.classList.contains('is-scrolling')).toBe(true)
+
+    // 3) term.onResize clears xterm 6 stale _latestYDisp
+    visTerm._core._viewport._latestYDisp = 42
+    act(() => {
+      visTerm.emitResize(70, 24)
+    })
+    expect(visTerm._core._viewport._latestYDisp).toBeUndefined()
+
+    // 4) Unrelated <html> class mutation (e.g. .is-resizing) MUST NOT rewrite term.options.theme on any terminal
+    const prevVisTheme = visTerm.options.theme
+    const prevHidTheme1 = hidTerm1.options.theme
+    const prevHidTheme2 = hidTerm2.options.theme
+    await act(async () => {
+      root.classList.add('is-resizing')
+      await Promise.resolve()
+    })
+    expect(visTerm.options.theme).toBe(prevVisTheme)
+    expect(hidTerm1.options.theme).toBe(prevHidTheme1)
+    expect(hidTerm2.options.theme).toBe(prevHidTheme2)
+    root.classList.remove('is-resizing')
+
+    // 5) Real theme toggle updates visible terminal immediately, defers hidden terminals until revealed
+    await act(async () => {
+      root.classList.remove('dark')
+      root.classList.add('light')
+      root.style.setProperty('--biu-color-bg', '#ffffff')
+      await Promise.resolve()
+    })
+    expect((visTerm.options.theme as { background?: string }).background).toBe('#ffffff')
+    expect(hidTerm1.options.theme).toBe(prevHidTheme1)
+    expect(hidTerm2.options.theme).toBe(prevHidTheme2)
+
+    // Revealing hidTerm1 applies its deferred theme + enables cursorBlink; hidTerm2 stays deferred
+    act(() => {
+      view.rerender(renderGroup(true))
+    })
+    expect((hidTerm1.options.theme as { background?: string }).background).toBe('#ffffff')
+    expect(hidTerm1.options.cursorBlink).toBe(true)
+    expect(hidTerm2.options.theme).toBe(prevHidTheme2)
+    expect(hidTerm2.options.cursorBlink).toBe(false)
+
+    // 6) Pointerdown / click / focusin on visible terminal passes allowEvict: false to prevent 5+ split LRU thrash
+    acquireSpy.mockClear()
+    act(() => {
+      hosts[0]!.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      hosts[0]!.dispatchEvent(new Event('focusin', { bubbles: true }))
+    })
+    expect(acquireSpy).toHaveBeenCalled()
+    expect(acquireSpy.mock.calls.every((call) => call[2]?.allowEvict === false)).toBe(true)
+
+    // 7) TerminalWriteQueue freezes immediately when ancestor .inspector-stage-pane loses .is-active
+    const stagePane = document.createElement('div')
+    stagePane.className = 'inspector-stage-pane is-active'
+    document.body.appendChild(stagePane)
+    const stageView = render(
+      createElement(TerminalCanvas, {
+        sessionId: 'perf-dom-freeze',
+        active: true,
+        consumeInitialCommand: () => undefined,
+        onStateChange: vi.fn(),
+        onSessionMeta: vi.fn(),
+        onRemoteTitle: vi.fn(),
+        onRegisterControls: vi.fn(),
+      }),
+      { container: stagePane },
+    )
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    const domFreezeSock = sockets.at(-1)!
+    const domFreezeTerm = mockTerminalState.instances.at(-1)!
+    act(() => {
+      domFreezeSock.open()
+    })
+    domFreezeTerm.write.mockClear()
+    // Strip .is-active directly on DOM without changing React `active` prop
+    stagePane.classList.remove('is-active')
+    act(() => {
+      domFreezeSock.emitMessage(JSON.stringify({ type: 'output', data: 'must-stay-frozen' }))
+      vi.advanceTimersByTime(100)
+    })
+    expect(domFreezeTerm.write).not.toHaveBeenCalled()
+    stageView.unmount()
+
+    root.classList.remove('dark', 'light')
+    root.style.removeProperty('--biu-color-bg')
   })
 })
 

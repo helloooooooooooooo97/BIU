@@ -159,6 +159,33 @@ describe('TerminalWebGLPool', () => {
     expect(loadFailPool.size).toBe(0)
     expect(loadFailAddons[0]!.dispose).toHaveBeenCalledTimes(1)
   })
+
+  test('allowEvict: false prevents WebGL2 LRU eviction thrash across 5+ visible panes and claims freed slots', () => {
+    const { addons, factory } = createMockAddonFactory()
+    const pool = new TerminalWebGLPool({ maxContexts: 4, createAddon: factory })
+    const terms = Array.from({ length: 6 }, () => createMockTerm())
+
+    for (let i = 0; i < 4; i += 1) {
+      expect(pool.acquire(`p${i + 1}`, terms[i]!, { allowEvict: false })).toBe(true)
+    }
+    expect(pool.getActiveIds()).toEqual(['p1', 'p2', 'p3', 'p4'])
+
+    // Clicking 5th & 6th visible panes with allowEvict: false MUST NOT evict any existing pane
+    expect(pool.acquire('p5', terms[4]!, { allowEvict: false })).toBe(false)
+    expect(pool.acquire('p6', terms[5]!, { allowEvict: false })).toBe(false)
+    expect(pool.getActiveIds()).toEqual(['p1', 'p2', 'p3', 'p4'])
+    expect(addons.every((a) => a.dispose.mock.calls.length === 0)).toBe(true)
+
+    // Clicking an already-pooled pane still promotes it to MRU without creating a new addon
+    expect(pool.acquire('p1', terms[0]!, { allowEvict: false })).toBe(true)
+    expect(pool.getActiveIds()).toEqual(['p2', 'p3', 'p4', 'p1'])
+    expect(addons).toHaveLength(4)
+
+    // Once a slot is freed (e.g. a split pane closes or hides), clicking p5 claims the free slot
+    expect(pool.release('p2')).toBe(true)
+    expect(pool.acquire('p5', terms[4]!, { allowEvict: false })).toBe(true)
+    expect(pool.getActiveIds()).toEqual(['p3', 'p4', 'p1', 'p5'])
+  })
 })
 
 describe('TerminalWriteQueue', () => {
@@ -838,7 +865,51 @@ describe('TerminalFitScheduler', () => {
     scheduler.dispose()
   })
 
-  test('preserves bottom anchor after fit() when at bottom on normal buffer, but not when scrolled up or on alternate buffer', () => {
+  test('prefers nearest .inspector-split-leaf width over wide .session-inspector for @container inspector-pane padding stability', () => {
+    vi.useFakeTimers()
+    const scheduler = new TerminalFitScheduler()
+
+    const inspector = document.createElement('div')
+    inspector.className = 'session-inspector'
+    Object.defineProperty(inspector, 'clientWidth', { get: () => 1400, configurable: true })
+
+    const splitLeaf = document.createElement('div')
+    splitLeaf.className = 'inspector-split-leaf'
+    let leafWidth = 700
+    Object.defineProperty(splitLeaf, 'clientWidth', {
+      get: () => leafWidth,
+      configurable: true,
+    })
+    inspector.appendChild(splitLeaf)
+    document.body.appendChild(inspector)
+
+    const item = makeFitTarget({
+      id: 'split-leaf-narrow',
+      active: true,
+      focused: true,
+      width: 514,
+      height: 400,
+      cellWidth: 10,
+      cellHeight: 20,
+    })
+    splitLeaf.appendChild(item.target.container.parentElement!)
+    scheduler.register(item.target)
+
+    expect(scheduler.fitImmediateIfReady('split-leaf-narrow')).toBe(true)
+    expect(item.fitFn).toHaveBeenCalledTimes(1)
+
+    // .session-inspector is still 1400px (> 960px), but .inspector-split-leaf (700 -> 740, <= 960px)
+    // changed its 100cqi padding, so fast-path MUST invalidate and re-run fitAddon.fit()!
+    leafWidth = 740
+    item.setSize(518, 405)
+    scheduler.markDirty('split-leaf-narrow')
+    vi.advanceTimersByTime(20)
+    expect(item.fitFn).toHaveBeenCalledTimes(2)
+
+    scheduler.dispose()
+  })
+
+  test('preserves bottom anchor after fit() when at bottom on normal buffer, clears stale _latestYDisp on all resizes, and does not scrollToBottom when scrolled up or on alternate buffer', () => {
     vi.useFakeTimers()
     const scheduler = new TerminalFitScheduler()
 
@@ -850,7 +921,17 @@ describe('TerminalFitScheduler', () => {
     const activeBuffer = { type: 'normal', viewportY: 50, baseY: 50 }
     const scrollToBottom = vi.fn()
     const viewportSync = vi.fn()
-    const viewportScrollToLine = vi.fn()
+    const viewport = {
+      _latestYDisp: 50 as number | undefined,
+      _sync: viewportSync,
+      scrollToLine: vi.fn((line: number, disableSmoothScroll?: boolean) => {
+        // Mirror real xterm 6.0.0 Viewport.scrollToLine(line, true) setting _latestYDisp = line
+        if (disableSmoothScroll) {
+          viewport._latestYDisp = line
+        }
+      }),
+    }
+    const viewportScrollToLine = viewport.scrollToLine
 
     const terminal = {
       cols: 100,
@@ -859,10 +940,7 @@ describe('TerminalFitScheduler', () => {
       scrollToBottom,
       options: { fontFamily: 'monospace', fontSize: 12, lineHeight: 1.35, scrollback: 2500 },
       _core: {
-        _viewport: {
-          _sync: viewportSync,
-          scrollToLine: viewportScrollToLine,
-        },
+        _viewport: viewport,
       },
     }
 
@@ -882,17 +960,21 @@ describe('TerminalFitScheduler', () => {
       isFocused: () => true,
     })
 
-    // 1) Normal buffer at bottom (viewportY >= baseY) -> calls scrollToBottom() & syncs viewport to new baseY (85)
+    // 1) Normal buffer at bottom (viewportY >= baseY) -> calls scrollToBottom(), syncs viewport to new baseY (85),
+    // and leaves _latestYDisp cleared (undefined) so future output/resizes never get stuck on stale ydisp
     expect(scheduler.fitImmediateIfReady('anchor-term')).toBe(true)
     expect(fitFn).toHaveBeenCalledTimes(1)
     expect(scrollToBottom).toHaveBeenCalledTimes(1)
     expect(viewportSync).toHaveBeenCalledWith(85)
     expect(viewportScrollToLine).toHaveBeenCalledWith(85, true)
+    expect(viewport._latestYDisp).toBeUndefined()
 
-    // 2) Normal buffer scrolled up in history (viewportY < baseY) -> MUST NOT call scrollToBottom()
+    // 2) Normal buffer scrolled up in history (viewportY < baseY) -> MUST NOT call scrollToBottom(),
+    // MUST still clear stale _latestYDisp so xterm's queued resize sync updates scrollTop to reflowed ydisp
     scrollToBottom.mockClear()
     viewportSync.mockClear()
     viewportScrollToLine.mockClear()
+    viewport._latestYDisp = 30
     activeBuffer.type = 'normal'
     activeBuffer.baseY = 85
     activeBuffer.viewportY = 30
@@ -902,9 +984,11 @@ describe('TerminalFitScheduler', () => {
     expect(scrollToBottom).not.toHaveBeenCalled()
     expect(viewportSync).not.toHaveBeenCalled()
     expect(viewportScrollToLine).not.toHaveBeenCalled()
+    expect(viewport._latestYDisp).toBeUndefined()
 
-    // 3) Alternate buffer (vim/htop/TUI) -> MUST NOT call scrollToBottom()
+    // 3) Alternate buffer (vim/htop/TUI) -> MUST NOT call scrollToBottom(), still clears stale _latestYDisp
     scrollToBottom.mockClear()
+    viewport._latestYDisp = 12
     activeBuffer.type = 'alternate'
     activeBuffer.baseY = 0
     activeBuffer.viewportY = 0
@@ -912,6 +996,7 @@ describe('TerminalFitScheduler', () => {
     vi.advanceTimersByTime(20)
     expect(fitFn).toHaveBeenCalledTimes(3)
     expect(scrollToBottom).not.toHaveBeenCalled()
+    expect(viewport._latestYDisp).toBeUndefined()
 
     scheduler.dispose()
   })

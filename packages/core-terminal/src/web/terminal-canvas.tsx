@@ -19,6 +19,7 @@ import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 import {
   INACTIVE_STAGE_PANE_SELECTOR,
   anchorTerminalToBottom,
+  clearStaleViewportYDisp,
   terminalFitScheduler,
   type FitScheduleTerminalLike,
 } from './terminal-fit-scheduler.ts'
@@ -288,6 +289,56 @@ function readTerminalTheme(): ITheme {
   }
 }
 
+interface TerminalThemeSnapshot {
+  mode: 'light' | 'dark'
+  theme: ITheme
+  fontFamily: string
+  fingerprint: string
+}
+
+type TerminalThemeListener = (snapshot: TerminalThemeSnapshot) => void
+
+let sharedThemeObserver: MutationObserver | null = null
+let lastSharedThemeSnapshot: TerminalThemeSnapshot | null = null
+const sharedThemeListeners = new Set<TerminalThemeListener>()
+
+function captureTerminalThemeSnapshot(): TerminalThemeSnapshot {
+  const mode = readTerminalThemeMode()
+  const theme = readTerminalTheme()
+  const fontFamily = resolveTerminalFontFamily()
+  const fingerprint = `${mode}|${theme.background ?? ''}|${theme.foreground ?? ''}|${theme.cursor ?? ''}|${fontFamily}`
+  return { mode, theme, fontFamily, fingerprint }
+}
+
+function subscribeTerminalThemeUpdates(listener: TerminalThemeListener): () => void {
+  sharedThemeListeners.add(listener)
+  if (!sharedThemeObserver && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    lastSharedThemeSnapshot = captureTerminalThemeSnapshot()
+    sharedThemeObserver = new MutationObserver(() => {
+      const next = captureTerminalThemeSnapshot()
+      if (lastSharedThemeSnapshot && lastSharedThemeSnapshot.fingerprint === next.fingerprint) {
+        return
+      }
+      lastSharedThemeSnapshot = next
+      for (const cb of Array.from(sharedThemeListeners)) {
+        cb(next)
+      }
+    })
+    sharedThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-surface', 'data-accent', 'data-font', 'class', 'style'],
+    })
+  }
+  return () => {
+    sharedThemeListeners.delete(listener)
+    if (sharedThemeListeners.size === 0 && sharedThemeObserver) {
+      sharedThemeObserver.disconnect()
+      sharedThemeObserver = null
+      lastSharedThemeSnapshot = null
+    }
+  }
+}
+
 function mountTerminalRuntime(
   container: HTMLDivElement,
   sessionId: string,
@@ -311,21 +362,6 @@ function mountTerminalRuntime(
     TERMINAL_RESIZE_DEBOUNCE_MIN_MS +
     (resizeStaggerCounter++ % TERMINAL_RESIZE_DEBOUNCE_SLOTS) * TERMINAL_RESIZE_DEBOUNCE_STEP_MS
 
-  const term = new Terminal({
-    cursorBlink: true,
-    fontSize: TERMINAL_FONT_SIZE,
-    lineHeight: TERMINAL_LINE_HEIGHT,
-    fontFamily: resolveTerminalFontFamily(),
-    scrollback: TERMINAL_SCROLLBACK,
-    theme: readTerminalTheme(),
-    allowProposedApi: true,
-  })
-  const fitAddon = new FitAddon()
-  const webLinksAddon = new WebLinksAddon()
-  term.loadAddon(fitAddon)
-  term.loadAddon(webLinksAddon)
-  term.open(container)
-
   const isSplitResizing = (): boolean => isLayoutFrozen(container)
 
   const isInactiveOrHidden = (): boolean =>
@@ -337,12 +373,38 @@ function mountTerminalRuntime(
   const isEffectivelyVisible = (): boolean =>
     !disposed && !isInactiveOrHidden() && !isDocumentHidden()
 
+  const initialThemeSnapshot = captureTerminalThemeSnapshot()
+  let appliedThemeFingerprint = initialThemeSnapshot.fingerprint
+  let pendingThemeSnapshot: TerminalThemeSnapshot | null = null
+
+  const term = new Terminal({
+    cursorBlink: isEffectivelyVisible(),
+    fontSize: TERMINAL_FONT_SIZE,
+    lineHeight: TERMINAL_LINE_HEIGHT,
+    fontFamily: initialThemeSnapshot.fontFamily,
+    scrollback: TERMINAL_SCROLLBACK,
+    theme: initialThemeSnapshot.theme,
+    allowProposedApi: true,
+  })
+  const fitAddon = new FitAddon()
+  const webLinksAddon = new WebLinksAddon()
+  term.loadAddon(fitAddon)
+  term.loadAddon(webLinksAddon)
+  term.open(container)
+
   const writeQueue = new TerminalWriteQueue(term, {
     container,
     initialHidden: !isEffectivelyVisible(),
+    isFrozen: () => isSplitResizing() || isInactiveOrHidden() || isDocumentHidden(),
   })
 
-  const syncWebGL = () => {
+  const syncCursorBlink = (visible: boolean) => {
+    if (term.options.cursorBlink !== visible) {
+      term.options.cursorBlink = visible
+    }
+  }
+
+  const syncWebGL = (allowEvict = true) => {
     if (disposed || isDocumentHidden()) {
       terminalWebGLPool.release(runtimeId)
       return
@@ -350,7 +412,7 @@ function mountTerminalRuntime(
     if (isInactiveOrHidden()) {
       return
     }
-    terminalWebGLPool.acquire(runtimeId, term)
+    terminalWebGLPool.acquire(runtimeId, term, { allowEvict })
   }
 
   const cancelScheduledResize = () => {
@@ -409,13 +471,13 @@ function mountTerminalRuntime(
   })
 
   // Lazily attach WebGL only for active visible terminals, and perform initial fit if ready.
-  syncWebGL()
+  syncWebGL(true)
   terminalFitScheduler.fitImmediateIfReady(runtimeId)
 
   const handleFocusIn = () => {
     if (disposed) return
     focused = true
-    syncWebGL()
+    syncWebGL(false)
   }
 
   const handleFocusOut = () => {
@@ -425,7 +487,7 @@ function mountTerminalRuntime(
   const handlePointerDown = () => {
     if (disposed) return
     focused = true
-    syncWebGL()
+    syncWebGL(false)
   }
 
   container.addEventListener('focusin', handleFocusIn)
@@ -435,6 +497,15 @@ function mountTerminalRuntime(
   const dataDisposable = term.onData((data) => {
     sendFrame({ type: 'input', data })
   })
+
+  // xterm 6.0.0 Viewport does not clear _latestYDisp on buffer resize; clear it on every
+  // resize so the queued refresh callback syncs scrollTop to the reflowed buffer.ydisp.
+  const resizeDisposable =
+    typeof term.onResize === 'function'
+      ? term.onResize(() => {
+          clearStaleViewportYDisp(term as unknown as FitScheduleTerminalLike)
+        })
+      : { dispose() {} }
 
   // Support standard DECSET 2031 / DSR 996·997 dark/light mode reporting and OSC 11 background
   // queries so BIU CLI (and other modern CLIs) immediately adapt on attach and live theme toggles.
@@ -520,8 +591,16 @@ function mountTerminalRuntime(
   container.addEventListener('paste', handlePaste, true)
 
   // 默认隐藏终端滚动条，仅在用户主动滚轮/触控板滚动或翻阅历史缓冲区时短暂淡入
+  const clearScrollbarReveal = () => {
+    if (scrollHideTimer) {
+      clearTimeout(scrollHideTimer)
+      scrollHideTimer = null
+    }
+    container.classList.remove('is-scrolling')
+  }
+
   const revealScrollbarBriefly = () => {
-    if (disposed) return
+    if (disposed || !isEffectivelyVisible()) return
     container.classList.add('is-scrolling')
     if (scrollHideTimer) clearTimeout(scrollHideTimer)
     scrollHideTimer = setTimeout(() => {
@@ -537,6 +616,7 @@ function mountTerminalRuntime(
   container.addEventListener('touchmove', handleUserScrollGesture, { passive: true })
 
   const scrollDisposable = term.onScroll(() => {
+    if (disposed || !isEffectivelyVisible()) return
     const activeBuf = term.buffer?.active
     if (activeBuf && activeBuf.viewportY < activeBuf.baseY) {
       revealScrollbarBriefly()
@@ -777,7 +857,7 @@ function mountTerminalRuntime(
     restart: restartSession,
     focus: () => {
       focused = true
-      syncWebGL()
+      syncWebGL(false)
       term.focus()
     },
     sendInput,
@@ -801,35 +881,54 @@ function mountTerminalRuntime(
   })
   resizeObserver.observe(container)
 
-  const themeObserver = new MutationObserver(() => {
-    term.options.theme = readTerminalTheme()
+  const applyThemeSnapshot = (snapshot: TerminalThemeSnapshot) => {
+    if (disposed) return
+    appliedThemeFingerprint = snapshot.fingerprint
+    term.options.theme = snapshot.theme
     terminalWebGLPool.clearTextureAtlas(runtimeId)
-    notifyThemeIfSubscribed()
-    const nextFont = resolveTerminalFontFamily()
-    if (term.options.fontFamily !== nextFont) {
-      term.options.fontFamily = nextFont
+    if (term.options.fontFamily !== snapshot.fontFamily) {
+      term.options.fontFamily = snapshot.fontFamily
       terminalFitScheduler.invalidateMetrics(runtimeId)
       terminalFitScheduler.markDirty(runtimeId)
     }
-  })
-  themeObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme', 'data-surface', 'data-accent', 'data-font', 'class', 'style'],
+  }
+
+  const flushPendingThemeSync = () => {
+    const pending = pendingThemeSnapshot
+    pendingThemeSnapshot = null
+    if (!pending || pending.fingerprint === appliedThemeFingerprint) return
+    applyThemeSnapshot(pending)
+  }
+
+  const unsubscribeTheme = subscribeTerminalThemeUpdates((snapshot) => {
+    if (disposed) return
+    notifyThemeIfSubscribed()
+    if (!isEffectivelyVisible()) {
+      pendingThemeSnapshot = snapshot
+      return
+    }
+    pendingThemeSnapshot = null
+    if (snapshot.fingerprint !== appliedThemeFingerprint) {
+      applyThemeSnapshot(snapshot)
+    }
   })
 
   const handleDocumentVisibilityChange = () => {
     if (disposed) return
     const visibleNow = isEffectivelyVisible()
     writeQueue.setHidden(!visibleNow)
+    syncCursorBlink(visibleNow)
     if (!visibleNow) {
       cancelScheduledResize()
+      clearScrollbarReveal()
       sendVisibilityIfChanged(false)
       if (isDocumentHidden()) {
         terminalWebGLPool.release(runtimeId)
       }
       return
     }
-    syncWebGL()
+    syncWebGL(true)
+    flushPendingThemeSync()
     sendVisibilityIfChanged(true)
     terminalFitScheduler.activate(runtimeId)
   }
@@ -844,13 +943,17 @@ function mountTerminalRuntime(
       if (!nextActive) {
         focused = false
         writeQueue.setHidden(true)
+        syncCursorBlink(false)
+        clearScrollbarReveal()
         sendVisibilityIfChanged(false)
         return
       }
-      syncWebGL()
+      syncWebGL(true)
       const visibleNow = isEffectivelyVisible()
       writeQueue.setHidden(!visibleNow)
+      syncCursorBlink(visibleNow)
       if (visibleNow) {
+        flushPendingThemeSync()
         sendVisibilityIfChanged(true)
         terminalFitScheduler.activate(runtimeId)
       }
@@ -858,7 +961,7 @@ function mountTerminalRuntime(
     focus() {
       if (disposed) return
       focused = true
-      syncWebGL()
+      syncWebGL(false)
       term.focus()
     },
     dispose() {
@@ -866,12 +969,11 @@ function mountTerminalRuntime(
       focused = false
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
-      if (scrollHideTimer) clearTimeout(scrollHideTimer)
+      clearScrollbarReveal()
       cancelScheduledResize()
       unregisterFit()
       writeQueue.dispose()
       terminalWebGLPool.release(runtimeId)
-      container.classList.remove('is-scrolling')
       container.removeEventListener('focusin', handleFocusIn)
       container.removeEventListener('focusout', handleFocusOut)
       container.removeEventListener('pointerdown', handlePointerDown)
@@ -882,9 +984,10 @@ function mountTerminalRuntime(
         document.removeEventListener('visibilitychange', handleDocumentVisibilityChange)
       }
       resizeObserver.disconnect()
-      themeObserver.disconnect()
+      unsubscribeTheme()
       for (const disposable of parserDisposables) disposable.dispose()
       dataDisposable.dispose()
+      resizeDisposable.dispose()
       scrollDisposable.dispose()
       const currentWs = ws
       ws = null
