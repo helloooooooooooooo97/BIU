@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
-import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
@@ -50,6 +50,36 @@ const DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000
 const DEFAULT_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 2_500
 const DISK_CACHE_VERSION = 1
+/** Lifetime of ephemeral session tokens minted for ACP subprocesses (`biu` CLI). */
+export const ACP_CLI_TOKEN_TTL_MS = 4 * 60 * 60 * 1000
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+export type AcpBiuMcpMode = 'attach' | 'off'
+
+/**
+ * Policy switch controlling whether BIU attaches its built-in HTTP `biu` MCP server to ACP
+ * subprocesses. Defaults to `'attach'` (conservative) so existing workflows stay intact; set
+ * `BIU_ACP_MCP_MODE=off` to rely strictly on the injected `biu` CLI (external MCP servers are
+ * unaffected).
+ */
+export function resolveAcpBiuMcpMode(env: NodeJS.ProcessEnv = process.env): AcpBiuMcpMode {
+  const raw = env.BIU_ACP_MCP_MODE?.trim().toLowerCase() ?? ''
+  if (raw === 'off' || raw === 'none' || raw === '0' || raw === 'false') return 'off'
+  return 'attach'
+}
+
+function resolveLocalLoopbackOrigin(rawUrl: string | undefined): string | null {
+  const value = rawUrl?.trim() ?? ''
+  if (!value) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
 
 export interface AcpSessionPoolOptions {
   /** 探测失败或返回空目录后的负缓存 TTL（毫秒），默认 60s */
@@ -74,9 +104,16 @@ export interface AcpModelCatalog {
   configOptions?: AcpConfigOption[]
 }
 
+export interface AcpCliEnvResolution {
+  env: Record<string, string>
+  revoke?: () => Promise<void>
+}
+
 export interface AcpAcquireOptions {
   mcpServers?: AcpMcpServerSpec[]
   workspaceId?: string
+  /** Lazily resolves scoped, revocable `BIU_*` env vars only when spawning a new ACP subprocess. */
+  resolveCliEnv?: () => Promise<AcpCliEnvResolution | null>
 }
 
 interface AcpMcpKeyMeta {
@@ -92,6 +129,8 @@ interface PooledAcpEntry {
   cwd: string
   supportsImage: boolean
   biuMcpAttached: boolean
+  biuCliAttached: boolean
+  revokeCliEnv?: () => Promise<void>
   freshSession: boolean
   handoffInjected: boolean
   /** 该 remoteSessionId 已同步到的最新 BIU event seq；-1 表示新建未同步 */
@@ -612,11 +651,18 @@ export class AcpSessionPool {
       this.dispose(agentId)
     }
 
+    const cliEnvResult = options?.resolveCliEnv ? await options.resolveCliEnv().catch(() => null) : null
+    const spawnEnv: Record<string, string> | undefined =
+      acp.env || cliEnvResult?.env
+        ? { ...(acp.env ?? {}), ...(cliEnvResult?.env ?? {}) }
+        : undefined
+    const biuCliAttached = Boolean(cliEnvResult?.env?.BIU_HOST_URL && cliEnvResult?.env?.BIU_TOKEN)
+
     const client = new AcpStdioClient({
       command: acp.command,
       args: acp.args,
       cwd,
-      env: acp.env,
+      env: spawnEnv,
     })
 
     try {
@@ -710,6 +756,8 @@ export class AcpSessionPool {
         cwd,
         supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
         biuMcpAttached,
+        biuCliAttached,
+        ...(cliEnvResult?.revoke ? { revokeCliEnv: cliEnvResult.revoke } : {}),
         freshSession,
         handoffInjected: false,
         syncedEventSeq: freshSession
@@ -727,6 +775,9 @@ export class AcpSessionPool {
       return entry
     } catch (error) {
       client.close()
+      if (cliEnvResult?.revoke) {
+        void cliEnvResult.revoke().catch(() => undefined)
+      }
       throw error
     }
   }
@@ -901,6 +952,11 @@ export class AcpSessionPool {
     if (!entry) return false
     this.entries.delete(agentId)
     entry.client.close()
+    if (entry.revokeCliEnv) {
+      const revoke = entry.revokeCliEnv
+      entry.revokeCliEnv = undefined
+      void revoke().catch(() => undefined)
+    }
     return true
   }
 
@@ -908,6 +964,11 @@ export class AcpSessionPool {
     this.pendingConfigSyncs.clear()
     for (const [, entry] of this.entries) {
       entry.client.close()
+      if (entry.revokeCliEnv) {
+        const revoke = entry.revokeCliEnv
+        entry.revokeCliEnv = undefined
+        void revoke().catch(() => undefined)
+      }
     }
     this.entries.clear()
   }
@@ -962,6 +1023,69 @@ export class AcpAgentRunner implements AgentRunner {
     } catch {
       return null
     }
+  }
+
+  private resolveLocalHostOrigin(mcpEndpoint: LocalMcpEndpointInfo | null): string | null {
+    const fromMcp = resolveLocalLoopbackOrigin(mcpEndpoint?.url)
+    if (fromMcp) return fromMcp
+    const httpSvc =
+      typeof this.ctx.get === 'function'
+        ? (this.ctx.get('http' as never) as { config?: { host?: string; port?: number } } | undefined)
+        : undefined
+    const port = httpSvc?.config?.port
+    if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536) {
+      const rawHost = httpSvc?.config?.host?.trim() ?? ''
+      const host = !rawHost || rawHost === '0.0.0.0' || rawHost === '::' ? '127.0.0.1' : rawHost
+      return resolveLocalLoopbackOrigin(`http://${host}:${port}`)
+    }
+    return null
+  }
+
+  /**
+   * Mint a short-lived, revocable session token bound to the current account & workspace for the
+   * ACP subprocess's `biu` CLI. Never writes to `~/.biu/cli.json`, fails closed when no account
+   * or loopback host is available, and revokes on subprocess dispose / acquire failure.
+   */
+  private async resolveBiuCliEnv(
+    workspaceId: string | undefined,
+    mcpEndpoint: LocalMcpEndpointInfo | null,
+  ): Promise<AcpCliEnvResolution | null> {
+    const origin = this.resolveLocalHostOrigin(mcpEndpoint)
+    if (!origin) return null
+    const store = getAccountPort(this.ctx)?.store
+    if (!store?.openSessionAsync) return null
+    let accountId = currentAccountId().trim()
+    if (!accountId && store.activeLocalActorAsync) {
+      try {
+        accountId = (await store.activeLocalActorAsync(workspaceId))?.accountId?.trim() ?? ''
+      } catch {
+        accountId = ''
+      }
+    }
+    if (!accountId) return null
+    const trimmedWorkspaceId = workspaceId?.trim() ?? ''
+    if (trimmedWorkspaceId && store.isMemberAsync) {
+      const isMember = await store.isMemberAsync(accountId, trimmedWorkspaceId).catch(() => false)
+      if (!isMember) return null
+    }
+    const minted = await store.openSessionAsync(
+      accountId,
+      `acp-cli:${this.agentId.slice(0, 32)}`,
+      Date.now() + ACP_CLI_TOKEN_TTL_MS,
+    )
+    if (!minted?.token) return null
+    const env: Record<string, string> = {
+      BIU_HOST_URL: origin,
+      BIU_TOKEN: minted.token,
+      BIU_AGENT_ID: this.agentId,
+      ...(trimmedWorkspaceId ? { BIU_WORKSPACE_ID: trimmedWorkspaceId } : {}),
+    }
+    const revoke = store.revokeSessionAsync
+      ? async () => {
+          await store.revokeSessionAsync!(minted.token)
+        }
+      : undefined
+    return { env, ...(revoke ? { revoke } : {}) }
   }
 
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
@@ -1028,7 +1152,8 @@ export class AcpAgentRunner implements AgentRunner {
     const workspaceId = await this.resolveWorkspaceId()
     const mcpEndpoint = await this.resolveBiuMcpEndpoint(workspaceId)
     const effectiveWorkspaceId = mcpEndpoint?.workspaceId?.trim() || workspaceId
-    const biuMcpServers = buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId)
+    const mcpMode = resolveAcpBiuMcpMode()
+    const biuMcpServers = mcpMode === 'attach' ? buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId) : []
     let entry: PooledAcpEntry
     try {
       entry = await this.pool.acquire(
@@ -1044,6 +1169,7 @@ export class AcpAgentRunner implements AgentRunner {
         {
           mcpServers: biuMcpServers,
           workspaceId: effectiveWorkspaceId,
+          resolveCliEnv: () => this.resolveBiuCliEnv(effectiveWorkspaceId, mcpEndpoint),
         },
       )
     } catch (error) {
@@ -1326,6 +1452,7 @@ export class AcpAgentRunner implements AgentRunner {
         handoffPrefix = buildAcpHandoffPrefix({
           priorEvents,
           biuMcpAttached: entry.biuMcpAttached,
+          biuCliAttached: entry.biuCliAttached,
           locale: promptLocale,
           mode: 'full',
           systemPrompt: record?.config?.systemPrompt,
@@ -1339,6 +1466,7 @@ export class AcpAgentRunner implements AgentRunner {
           handoffPrefix = buildAcpHandoffPrefix({
             priorEvents,
             biuMcpAttached: entry.biuMcpAttached,
+            biuCliAttached: entry.biuCliAttached,
             locale: promptLocale,
             mode: 'delta',
             sinceSeq: entry.syncedEventSeq,

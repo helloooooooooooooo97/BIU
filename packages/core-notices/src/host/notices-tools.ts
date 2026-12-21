@@ -46,6 +46,56 @@ function asDurationMs(raw: unknown): number {
   return Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, Math.round(raw)))
 }
 
+export async function dispatchNotice(
+  service: NoticesService,
+  args: Record<string, unknown>,
+): Promise<{ ok: true; id: string; channel: NoticeChannel; level: NoticeToastLevel; noticeId?: string }> {
+  const rawTitle = typeof args.title === 'string' ? args.title.trim() : ''
+  if (!rawTitle) {
+    throw new Error('notify requires a non-empty title')
+  }
+  const title = rawTitle.slice(0, MAX_TITLE_LEN)
+  const body = typeof args.body === 'string' ? args.body.trim().slice(0, MAX_BODY_LEN) : ''
+  const level = asLevel(args.level)
+  const channel = asChannel(args.channel)
+  const kind = asKind(args.kind)
+  const href = normalizeSafeInternalHref(args.href)
+  const durationMs = asDurationMs(args.durationMs)
+  const id = `toast-${randomUUID().slice(0, 12)}`
+
+  let noticeId: string | undefined
+  if (channel === 'inbox' || channel === 'both') {
+    const row = await service.pushAsync({
+      title,
+      ...(body ? { body } : {}),
+      kind,
+      ...(href ? { href } : {}),
+      sourceKey: `agent-notify:${id}`,
+    })
+    noticeId = row?.id
+  }
+
+  if (channel === 'toast' || channel === 'both') {
+    service.emitToast({
+      id: noticeId ?? id,
+      title,
+      ...(body ? { body } : {}),
+      level,
+      ...(href ? { href } : {}),
+      durationMs,
+      createdAt: Date.now(),
+    })
+  }
+
+  return {
+    ok: true,
+    id: noticeId ?? id,
+    channel,
+    level,
+    ...(noticeId ? { noticeId } : {}),
+  }
+}
+
 export function registerNoticeTools(ctx: Context, service: NoticesService) {
   ctx.tools.register({
     name: 'notify',
@@ -90,51 +140,6 @@ export function registerNoticeTools(ctx: Context, service: NoticesService) {
         },
       },
     },
-    execute: async (args) => {
-      const rawTitle = typeof args.title === 'string' ? args.title.trim() : ''
-      if (!rawTitle) {
-        throw new Error('notify requires a non-empty title')
-      }
-      const title = rawTitle.slice(0, MAX_TITLE_LEN)
-      const body = typeof args.body === 'string' ? args.body.trim().slice(0, MAX_BODY_LEN) : ''
-      const level = asLevel(args.level)
-      const channel = asChannel(args.channel)
-      const kind = asKind(args.kind)
-      const href = normalizeSafeInternalHref(args.href)
-      const durationMs = asDurationMs(args.durationMs)
-      const id = `toast-${randomUUID().slice(0, 12)}`
-
-      let noticeId: string | undefined
-      if (channel === 'inbox' || channel === 'both') {
-        const row = await service.pushAsync({
-          title,
-          ...(body ? { body } : {}),
-          kind,
-          ...(href ? { href } : {}),
-          sourceKey: `agent-notify:${id}`,
-        })
-        noticeId = row?.id
-      }
-
-      if (channel === 'toast' || channel === 'both') {
-        service.emitToast({
-          id: noticeId ?? id,
-          title,
-          ...(body ? { body } : {}),
-          level,
-          ...(href ? { href } : {}),
-          durationMs,
-          createdAt: Date.now(),
-        })
-      }
-
-      return {
-        ok: true,
-        id: noticeId ?? id,
-        channel,
-        level,
-        ...(noticeId ? { noticeId } : {}),
-      }
-    },
+    execute: async (args) => dispatchNotice(service, args),
   })
 }

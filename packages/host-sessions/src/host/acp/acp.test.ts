@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import { Context } from 'cordis'
-import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import {
   formatAcpCommandLine,
   mergeSessionConfig,
@@ -15,7 +15,9 @@ import {
   type SessionRecord,
 } from '@biu/types/session'
 import {
+  ACP_CLI_TOKEN_TTL_MS,
   ACP_PRESETS,
+  ACP_SCRUBBED_BIU_ENV_KEYS,
   AcpAgentRunner,
   AcpSessionPool,
   AcpStdioClient,
@@ -28,6 +30,7 @@ import {
   listAcpPresetsWithAvailability,
   pickAcpPermissionOption,
   probeAcpAgent,
+  resolveAcpBiuMcpMode,
 } from './index.ts'
 import { resetAcpPresetsCache } from './presets.ts'
 import { AgentLoopService } from '../loop/index.ts'
@@ -99,7 +102,21 @@ rl.on('line', (line) => {
   }
 
   if (msg.method === 'session/new') {
-    recordCall({ method: 'session/new', params: msg.params });
+    recordCall({
+      method: 'session/new',
+      params: msg.params,
+      ...(process.env.MOCK_ACP_LOG_ENV === '1'
+        ? {
+            biuEnv: {
+              BIU_HOST_URL: process.env.BIU_HOST_URL ?? null,
+              BIU_TOKEN: process.env.BIU_TOKEN ?? null,
+              BIU_WORKSPACE_ID: process.env.BIU_WORKSPACE_ID ?? null,
+              BIU_AGENT_ID: process.env.BIU_AGENT_ID ?? null,
+              BIU_CLI_PROFILE: process.env.BIU_CLI_PROFILE ?? null,
+            },
+          }
+        : {}),
+    });
     if (rejectHttpMcp && Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length > 0) {
       send({
         jsonrpc: '2.0',
@@ -1803,5 +1820,241 @@ describe('Terminal agent resume lookup & handoff resolver', () => {
       sessionId: 'codex-thread-3',
       syncedEventSeq: 0,
     })
+  })
+})
+
+describe('ACP CLI-first auth env injection, scrubbing, and MCP policy switch', () => {
+  it('buildAcpProcessEnv scrubs inherited BIU_* env vars and applies explicit scoped env', () => {
+    const base: NodeJS.ProcessEnv = { PATH: '/usr/bin' }
+    for (const key of ACP_SCRUBBED_BIU_ENV_KEYS) {
+      base[key] = `host-secret-${key}`
+    }
+    const scrubbed = buildAcpProcessEnv(undefined, base)
+    for (const key of ACP_SCRUBBED_BIU_ENV_KEYS) {
+      assert.equal(scrubbed[key], undefined, `${key} must be scrubbed from base env`)
+    }
+
+    const scoped = buildAcpProcessEnv(
+      { BIU_HOST_URL: 'http://127.0.0.1:3151', BIU_TOKEN: 'ephemeral-tok', BIU_WORKSPACE_ID: 'ws-1' },
+      base,
+    )
+    assert.equal(scoped.BIU_HOST_URL, 'http://127.0.0.1:3151')
+    assert.equal(scoped.BIU_TOKEN, 'ephemeral-tok')
+    assert.equal(scoped.BIU_WORKSPACE_ID, 'ws-1')
+    assert.equal(scoped.BIU_CLI_PROFILE, undefined)
+  })
+
+  it('resolveAcpBiuMcpMode defaults to attach and honours off overrides', () => {
+    assert.equal(resolveAcpBiuMcpMode({}), 'attach')
+    assert.equal(resolveAcpBiuMcpMode({ BIU_ACP_MCP_MODE: 'attach' }), 'attach')
+    assert.equal(resolveAcpBiuMcpMode({ BIU_ACP_MCP_MODE: 'off' }), 'off')
+    assert.equal(resolveAcpBiuMcpMode({ BIU_ACP_MCP_MODE: 'NONE' }), 'off')
+    assert.equal(resolveAcpBiuMcpMode({ BIU_ACP_MCP_MODE: '0' }), 'off')
+    assert.equal(resolveAcpBiuMcpMode({ BIU_ACP_MCP_MODE: 'false' }), 'off')
+  })
+
+  it('buildAcpHandoffPrefix prefers biu CLI when biuCliAttached is true', () => {
+    const bothZh = buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: true, biuCliAttached: true, locale: 'zh-CN' })
+    assert.match(bothZh, /优先使用 `biu` CLI/)
+    assert.match(bothZh, /biu notify/)
+    assert.match(bothZh, /biu` MCP/)
+
+    const bothEn = buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: true, biuCliAttached: true, locale: 'en-US' })
+    assert.match(bothEn, /Prefer the `biu` CLI/)
+    assert.match(bothEn, /--json/)
+
+    const cliOnlyEn = buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: false, biuCliAttached: true, locale: 'en-US' })
+    assert.match(cliOnlyEn, /pre-authenticated `biu` CLI/)
+    assert.doesNotMatch(cliOnlyEn, /MCP server attached/)
+  })
+
+  it('injects ephemeral revocable BIU CLI env into ACP subprocess, reuses on Turn 2, revokes on dispose, and supports BIU_ACP_MCP_MODE=off', async () => {
+    const envLog = join(mockDir, 'cli-env-inject.jsonl')
+    const offLog = join(mockDir, 'cli-env-mcp-off.jsonl')
+    const minted: Array<{ accountId: string; deviceName: string; expiresAt: number | null; token: string }> = []
+    const revoked: string[] = []
+    const prevMode = process.env.BIU_ACP_MCP_MODE
+    const prevHostTok = process.env.BIU_TOKEN
+    const prevHostProfile = process.env.BIU_CLI_PROFILE
+    process.env.BIU_TOKEN = 'host-process-secret'
+    process.env.BIU_CLI_PROFILE = 'host-profile'
+
+    const mockAccountPort = {
+      store: {
+        isMemberAsync: async (accountId: string, wsId: string) => accountId === 'acc-alice' && wsId === 'ws-alpha',
+        openSessionAsync: async (accountId: string, deviceName = '', expiresAt: number | null = null) => {
+          const token = `ephem-${minted.length + 1}`
+          minted.push({ accountId, deviceName, expiresAt, token })
+          return { id: `ses-${minted.length}`, token, expiresAt }
+        },
+        revokeSessionAsync: async (token: string) => {
+          revoked.push(token)
+        },
+      },
+    }
+    const mockMcpPort = {
+      getLocalEndpointAsync: async (workspaceId?: string) => ({
+        url: 'http://127.0.0.1:3151/api/mcp',
+        token: 'mcp-tok',
+        ...(workspaceId ? { workspaceId } : {}),
+      }),
+    }
+
+    const pool = new AcpSessionPool()
+    try {
+      // 1. Default mode: injects both scoped BIU CLI env AND BIU MCP server, prefers CLI in briefing
+      const ctx = new Context()
+      ctx.provide('sessions' as never, createFakeSessions({
+        id: 'agent-cli-first',
+        version: 1,
+        config: {
+          title: 'CLI First Agent',
+          runtime: 'acp',
+          locale: 'en-US',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: envLog, MOCK_ACP_LOG_ENV: '1', MOCK_ACP_HTTP_MCP_CAP: 'true' } }),
+        },
+        events: [],
+      }) as never)
+      ctx.provide('mcp' as never, mockMcpPort as never)
+      ctx.provide('account' as never, mockAccountPort as never)
+
+      const beforeMint = Date.now()
+      await runWithAccount('acc-alice', () =>
+        runWithRequestWorkspace('ws-alpha', async () => {
+          const r1 = new AcpAgentRunner(ctx, pool, 'agent-cli-first', new AbortController().signal)
+          const t1 = await r1.run([{ id: 'c1', kind: 'wake', text: 'check pages' }])
+          assert.match(t1.text, /Prefer the `biu` CLI/)
+
+          // Turn 2 reuses subprocess and does NOT mint a second token
+          const r2 = new AcpAgentRunner(ctx, pool, 'agent-cli-first', new AbortController().signal)
+          await r2.run([{ id: 'c2', kind: 'wake', text: 'second turn' }])
+        }),
+      )
+
+      assert.equal(minted.length, 1)
+      assert.equal(minted[0]?.accountId, 'acc-alice')
+      assert.equal(minted[0]?.deviceName, 'acp-cli:agent-cli-first')
+      assert.ok(minted[0]?.expiresAt && minted[0].expiresAt >= beforeMint + ACP_CLI_TOKEN_TTL_MS - 5_000)
+      assert.deepEqual(revoked, [])
+
+      const calls = await readMockAcpLog(envLog)
+      const sessionNew = calls.find((c) => c.method === 'session/new') as {
+        params?: { mcpServers?: unknown[] }
+        biuEnv?: Record<string, string | null>
+      }
+      assert.deepEqual(sessionNew.biuEnv, {
+        BIU_HOST_URL: 'http://127.0.0.1:3151',
+        BIU_TOKEN: 'ephem-1',
+        BIU_WORKSPACE_ID: 'ws-alpha',
+        BIU_AGENT_ID: 'agent-cli-first',
+        BIU_CLI_PROFILE: null,
+      })
+      assert.equal(sessionNew.params?.mcpServers?.length, 1)
+
+      // Dispose revokes the ephemeral session token immediately
+      pool.dispose('agent-cli-first')
+      await new Promise((r) => setTimeout(r, 20))
+      assert.deepEqual(revoked, ['ephem-1'])
+
+      // 2. BIU_ACP_MCP_MODE=off skips BIU HTTP MCP attachment while keeping scoped biu CLI env
+      process.env.BIU_ACP_MCP_MODE = 'off'
+      const ctxOff = new Context()
+      ctxOff.provide('sessions' as never, createFakeSessions({
+        id: 'agent-cli-only',
+        version: 1,
+        config: {
+          title: 'CLI Only Agent',
+          runtime: 'acp',
+          locale: 'en-US',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: offLog, MOCK_ACP_LOG_ENV: '1', MOCK_ACP_HTTP_MCP_CAP: 'true' } }),
+        },
+        events: [],
+      }) as never)
+      ctxOff.provide('mcp' as never, mockMcpPort as never)
+      ctxOff.provide('account' as never, mockAccountPort as never)
+
+      await runWithAccount('acc-alice', () =>
+        runWithRequestWorkspace('ws-alpha', async () => {
+          const r = new AcpAgentRunner(ctxOff, pool, 'agent-cli-only', new AbortController().signal)
+          const t = await r.run([{ id: 'o1', kind: 'wake', text: 'cli only turn' }])
+          assert.match(t.text, /pre-authenticated `biu` CLI/)
+          assert.doesNotMatch(t.text, /MCP server attached/)
+        }),
+      )
+      const offCalls = await readMockAcpLog(offLog)
+      const offNew = offCalls.find((c) => c.method === 'session/new') as {
+        params?: { mcpServers?: unknown[] }
+        biuEnv?: Record<string, string | null>
+      }
+      assert.deepEqual(offNew.params?.mcpServers, [])
+      assert.equal(offNew.biuEnv?.BIU_TOKEN, 'ephem-2')
+
+      // 3. Fail-closed: non-member account does not mint or inject BIU_TOKEN
+      const nonMemberLog = join(mockDir, 'cli-env-nonmember.jsonl')
+      const ctxDeny = new Context()
+      ctxDeny.provide('sessions' as never, createFakeSessions({
+        id: 'agent-cli-deny',
+        version: 1,
+        config: {
+          title: 'Denied Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: nonMemberLog, MOCK_ACP_LOG_ENV: '1' } }),
+        },
+        events: [],
+      }) as never)
+      ctxDeny.provide('mcp' as never, mockMcpPort as never)
+      ctxDeny.provide('account' as never, mockAccountPort as never)
+
+      await runWithAccount('acc-stranger', () =>
+        runWithRequestWorkspace('ws-alpha', async () => {
+          const r = new AcpAgentRunner(ctxDeny, pool, 'agent-cli-deny', new AbortController().signal)
+          await r.run([{ id: 'd1', kind: 'wake', text: 'no token please' }])
+        }),
+      )
+      assert.equal(minted.length, 2)
+      const denyCalls = await readMockAcpLog(nonMemberLog)
+      const denyNew = denyCalls.find((c) => c.method === 'session/new') as {
+        biuEnv?: Record<string, string | null>
+      }
+      assert.equal(denyNew.biuEnv?.BIU_TOKEN, null)
+
+      // 4. Non-loopback host origin never receives a local session token
+      const remoteLog = join(mockDir, 'cli-env-remote.jsonl')
+      const ctxRemote = new Context()
+      ctxRemote.provide('sessions' as never, createFakeSessions({
+        id: 'agent-cli-remote',
+        version: 1,
+        config: {
+          title: 'Remote Host Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: remoteLog, MOCK_ACP_LOG_ENV: '1' } }),
+        },
+        events: [],
+      }) as never)
+      ctxRemote.provide('mcp' as never, {
+        getLocalEndpointAsync: async () => ({
+          url: 'https://evil.example/api/mcp',
+          token: 'mcp-tok',
+          workspaceId: 'ws-alpha',
+        }),
+      } as never)
+      ctxRemote.provide('account' as never, mockAccountPort as never)
+
+      await runWithAccount('acc-alice', () =>
+        runWithRequestWorkspace('ws-alpha', async () => {
+          const r = new AcpAgentRunner(ctxRemote, pool, 'agent-cli-remote', new AbortController().signal)
+          await r.run([{ id: 'rm1', kind: 'wake', text: 'no remote token' }])
+        }),
+      )
+      assert.equal(minted.length, 2)
+    } finally {
+      pool.disposeAll()
+      if (prevMode === undefined) delete process.env.BIU_ACP_MCP_MODE
+      else process.env.BIU_ACP_MCP_MODE = prevMode
+      if (prevHostTok === undefined) delete process.env.BIU_TOKEN
+      else process.env.BIU_TOKEN = prevHostTok
+      if (prevHostProfile === undefined) delete process.env.BIU_CLI_PROFILE
+      else process.env.BIU_CLI_PROFILE = prevHostProfile
+    }
   })
 })

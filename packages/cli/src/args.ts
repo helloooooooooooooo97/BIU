@@ -54,6 +54,13 @@ export const FLAG_SPECS: Record<string, FlagSpec> = {
   password: { kind: 'string' },
   // profiles
   auto: { kind: 'boolean' },
+  // notify
+  body: { kind: 'string' },
+  level: { kind: 'string' },
+  channel: { kind: 'string' },
+  kind: { kind: 'string' },
+  href: { kind: 'string' },
+  duration: { kind: 'string' },
 }
 
 const ALIAS_TO_NAME: Record<string, string> = (() => {

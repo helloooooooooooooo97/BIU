@@ -1,5 +1,6 @@
 export {
   ACP_PRESETS,
+  ACP_SCRUBBED_BIU_ENV_KEYS,
   buildAcpConfigFromPreset,
   buildAcpProcessEnv,
   findAcpPreset,
@@ -40,9 +41,13 @@ export {
 } from '../handoff.ts'
 
 export {
+  ACP_CLI_TOKEN_TTL_MS,
   AcpAgentRunner,
   AcpSessionPool,
   extractAcpModelCatalog,
+  resolveAcpBiuMcpMode,
+  type AcpBiuMcpMode,
+  type AcpCliEnvResolution,
   type AcpModelCatalog,
   type AcpModelOption,
 } from './runner.ts'

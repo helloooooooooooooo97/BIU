@@ -6,7 +6,7 @@ import { getHttpPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-run
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
-import { registerNoticeTools } from './notices-tools.ts'
+import { dispatchNotice, registerNoticeTools } from './notices-tools.ts'
 
 export type NoticeToastLevel = 'info' | 'success' | 'warning' | 'error'
 
@@ -59,6 +59,19 @@ export class NoticesService extends Service {
       inner.http.route('POST', '/api/db/notices/read-all', async (route: { send: (status: number, body: unknown) => void }) => {
         route.send(200, { ok: true, marked: await this.markAllReadAsync() })
       })
+      inner.http.route(
+        'POST',
+        '/api/db/notices/notify',
+        async (route: { json: () => Promise<unknown>; send: (status: number, body: unknown) => void }) => {
+          try {
+            const raw = await route.json()
+            const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+            route.send(200, await dispatchNotice(this, body))
+          } catch (error) {
+            route.send(400, { error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      )
     })
   }
 

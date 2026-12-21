@@ -208,6 +208,16 @@ export interface CliSyncPayload {
   event?: string
 }
 
+export interface NotifyPayload {
+  title: string
+  body?: string
+  level?: 'info' | 'success' | 'warning' | 'error'
+  channel?: 'both' | 'toast' | 'inbox'
+  kind?: 'system' | 'task' | 'session' | 'channel'
+  href?: string
+  durationMs?: number
+}
+
 /** Thin HTTP client over the BIU Host REST surface (`/api/db/*`, `/api/agents/*`, `/api/account/*`). */
 export class BiuClient {
   readonly host: string
@@ -338,6 +348,13 @@ export class BiuClient {
 
   dbAction(path: string, action: string, args?: Record<string, unknown>) {
     return this.post<unknown>('/api/db/action', { path, action, ...(args && Object.keys(args).length ? { args } : {}) })
+  }
+
+  notify(payload: NotifyPayload) {
+    return this.post<{ ok: boolean; id?: string; channel?: string; level?: string; noticeId?: string }>(
+      '/api/db/notices/notify',
+      payload,
+    )
   }
 
   // ------------------------------------------------------------ terminal plane

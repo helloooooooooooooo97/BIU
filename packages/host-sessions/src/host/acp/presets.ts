@@ -131,15 +131,31 @@ export function buildAcpConfigFromPreset(presetId: string): SessionAcpConfig | n
   }
 }
 
+/** Inherited BIU CLI credential/context env keys scrubbed from every ACP subprocess before injecting scoped values. */
+export const ACP_SCRUBBED_BIU_ENV_KEYS = [
+  'BIU_HOST_URL',
+  'BIU_URL',
+  'BIU_TOKEN',
+  'BIU_WORKSPACE_ID',
+  'BIU_CLI_PROFILE',
+  'BIU_AGENT_ID',
+  'BIU_TERMINAL_ID',
+  'BIU_CLI_ID',
+] as const
+
 /**
  * 桌面/Electron 启动时 macOS/Linux 的 PATH 往往缺少 ~/.local/bin、Homebrew、nvm/Node 与常见工具目录。
  * 这里补齐标准用户路径，确保 gemini / agy / opencode / npx 等本机 CLI 能稳定找到。
+ * 同时剥离宿主进程继承的 BIU_* 凭证环境变量，防止越权泄露到 ACP 子进程或模型探测进程。
  */
 export function buildAcpProcessEnv(
   extraEnv?: Record<string, string>,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv }
+  for (const key of ACP_SCRUBBED_BIU_ENV_KEYS) {
+    delete env[key]
+  }
   if (extraEnv) {
     for (const [k, v] of Object.entries(extraEnv)) {
       if (k.trim()) env[k] = v

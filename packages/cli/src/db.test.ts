@@ -161,6 +161,53 @@ describe('biu create / update / delete / action', () => {
     expect(host.find('POST', '/api/db/action')[1]!.body).toEqual({ path: '/pages/p1', action: 'duplicate' })
   })
 
+  it('notify posts to /api/db/notices/notify and validates enum flags', async () => {
+    host.route('POST /api/db/notices/notify', (req) => ({
+      body: { ok: true, id: 'n-1', noticeId: 'n-1', ...(req.body as Record<string, unknown>) },
+    }))
+    const res = await cli([
+      'notify',
+      'Build passed',
+      '--body',
+      'All checks green',
+      '--level',
+      'success',
+      '--channel',
+      'inbox',
+      '--kind',
+      'task',
+      '--href',
+      '/pages/p1',
+      '--duration',
+      '5000',
+      '--json',
+    ])
+    host.routes.clear()
+    expect(res.code).toBe(0)
+    expect(host.find('POST', '/api/db/notices/notify')[0]!.body).toEqual({
+      title: 'Build passed',
+      body: 'All checks green',
+      level: 'success',
+      channel: 'inbox',
+      kind: 'task',
+      href: '/pages/p1',
+      durationMs: 5000,
+    })
+    expect(JSON.parse(res.out)).toMatchObject({ ok: true, noticeId: 'n-1' })
+
+    const badLevel = await cli(['notify', 'Hi', '--level', 'loud'])
+    expect(badLevel.code).toBe(2)
+    expect(badLevel.err).toContain('--level must be one of')
+
+    const badChannel = await cli(['notify', 'Hi', '--channel', 'email'])
+    expect(badChannel.code).toBe(2)
+    expect(badChannel.err).toContain('--channel must be one of')
+
+    const badKind = await cli(['notify', 'Hi', '--kind', 'spam'])
+    expect(badKind.code).toBe(2)
+    expect(badKind.err).toContain('--kind must be one of')
+  })
+
   it('surfaces host errors with exit code 1', async () => {
     host.route('POST /api/db/update', () => ({ status: 403, body: { error: '无权限' } }))
     const res = await cli(['update', '/pages/p1', '--set', 'a=1'])
