@@ -157,6 +157,13 @@ test('embedded ChannelStage renders real IM messages (with PickChip, not raw mar
   // 嵌入态不应重复渲染顶部主频道 header 或右侧悬浮头像轨
   assert.equal(view.queryByTestId('channel-title'), null)
   assert.equal(view.queryByTestId('channel-floating-rail'), null)
+  // 嵌入态 ChatStage 必须走 embed 变体（避免 @layer utilities 的 overflow-y-auto/overscroll-contain 截留滚轮）
+  const embedStage = view.container.querySelector('.chat-stage') as HTMLElement | null
+  assert.ok(embedStage)
+  assert.match(embedStage.className, /\bflex-none\b/)
+  assert.match(embedStage.className, /\boverflow-visible\b/)
+  assert.match(embedStage.className, /\boverscroll-auto\b/)
+  assert.doesNotMatch(embedStage.className, /\bflex-1\b|\boverflow-y-auto\b|\boverscroll-contain\b/)
   // 原文中的 <pick> JSON 不应作为纯文本裸露
   assert.doesNotMatch(view.getByTestId('channel-messages').textContent ?? '', /<pick>/)
 

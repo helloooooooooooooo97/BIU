@@ -503,6 +503,7 @@
 .inspector-split-leaf-stage {
   position: relative;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   min-width: 0;

@@ -112,6 +112,7 @@ export {
   ChatStage,
   ChatDockStack,
   CHAT_STAGE_CENTER,
+  CHAT_STAGE_EMBED,
   CHAT_STAGE_PANE,
   CHAT_DOCK_STACK,
 } from './chat-pane.tsx'
