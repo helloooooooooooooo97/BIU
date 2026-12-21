@@ -48,6 +48,7 @@ const MAX_TOOL_DETAIL_CHARS = 16_000
 const CHUNK_FLUSH_INTERVAL_MS = 60
 const DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000
 const DEFAULT_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 2_500
 const DISK_CACHE_VERSION = 1
 
 export interface AcpSessionPoolOptions {
@@ -57,6 +58,8 @@ export interface AcpSessionPoolOptions {
   cacheFilePath?: string
   /** 磁盘缓存条目的过期 TTL（毫秒），默认 24h */
   diskCacheTtlMs?: number
+  /** cancel 后等待远端 session/prompt 结清的超时（毫秒），默认 2500ms；超时则 dispose 重建 */
+  cancelSettleTimeoutMs?: number
 }
 
 export interface AcpModelOption {
@@ -96,6 +99,12 @@ interface PooledAcpEntry {
   mcpMeta: AcpMcpKeyMeta
   models?: AcpModelCatalog
   lastActiveAt: number
+  /** 当前尚未收到远端 JSON-RPC 响应的 session/prompt 结清 Promise（永不 reject） */
+  inFlightPrompt?: Promise<void>
+  /** 自增回合令牌，用于过滤取消/切换后晚到的 session/update 通知 */
+  turnTokenSeq: number
+  /** 当前活跃回合令牌；0 表示无活跃回合 */
+  activeTurnToken: number
 }
 
 interface TrackedToolCall {
@@ -378,6 +387,41 @@ function normalizeAcpTurnEndReason(stopReason?: string): string {
   return raw
 }
 
+function waitForPromiseWithTimeout(
+  promise: Promise<void>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('cancelled'))
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false
+    const finish = (value: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      resolve(value)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error('cancelled'))
+    }
+    const timer = setTimeout(() => finish(false), Math.max(1, timeoutMs))
+    timer.unref?.()
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    void promise.then(
+      () => finish(true),
+      () => finish(true),
+    )
+  })
+}
+
 export class AcpSessionPool {
   private entries = new Map<string, PooledAcpEntry>()
   private pendingConfigSyncs = new Map<string, Promise<void>>()
@@ -387,6 +431,7 @@ export class AcpSessionPool {
   private catalogProbes = new Map<string, Promise<AcpModelCatalog | null>>()
   private readonly negativeCacheTtlMs: number
   private readonly diskCacheTtlMs: number
+  private readonly cancelSettleTimeoutMs: number
   private readonly cacheFilePath?: string
   private diskLoaded = false
   private diskWriteChain: Promise<void> = Promise.resolve()
@@ -395,7 +440,12 @@ export class AcpSessionPool {
   constructor(options: AcpSessionPoolOptions = {}) {
     this.negativeCacheTtlMs = options.negativeCacheTtlMs ?? DEFAULT_NEGATIVE_CACHE_TTL_MS
     this.diskCacheTtlMs = options.diskCacheTtlMs ?? DEFAULT_DISK_CACHE_TTL_MS
+    this.cancelSettleTimeoutMs = options.cancelSettleTimeoutMs ?? DEFAULT_CANCEL_SETTLE_TIMEOUT_MS
     this.cacheFilePath = options.cacheFilePath?.trim() || undefined
+  }
+
+  getCancelSettleTimeoutMs(): number {
+    return this.cancelSettleTimeoutMs
   }
 
   private ensureDiskCacheLoaded(): void {
@@ -531,7 +581,28 @@ export class AcpSessionPool {
       workspaceId: options?.workspaceId?.trim() ?? '',
     }
     const key = configKey(acp, cwd, mcpMeta)
-    const existing = this.get(agentId)
+    let existing = this.get(agentId)
+    if (existing && existing.key === key && existing.inFlightPrompt) {
+      let settled = false
+      try {
+        settled = await waitForPromiseWithTimeout(existing.inFlightPrompt, this.cancelSettleTimeoutMs, signal)
+      } catch {
+        throw new Error('ACP acquire cancelled')
+      }
+      if (signal?.aborted) {
+        throw new Error('ACP acquire cancelled')
+      }
+      if (!settled) {
+        if (this.entries.get(agentId) === existing) {
+          this.dispose(agentId)
+        } else {
+          existing.client.close()
+        }
+        existing = undefined
+      } else {
+        existing = this.get(agentId)
+      }
+    }
     if (existing && existing.key === key) {
       existing.lastActiveAt = Date.now()
       existing.freshSession = false
@@ -649,6 +720,8 @@ export class AcpSessionPool {
         mcpMeta,
         ...(models ? { models } : {}),
         lastActiveAt: Date.now(),
+        turnTokenSeq: 0,
+        activeTurnToken: 0,
       }
       this.entries.set(agentId, entry)
       return entry
@@ -1043,7 +1116,11 @@ export class AcpAgentRunner implements AgentRunner {
       queueEvent({ type: 'tool/result', id: tracked.id, name: tracked.name, ok, detail })
     }
 
+    const turnToken = ++entry.turnTokenSeq
+    entry.activeTurnToken = turnToken
+
     const handleSessionUpdate = (params: AcpSessionUpdateParams) => {
+      if (entry.activeTurnToken !== turnToken || this.signal.aborted) return
       if (params.sessionId && params.sessionId !== entry.remoteSessionId) return
       const update = params.update
       if (!update || typeof update !== 'object') return
@@ -1166,6 +1243,9 @@ export class AcpAgentRunner implements AgentRunner {
     }
 
     const handlePermissionRequest = async (params: AcpPermissionRequestParams) => {
+      if (entry.activeTurnToken !== turnToken || this.signal.aborted) {
+        return { outcome: 'cancelled' as const }
+      }
       const approvals = this.ctx.get('approvals' as never) as
         | {
             requestExternal?: (
@@ -1205,12 +1285,42 @@ export class AcpAgentRunner implements AgentRunner {
       },
     })
 
+    let cancelTimeout: ReturnType<typeof setTimeout> | null = null
+    let cancelTimedOut = false
+    let promptStarted = false
+
+    const clearCancelTimeout = () => {
+      if (cancelTimeout !== null) {
+        clearTimeout(cancelTimeout)
+        cancelTimeout = null
+      }
+    }
+
     const onAbort = () => {
+      if (entry.activeTurnToken === turnToken) {
+        entry.activeTurnToken = 0
+      }
+      if (!promptStarted) return
       entry.client.cancel(entry.remoteSessionId)
+      if (cancelTimeout === null) {
+        cancelTimeout = setTimeout(() => {
+          cancelTimeout = null
+          cancelTimedOut = true
+          if (this.pool.get(this.agentId) === entry) {
+            this.pool.dispose(this.agentId)
+          } else {
+            entry.client.close()
+          }
+        }, Math.max(1, this.pool.getCancelSettleTimeoutMs()))
+        cancelTimeout.unref?.()
+      }
     }
     this.signal.addEventListener('abort', onAbort, { once: true })
 
     try {
+      if (this.signal.aborted) {
+        throw new Error('cancelled')
+      }
       let handoffPrefix = ''
       if (entry.freshSession && !entry.handoffInjected) {
         handoffPrefix = buildAcpHandoffPrefix({
@@ -1236,9 +1346,32 @@ export class AcpAgentRunner implements AgentRunner {
         }
       }
       const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage, handoffPrefix)
-      const result = await entry.client.prompt({ sessionId: entry.remoteSessionId, prompt: promptBlocks }, this.signal)
+      if (this.signal.aborted) {
+        throw new Error('cancelled')
+      }
+      promptStarted = true
+      // 不把 AbortSignal 传给底层 JSON-RPC request：避免本地立刻删除 pending 并在远端尚未结清本轮时
+      // 复用同一 sessionId 发送下一轮 session/prompt。abort 时通过 session/cancel + 有限超时等待远端结清，
+      // 超时则由 pool.dispose() 销毁并重建进程。
+      const rpcPromise = entry.client.prompt({ sessionId: entry.remoteSessionId, prompt: promptBlocks })
+      const inFlight = rpcPromise.then(
+        () => undefined,
+        () => undefined,
+      )
+      entry.inFlightPrompt = inFlight
+      void inFlight.finally(() => {
+        if (entry.inFlightPrompt === inFlight) {
+          entry.inFlightPrompt = undefined
+        }
+      })
+      const result = await rpcPromise
+      clearCancelTimeout()
       flushChunks()
       await eventChain
+
+      if (this.signal.aborted || cancelTimedOut || normalizeAcpTurnEndReason(result?.stopReason) === 'cancelled') {
+        throw new Error('cancelled')
+      }
 
       if (result?.usage) {
         const inputTokens = Number(result.usage.inputTokens ?? 0) || 0
@@ -1285,9 +1418,10 @@ export class AcpAgentRunner implements AgentRunner {
       reportWorkingState(this.ctx, this.agentId, false)
       return { text: finalText, steps }
     } catch (error) {
+      clearCancelTimeout()
       flushChunks()
       await eventChain
-      if (this.signal.aborted || /cancelled|aborted/i.test(String(error))) {
+      if (this.signal.aborted || cancelTimedOut || /cancelled|aborted/i.test(String(error))) {
         await this.appendMany([
           ...(assistantText.trim() ? [{ type: 'assistant/message' as const, text: assistantText.trim() }] : []),
           { type: 'step/end', turn, step: 0 },
@@ -1299,9 +1433,15 @@ export class AcpAgentRunner implements AgentRunner {
       const msg = `ACP 执行失败：${error instanceof Error ? error.message : String(error)}`
       return this.finishWithError(turn, msg, assistantText, steps)
     } finally {
+      clearCancelTimeout()
       clearChunkTimer()
       this.signal.removeEventListener('abort', onAbort)
-      entry.client.setHandlers({})
+      if (entry.activeTurnToken === turnToken) {
+        entry.activeTurnToken = 0
+      }
+      if (entry.activeTurnToken === 0) {
+        entry.client.setHandlers({})
+      }
     }
   }
 

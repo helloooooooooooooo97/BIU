@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import { DRAFT_DEBOUNCE_MS, readDraftMap, writeDraft } from './composer-helpers.ts'
+import { DRAFT_DEBOUNCE_MS, handleComposerEditorKeyDown, readDraftMap, writeDraft } from './composer-helpers.ts'
 import { useComposerTimers } from './use-composer-timers.ts'
 
 describe('useComposerTimers', () => {
@@ -63,5 +63,46 @@ describe('useComposerTimers', () => {
 
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS)
     assert.equal(readDraftMap()['sess-b'], 'draft B')
+  })
+
+  it('ignores key-repeat Enter events in handleComposerEditorKeyDown without double submitting', () => {
+    let submits = 0
+    const dummyView = { state: { doc: { textContent: '', descendants: () => {} } } } as unknown as Parameters<
+      typeof handleComposerEditorKeyDown
+    >[0]['view']
+
+    const first = new KeyboardEvent('keydown', { key: 'Enter', repeat: false, cancelable: true })
+    const handledFirst = handleComposerEditorKeyDown({
+      view: dummyView,
+      event: first,
+      mentionOpen: false,
+      slashOpen: false,
+      slashHasItems: false,
+      hasPendingImages: false,
+      requestSubmit: () => {
+        submits += 1
+      },
+      popLastImage: () => {},
+    })
+    assert.equal(handledFirst, true)
+    assert.equal(first.defaultPrevented, true)
+    assert.equal(submits, 1)
+
+    const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true })
+    const handledRepeat = handleComposerEditorKeyDown({
+      view: dummyView,
+      event: repeated,
+      mentionOpen: false,
+      slashOpen: false,
+      slashHasItems: false,
+      hasPendingImages: false,
+      requestSubmit: () => {
+        submits += 1
+      },
+      popLastImage: () => {},
+    })
+    assert.equal(handledRepeat, true)
+    assert.equal(repeated.defaultPrevented, true)
+    assert.equal(submits, 1, 'repeated Enter keydown must not call requestSubmit a second time')
   })
 })

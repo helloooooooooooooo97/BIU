@@ -282,7 +282,9 @@ export function handleComposerEditorKeyDown(opts: {
   }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
-    opts.requestSubmit()
+    if (!event.repeat) {
+      opts.requestSubmit()
+    }
     return true
   }
   if ((event.key === 'Backspace' || event.key === 'Delete') && hasPendingImages && hasOnlyEmptyEditorDoc(opts.view)) {

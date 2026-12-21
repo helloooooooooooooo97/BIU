@@ -53,7 +53,7 @@ const rejectHttpMcp = process.env.MOCK_ACP_REJECT_HTTP_MCP === '1';
 
 function recordCall(entry) {
   if (!logFile) return;
-  fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n', 'utf8');
+  fs.appendFileSync(logFile, JSON.stringify({ pid: process.pid, ts: Date.now(), ...entry }) + '\\n', 'utf8');
 }
 
 // 非 JSON 提示行（验证客户端不会崩）
@@ -211,7 +211,36 @@ rl.on('line', (line) => {
   }
 
   if (msg.method === 'session/cancel') {
+    recordCall({ method: 'session/cancel', sessionId: msg.params?.sessionId });
     if (activePrompt) {
+      if (activePrompt.mode === 'hang-cancel') {
+        recordCall({ method: 'cancel_ignored', id: activePrompt.id });
+        return;
+      }
+      if (activePrompt.mode === 'async-cancel') {
+        const cancelSessionId = msg.params?.sessionId;
+        // 模拟真实 ACP CLI 异步处理 session/cancel：先漏出一条晚到的 chunk，再按 sessionId 取消当前活跃回合
+        setTimeout(() => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: cancelSessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LATE_STALE_CHUNK' } },
+            },
+          });
+        }, 40);
+        setTimeout(() => {
+          if (activePrompt && activePrompt.sessionId === cancelSessionId) {
+            clearTimeout(activePrompt.timer);
+            const { id } = activePrompt;
+            activePrompt = null;
+            recordCall({ method: 'cancel_settled', id, sessionId: cancelSessionId });
+            send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } });
+          }
+        }, 120);
+        return;
+      }
       clearTimeout(activePrompt.timer);
       const { id } = activePrompt;
       activePrompt = null;
@@ -223,7 +252,30 @@ rl.on('line', (line) => {
   if (msg.method === 'session/prompt') {
     const { sessionId, prompt } = msg.params;
     const text = (prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\\n');
-    recordCall({ method: 'session/prompt', sessionId, text });
+    recordCall({ method: 'session/prompt', id: msg.id, sessionId, text, overlapped: Boolean(activePrompt) });
+
+    if (text.includes('__RETURN_CANCELLED__')) {
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });
+      return;
+    }
+
+    if (text.includes('__ASYNC_CANCEL__') || text.includes('__HANG_CANCEL__')) {
+      const mode = text.includes('__HANG_CANCEL__') ? 'hang-cancel' : 'async-cancel';
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial...' } },
+        },
+      });
+      const timer = setTimeout(() => {
+        if (activePrompt && activePrompt.id === msg.id) activePrompt = null;
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }, 10_000);
+      activePrompt = { id: msg.id, sessionId, timer, mode };
+      return;
+    }
 
     if (text.includes('__SLOW__')) {
       send({
@@ -235,10 +287,10 @@ rl.on('line', (line) => {
         },
       });
       const timer = setTimeout(() => {
-        activePrompt = null;
+        if (activePrompt && activePrompt.id === msg.id) activePrompt = null;
         send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
       }, 10_000);
-      activePrompt = { id: msg.id, timer };
+      activePrompt = { id: msg.id, sessionId, timer, mode: 'sync' };
       return;
     }
 
@@ -693,6 +745,150 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-cancel', ac.signal)
       setTimeout(() => ac.abort(), 120)
       await assert.rejects(() => runner.run([{ id: 'c1', kind: 'wake', text: '__SLOW__' }]), /cancelled/)
+      const turnEnd = fakeSessions.record.events.findLast((e) => e.type === 'turn/end')
+      assert.equal(turnEnd?.type === 'turn/end' ? turnEnd.reason : '', 'cancelled')
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('waits for async/delayed session/cancel to settle before reusing the session for Turn 2 and filters late session/update chunks', async () => {
+    const asyncLog = join(mockDir, 'acp-async-cancel.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-async-cancel',
+      version: 1,
+      config: {
+        title: 'Async Cancel Agent',
+        runtime: 'acp',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: asyncLog } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const finishedEvents: Array<{ agentId: string; text: string }> = []
+    ctx.on('agent/finished', (p) => finishedEvents.push(p))
+
+    const pool = new AcpSessionPool({ cancelSettleTimeoutMs: 2_000 })
+    try {
+      // Turn 1: async/delayed cancel (120ms) + late stale chunk (40ms)
+      const ac1 = new AbortController()
+      const runner1 = new AcpAgentRunner(ctx, pool, 'agent-acp-async-cancel', ac1.signal)
+      const p1 = runner1.run([{ id: 'ac1', kind: 'wake', text: '__ASYNC_CANCEL__' }])
+
+      // 等 Turn 1 收到首批 partial chunk 后再触发中断（模拟排队消息按回车立即打断）
+      for (let i = 0; i < 100; i += 1) {
+        if (fakeSessions.record.events.some((e) => e.type === 'assistant/chunk' && e.text.includes('partial...'))) break
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      ac1.abort()
+      await assert.rejects(() => p1, /cancelled/)
+
+      // 紧接着跑 Turn 2：必须复用同一活进程与 remoteSessionId，且不被 Turn 1 的延迟 cancel 误杀
+      const ac2 = new AbortController()
+      const runner2 = new AcpAgentRunner(ctx, pool, 'agent-acp-async-cancel', ac2.signal)
+      const turn2 = await runner2.run([{ id: 'ac2', kind: 'wake', text: 'follow-up turn 2' }])
+
+      assert.equal(turn2.text, 'Echo[gemini-sess-1]: follow-up turn 2')
+      assert.equal(pool.size(), 1)
+      assert.equal(finishedEvents.length, 1, 'cancelled Turn 1 must not emit agent/finished')
+      assert.equal(finishedEvents[0]?.text, 'Echo[gemini-sess-1]: follow-up turn 2')
+
+      // 晚到的 LATE_STALE_CHUNK 必须被回合令牌过滤，既不能落进 Turn 1，也不能漏进 Turn 2
+      const allText = fakeSessions.record.events
+        .filter((e) => e.type === 'assistant/chunk' || e.type === 'assistant/message')
+        .map((e) => e.text)
+        .join('\n')
+      assert.ok(!allText.includes('LATE_STALE_CHUNK'), `stale chunk leaked into session events: ${allText}`)
+
+      // 协议层校验：Turn 2 的 session/prompt 严格发生在 Turn 1 cancel_settled 之后，且无重叠、同 PID 复用
+      const calls = await readMockAcpLog(asyncLog)
+      const settleIdx = calls.findIndex((c) => c.method === 'cancel_settled')
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt')
+      const prompt2Idx = calls.findLastIndex((c) => c.method === 'session/prompt')
+      assert.equal(promptCalls.length, 2)
+      assert.ok(settleIdx >= 0 && prompt2Idx > settleIdx, 'Turn 2 prompt must be sent strictly after Turn 1 cancel settles')
+      assert.equal((promptCalls[1] as { overlapped?: boolean }).overlapped, false)
+      assert.equal((promptCalls[0] as { pid?: number }).pid, (promptCalls[1] as { pid?: number }).pid)
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('disposes and rebuilds the ACP process when remote ignores session/cancel beyond cancelSettleTimeoutMs', async () => {
+    const hangLog = join(mockDir, 'acp-hang-cancel.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-hang-cancel',
+      version: 1,
+      config: {
+        title: 'Hang Cancel Agent',
+        runtime: 'acp',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: hangLog } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool({ cancelSettleTimeoutMs: 180 })
+    try {
+      const ac1 = new AbortController()
+      const runner1 = new AcpAgentRunner(ctx, pool, 'agent-acp-hang-cancel', ac1.signal)
+      const p1 = runner1.run([{ id: 'hc1', kind: 'wake', text: '__HANG_CANCEL__' }])
+
+      for (let i = 0; i < 100; i += 1) {
+        if (fakeSessions.record.events.some((e) => e.type === 'assistant/chunk' && e.text.includes('partial...'))) break
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      ac1.abort()
+      await assert.rejects(() => p1, /cancelled/)
+      assert.equal(pool.get('agent-acp-hang-cancel'), undefined, 'timed-out ACP entry must be disposed from pool')
+
+      // Turn 2 自动拉起全新 ACP 进程，不再受卡死的 Turn 1 影响
+      const ac2 = new AbortController()
+      const runner2 = new AcpAgentRunner(ctx, pool, 'agent-acp-hang-cancel', ac2.signal)
+      const turn2 = await runner2.run([{ id: 'hc2', kind: 'wake', text: 'after-timeout-turn-2' }])
+      assert.match(turn2.text, /after-timeout-turn-2/)
+
+      const calls = await readMockAcpLog(hangLog)
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt')
+      assert.equal(promptCalls.length, 2)
+      assert.notEqual(
+        (promptCalls[0] as { pid?: number }).pid,
+        (promptCalls[1] as { pid?: number }).pid,
+        'Turn 2 must run on a newly spawned ACP process after cancel timeout dispose',
+      )
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('handles remote stopReason="cancelled" consistently without writing empty reply or emitting agent/finished', async () => {
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-stop-cancelled',
+      version: 1,
+      config: {
+        title: 'Remote Cancel Agent',
+        runtime: 'acp',
+        acp: mockAcpConfig(),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const finishedEvents: Array<{ agentId: string; text: string }> = []
+    ctx.on('agent/finished', (p) => finishedEvents.push(p))
+
+    const pool = new AcpSessionPool()
+    try {
+      const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-stop-cancelled', new AbortController().signal)
+      await assert.rejects(() => runner.run([{ id: 'rc1', kind: 'wake', text: '__RETURN_CANCELLED__' }]), /cancelled/)
+
+      assert.equal(finishedEvents.length, 0, 'remote stopReason="cancelled" must not emit agent/finished')
+      const assistantMsgs = fakeSessions.record.events.filter((e) => e.type === 'assistant/message')
+      assert.equal(assistantMsgs.length, 0, 'must not append placeholder "（空回复）" on cancelled turn')
       const turnEnd = fakeSessions.record.events.findLast((e) => e.type === 'turn/end')
       assert.equal(turnEnd?.type === 'turn/end' ? turnEnd.reason : '', 'cancelled')
     } finally {

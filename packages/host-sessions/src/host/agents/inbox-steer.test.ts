@@ -622,3 +622,59 @@ test('handle.steer and steerInbox on ACP runtime flush immediately even when ses
   assert.equal(aborted2, true, 'steerInbox on uncached ACP session must flush immediately')
   assert.deepEqual(runs2[1]!.claimed.map((c) => c.text), ['acp-queued'])
 })
+
+test('concurrent handle.flush() calls are guarded against re-entrancy and do not double-abort the next turn', async () => {
+  const ctx = await boot()
+  const g1 = gate()
+  const g2 = gate()
+  const runs: Array<{ text: string; aborted: boolean }> = []
+  ctx.agentLoop.create = ((_cfg: unknown, _id: string, signal: AbortSignal) => ({
+    run: async (claimed: ClaimedInput[]) => {
+      const idx = runs.length
+      const entry = { text: claimed.map((c) => c.text).join('+'), aborted: false }
+      runs.push(entry)
+      if (idx === 0) {
+        await g1.promise
+        entry.aborted = signal.aborted
+        if (signal.aborted) throw new Error('cancelled')
+      } else if (idx === 1) {
+        signal.addEventListener('abort', () => {
+          entry.aborted = true
+          g2.release()
+        })
+        await g2.promise
+        if (signal.aborted) throw new Error('cancelled')
+      }
+      return { text: `reply:${entry.text}`, steps: [] }
+    },
+  })) as unknown as typeof ctx.agentLoop.create
+
+  const agent = await ctx.agents.create()
+  void agent.send('turn-1', { wait: false })
+  await waitFor(() => ctx.agents.isBusy(agent.agentId))
+
+  await agent.send('wake-a', { wait: false })
+  // 模拟连续两次重入 flush（例如回车抖动 / 并发 steer + flush）
+  const f1 = agent.flush({ wait: false })
+  const f2 = agent.flush({ wait: false })
+  const f3 = agent.flush({ wait: true })
+
+  // 先放开正在取消中的 Turn 1
+  g1.release()
+  const [r1, r2] = await Promise.all([f1, f2])
+  assert.equal(r1.flushed, true)
+  assert.equal(r2.flushed, false, 're-entrant flush must be ignored while first flush is in progress')
+
+  await waitFor(() => runs.length === 2)
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(runs[0]!.aborted, true)
+  assert.equal(runs[1]!.text, 'wake-a')
+  assert.equal(runs[1]!.aborted, false, 'Turn 2 must NOT be aborted by re-entrant flush')
+
+  g2.release()
+  const r3 = await f3
+  assert.equal(r3.flushed, false)
+  await waitFor(() => !ctx.agents.isBusy(agent.agentId))
+  assert.equal(runs.length, 2)
+  assert.equal(runs[1]!.aborted, false)
+})

@@ -1366,3 +1366,120 @@ test('POST /api/agents/:id/engine switches engine atomically via AgentEngineCoor
     await ctx.fiber.dispose()
   }
 })
+
+test('POST /api/agents/:id/inbox/steer when idle with >=2 queued wakes starts Turn A without double-flushing or aborting it', async () => {
+  const ctx = new Context()
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  ctx.provide('llm' as never)
+  ctx.set('llm' as never, {} as never)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+
+  const stubChat = {
+    activateAccount: async () => {},
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as unknown as ChatService
+  registerChatHttpRoutes(ctx, stubChat)
+
+  const gate = () => {
+    let release!: () => void
+    const promise = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { promise, release }
+  }
+  const g0 = gate()
+  const gA = gate()
+  const runs: Array<{ text: string; aborted: boolean }> = []
+  ctx.agentLoop.create = ((_cfg: unknown, _id: string, signal: AbortSignal) => ({
+    run: async (claimed: Array<{ text: string }>) => {
+      const idx = runs.length
+      const entry = { text: claimed.map((c) => c.text).join('+'), aborted: false }
+      runs.push(entry)
+      if (idx === 0) {
+        signal.addEventListener('abort', () => {
+          entry.aborted = true
+          g0.release()
+        })
+        await g0.promise
+        if (signal.aborted) throw new Error('cancelled')
+      } else if (idx === 1) {
+        signal.addEventListener('abort', () => {
+          entry.aborted = true
+          gA.release()
+        })
+        await gA.promise
+        if (signal.aborted) throw new Error('cancelled')
+      }
+      return { text: `ok:${entry.text}`, steps: [] }
+    },
+  })) as unknown as typeof ctx.agentLoop.create
+
+  try {
+    const rec = await ctx.sessions.create('agent-steer-idle-multi-wake')
+    const agent = await ctx.agents.create(rec.id)
+
+    // 先起一轮并排队两条消息，再取消当前轮 -> 空闲但 inbox 残留 [wake-1, inject-2]
+    void agent.send('turn-0', { wait: false })
+    for (let i = 0; i < 100 && !ctx.agents.isBusy(rec.id); i += 1) await new Promise((r) => setTimeout(r, 10))
+    await agent.send('wake-1', { wait: false })
+    await agent.send('wake-2', { wait: false })
+    agent.cancel()
+    for (let i = 0; i < 100 && ctx.agents.isBusy(rec.id); i += 1) await new Promise((r) => setTimeout(r, 10))
+
+    assert.equal(ctx.agents.isBusy(rec.id), false)
+    const rows = ctx.agents.listInbox(rec.id)
+    assert.equal(rows.length, 2)
+    // 对第二条调用 POST /api/agents/:id/inbox/steer：会将其置顶升级为 wake，队列变为 [wake-2, wake-1]
+    // steerInbox 启动 Turn A (wake-2) 后 inbox 仍剩 [wake-1]，路由绝不能再补一次 flush 把刚起的 Turn A abort 掉
+    let status = 0
+    let body: { ok?: boolean; steered?: boolean; inbox?: Array<{ text: string }> } = {}
+    await routes.get('POST /api/agents/:id/inbox/steer')!({
+      params: { id: rec.id },
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => ({ id: rows[1]!.id }),
+      bytes: async () => Buffer.alloc(0),
+      send: (s: number, b: unknown) => {
+        status = s
+        body = (b ?? {}) as typeof body
+      },
+    } as never)
+
+    assert.equal(status, 200)
+    assert.equal(body.ok, true)
+    assert.equal(body.steered, true)
+    assert.deepEqual(
+      (body.inbox ?? []).map((row) => row.text),
+      ['wake-1'],
+    )
+
+    await new Promise((r) => setTimeout(r, 25))
+    assert.equal(runs.length, 2)
+    assert.equal(runs[1]!.text, 'wake-2')
+    assert.equal(runs[1]!.aborted, false, 'Turn A started by idle steerInbox must NOT be aborted by a second flush')
+
+    // 放开 Turn A，Turn B (wake-1) 随后自然顺序跑完
+    gA.release()
+    for (let i = 0; i < 100 && (runs.length < 3 || ctx.agents.isBusy(rec.id)); i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.equal(runs.length, 3)
+    assert.equal(runs[1]!.aborted, false)
+    assert.equal(runs[2]!.text, 'wake-1')
+    assert.equal(runs[2]!.aborted, false)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

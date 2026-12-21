@@ -1330,8 +1330,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!steered && itemId) {
       return route.send(404, { error: 'unknown inbox item', agentId: id, inbox: ctx.agents.listInbox(id) })
     }
-    // 空闲时 steerInbox 已启动消费；若队列仍未清空则补一次 flush 确保响应返回最新队列态
-    if (steered && !wasBusy && ctx.agents.listInbox(id).length > 0) {
+    // 空闲时 steerInbox 已启动消费；仅在尚未进入运行态且队列非空时补一次 flush，
+    // 避免空闲且有 ≥2 条 wake 时把刚启动的第一回合（Turn A）立刻 abort 掉。
+    if (steered && !wasBusy && !ctx.agents.isBusy(id) && ctx.agents.listInbox(id).length > 0) {
       await runWithPromptLocale(requestLocale, () => agent.flush({ wait: false })).catch(() => undefined)
     }
     route.send(200, {
