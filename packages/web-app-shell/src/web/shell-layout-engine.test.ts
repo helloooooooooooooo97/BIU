@@ -5,6 +5,11 @@ import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
+  LAYOUT_PHASE_EVENT as CLIENT_LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT as CLIENT_SPLIT_RESIZE_END_EVENT,
+  onAppEvent,
+} from '@biu/web-client/app-events'
+import {
   LAYOUT_PHASE_EVENT,
   LayoutPhaseController,
   SPLIT_RESIZE_END_EVENT,
@@ -137,6 +142,36 @@ describe('LayoutPhaseController', () => {
       controller.dispose()
       window.removeEventListener(LAYOUT_PHASE_EVENT, onPhase)
       window.removeEventListener(SPLIT_RESIZE_END_EVENT, onResizeEnd)
+    }
+  })
+
+  test('publishes biu:layout-phase and biu:split-resize-end through @biu/web-client/app-events onAppEvent', () => {
+    const raf = installFakeRaf()
+    const controller = new LayoutPhaseController()
+    const phases: LayoutPhase[] = []
+    let splitResizeEnds = 0
+
+    expect(LAYOUT_PHASE_EVENT).toBe(CLIENT_LAYOUT_PHASE_EVENT)
+    expect(SPLIT_RESIZE_END_EVENT).toBe(CLIENT_SPLIT_RESIZE_END_EVENT)
+
+    const offPhase = onAppEvent(LAYOUT_PHASE_EVENT, (detail) => {
+      phases.push(detail.phase)
+    })
+    const offResizeEnd = onAppEvent(SPLIT_RESIZE_END_EVENT, () => {
+      splitResizeEnds += 1
+    })
+
+    try {
+      controller.begin('column')
+      controller.end('column')
+      raf.flushNext()
+
+      expect(phases).toEqual(['dragging', 'settled', 'idle'])
+      expect(splitResizeEnds).toBe(1)
+    } finally {
+      controller.dispose()
+      offPhase()
+      offResizeEnd()
     }
   })
 })
@@ -418,6 +453,14 @@ describe('CSS zero-animation and strict resize containment invariants', () => {
     expect(sidebarCss).not.toMatch(/\.app-side-bar\.is-entering/)
     expect(styleCss).not.toMatch(/@keyframes\s+biu-inspector-in/)
     expect(styleCss).not.toMatch(/animation:\s*biu-inspector-in/)
+
+    // No transition: rule in sidebar.css animates layout-triggering width, min-width, or padding
+    const sidebarTransitions = [...sidebarCss.matchAll(/transition\s*:\s*([^;]+);/g)].map((m) => m[1])
+    expect(sidebarTransitions.length).toBeGreaterThan(0)
+    for (const value of sidebarTransitions) {
+      expect(value).not.toMatch(/(?:^|[\s,])(?:min-)?width\b/i)
+      expect(value).not.toMatch(/(?:^|[\s,])padding\b/i)
+    }
 
     // Strict containment across column drag, window resize, and internal split drag
     for (const css of [styleCss, workbenchCss]) {

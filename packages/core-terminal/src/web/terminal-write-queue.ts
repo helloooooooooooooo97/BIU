@@ -1,9 +1,15 @@
-export type LayoutPhase = 'idle' | 'dragging' | 'settled'
+import {
+  LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT,
+  onAppEvent,
+  type LayoutPhase,
+} from '@biu/web-client/app-events'
 
-export const LAYOUT_PHASE_EVENT = 'biu:layout-phase'
-export const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end'
+export { LAYOUT_PHASE_EVENT, SPLIT_RESIZE_END_EVENT, type LayoutPhase }
+
 export const RESIZING_LAYOUT_SELECTOR = '.is-resizing, .is-split-resizing, .is-window-resizing'
 export const DEFAULT_WRITE_BUDGET_BYTES = 64 * 1024
+export const DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024
 
 export type TerminalWriteChunk = string | Uint8Array
 
@@ -15,6 +21,7 @@ export interface TerminalWritable {
 export interface TerminalWriteQueueOptions {
   container?: Element | null
   maxBytesPerFrame?: number
+  maxQueuedBytes?: number
   isFrozen?: () => boolean
 }
 
@@ -24,8 +31,7 @@ let currentLayoutPhase: LayoutPhase = 'idle'
 let layoutWindowListenersAttached = false
 const layoutPhaseListeners = new Set<LayoutPhaseListener>()
 
-function handleLayoutPhaseEvent(event: Event): void {
-  const detail = (event as CustomEvent<{ phase?: unknown }>).detail
+function handleLayoutPhaseDetail(detail: { phase?: unknown } | undefined): void {
   const phase = detail?.phase
   if (phase !== 'idle' && phase !== 'dragging' && phase !== 'settled') return
   currentLayoutPhase = phase
@@ -47,8 +53,12 @@ function ensureLayoutPhaseListeners(): void {
   if (layoutWindowListenersAttached) return
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
   layoutWindowListenersAttached = true
-  window.addEventListener(LAYOUT_PHASE_EVENT, handleLayoutPhaseEvent)
-  window.addEventListener(SPLIT_RESIZE_END_EVENT, handleSplitResizeEndEvent)
+  onAppEvent(LAYOUT_PHASE_EVENT, (detail) => {
+    handleLayoutPhaseDetail(detail)
+  })
+  onAppEvent(SPLIT_RESIZE_END_EVENT, () => {
+    handleSplitResizeEndEvent()
+  })
 }
 
 export function getCurrentLayoutPhase(): LayoutPhase {
@@ -123,6 +133,38 @@ function sliceStringSafe(str: string, maxUnits: number): [string, string] {
   return [str.slice(0, end), str.slice(end)]
 }
 
+function sliceUtf8TailSafe(bytes: Uint8Array, maxBytes: number): Uint8Array {
+  if (bytes.byteLength <= maxBytes) return bytes
+  let start = bytes.byteLength - maxBytes
+  // Advance past UTF-8 continuation bytes (10xxxxxx) so the kept tail starts on a code-point boundary.
+  let steps = 0
+  while (start < bytes.byteLength && steps < 4 && (bytes[start]! & 0xc0) === 0x80) {
+    start += 1
+    steps += 1
+  }
+  if (start >= bytes.byteLength) return EMPTY_BYTES
+  return bytes.subarray(start)
+}
+
+function sliceStringTailSafe(str: string, maxUnits: number): string {
+  if (str.length <= maxUnits) return str
+  let start = str.length - maxUnits
+  // Avoid starting on a trailing low surrogate (0xDC00..0xDFFF) of a UTF-16 surrogate pair.
+  if (start < str.length) {
+    const firstCode = str.charCodeAt(start)
+    if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
+      start += 1
+    }
+  }
+  return start >= str.length ? '' : str.slice(start)
+}
+
+function sliceChunkTailSafe(chunk: TerminalWriteChunk, maxBytes: number): TerminalWriteChunk {
+  return typeof chunk === 'string'
+    ? sliceStringTailSafe(chunk, maxBytes)
+    : sliceUtf8TailSafe(chunk, maxBytes)
+}
+
 function scheduleAnimationFrame(cb: () => void): { id: number; kind: 'raf' | 'timeout' } {
   if (typeof requestAnimationFrame === 'function') {
     return { id: requestAnimationFrame(cb), kind: 'raf' }
@@ -147,11 +189,13 @@ export class TerminalWriteQueue {
   private readonly terminal: TerminalWritable
   private readonly container: Element | null
   private readonly maxBytesPerFrame: number
+  private readonly maxQueuedBytes: number
   private readonly customIsFrozen?: () => boolean
 
   private queue: TerminalWriteChunk[] = []
   private head = 0
   private queuedBytes = 0
+  private droppedByteCount = 0
   private pendingFrame: { id: number; kind: 'raf' | 'timeout' } | null = null
   private inFlight = false
   private generation = 0
@@ -163,6 +207,11 @@ export class TerminalWriteQueue {
     this.container = options.container ?? null
     const rawBudget = options.maxBytesPerFrame ?? DEFAULT_WRITE_BUDGET_BYTES
     this.maxBytesPerFrame = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.floor(rawBudget) : DEFAULT_WRITE_BUDGET_BYTES
+    const rawMaxQueued = options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES
+    this.maxQueuedBytes =
+      Number.isFinite(rawMaxQueued) && rawMaxQueued > 0
+        ? Math.floor(rawMaxQueued)
+        : DEFAULT_MAX_QUEUED_BYTES
     this.customIsFrozen = options.isFrozen
     this.unsubscribePhase = subscribeLayoutPhase((phase) => {
       if (phase !== 'dragging') {
@@ -173,6 +222,10 @@ export class TerminalWriteQueue {
 
   get pendingBytes(): number {
     return this.queuedBytes
+  }
+
+  get droppedBytes(): number {
+    return this.droppedByteCount
   }
 
   get pendingChunks(): number {
@@ -194,6 +247,9 @@ export class TerminalWriteQueue {
     if (size <= 0) return
     this.queue.push(chunk)
     this.queuedBytes += size
+    if (this.queuedBytes > this.maxQueuedBytes) {
+      this.evictToHighWater()
+    }
     if (!this.inFlight && !this.isFrozen()) {
       this.scheduleFlush()
     }
@@ -210,6 +266,7 @@ export class TerminalWriteQueue {
     this.queue.length = 0
     this.head = 0
     this.queuedBytes = 0
+    this.droppedByteCount = 0
     this.generation += 1
     this.inFlight = false
     this.cancelPendingFrame()
@@ -229,6 +286,37 @@ export class TerminalWriteQueue {
     this.clear()
     this.unsubscribePhase?.()
     this.unsubscribePhase = null
+  }
+
+  private evictToHighWater(): void {
+    while (this.queuedBytes > this.maxQueuedBytes && this.head < this.queue.length) {
+      const first = this.queue[this.head]!
+      const firstSize = chunkByteLength(first)
+      const isLastRemainingChunk = this.head + 1 === this.queue.length
+
+      if (!isLastRemainingChunk) {
+        this.queue[this.head] = ''
+        this.head += 1
+        this.queuedBytes = Math.max(0, this.queuedBytes - firstSize)
+        this.droppedByteCount += firstSize
+        continue
+      }
+
+      const kept = sliceChunkTailSafe(first, this.maxQueuedBytes)
+      const keptSize = chunkByteLength(kept)
+      this.droppedByteCount += firstSize - keptSize
+      if (keptSize > 0) {
+        this.queue[this.head] = kept
+        this.queuedBytes = keptSize
+      } else {
+        this.queue[this.head] = ''
+        this.head += 1
+        this.queuedBytes = 0
+      }
+      break
+    }
+
+    this.compactQueue()
   }
 
   private cancelPendingFrame(): void {

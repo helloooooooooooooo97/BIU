@@ -467,7 +467,7 @@ html.dark .fsdb-views {
   opacity: 0;
   cursor: pointer;
   line-height: 0;
-  transition: width 150ms ease, opacity 150ms ease, background-color 120ms ease, color 120ms ease;
+  transition: opacity 150ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 :is(.chat-sidebar-popover, .fsdb-views) .chat-session-row-delete svg,
@@ -580,7 +580,7 @@ html.dark .fsdb-views {
   opacity: 0;
   cursor: pointer;
   line-height: 0;
-  transition: width 150ms ease, opacity 150ms ease, background-color 120ms ease, color 120ms ease;
+  transition: opacity 150ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-add svg {
@@ -613,7 +613,7 @@ html.dark .fsdb-views {
   color: var(--biu-color-icon-muted);
   opacity: 0;
   line-height: 0;
-  transition: width 150ms ease, opacity 150ms ease;
+  transition: opacity 150ms ease;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-trail-icon svg {
@@ -814,7 +814,7 @@ html.dark .fsdb-views {
   font-weight: var(--biu-font-weight-medium);
   line-height: 0;
   opacity: 0;
-  transition: width 150ms ease, min-width 150ms ease, padding 150ms ease, opacity 150ms ease;
+  transition: opacity 150ms ease;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-section-head:hover .sidebar-chat-count,

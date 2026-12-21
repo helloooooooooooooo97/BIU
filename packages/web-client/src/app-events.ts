@@ -82,6 +82,15 @@ export interface WorkbenchRenameTabEventDetail {
   label: string
 }
 
+export type LayoutPhase = 'idle' | 'dragging' | 'settled'
+
+export interface LayoutPhaseEventDetail {
+  phase: LayoutPhase
+}
+
+export const LAYOUT_PHASE_EVENT = 'biu:layout-phase' as const
+export const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end' as const
+
 export interface ShellLayoutEventDetail {
   left?: number
   inspector?: number
@@ -170,6 +179,7 @@ export interface BiuEventMap {
   'biu:focus-terminal-tab': { paneId: string }
   'biu:release-terminal-takeover': { agentId: string; paneId?: string }
   'biu:terminal-session-exit': TerminalSessionExitEventDetail
+  'biu:layout-phase': LayoutPhaseEventDetail
   'biu:split-resize-end': undefined
 
   // Shell & sidebar chrome
