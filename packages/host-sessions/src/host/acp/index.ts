@@ -32,14 +32,19 @@ export {
 } from './protocol.ts'
 
 export {
-  AcpAgentRunner,
-  AcpSessionPool,
   buildAcpHandoffPrefix,
   buildCliRemoteSessionPatch,
   buildTerminalAgentHandoff,
-  extractAcpModelCatalog,
   findAcpRemoteSessionForCli,
+  type TerminalAgentHandoffResult,
+} from '../handoff.ts'
+
+export {
+  AcpAgentRunner,
+  AcpSessionPool,
+  extractAcpModelCatalog,
   type AcpModelCatalog,
   type AcpModelOption,
-  type TerminalAgentHandoffResult,
 } from './runner.ts'
+
+export { ACP_RUNTIME_CAPABILITIES, AcpRuntimeService } from './runtime.ts'

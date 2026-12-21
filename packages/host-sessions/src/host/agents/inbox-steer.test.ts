@@ -397,8 +397,8 @@ test('evictIdle and trimIdleToCapacity mark evicted LiveAgent disposed and call 
   try {
     const ctx = await boot()
     const disposedAcp: string[] = []
-    const origDisposeAcp = ctx.agentLoop.disposeAcpSession.bind(ctx.agentLoop)
-    ctx.agentLoop.disposeAcpSession = (id: string) => {
+    const origDisposeAcp = ctx.acpRuntime.disposeSession.bind(ctx.acpRuntime)
+    ctx.acpRuntime.disposeSession = (id: string) => {
       disposedAcp.push(id)
       return origDisposeAcp(id)
     }

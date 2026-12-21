@@ -8,6 +8,7 @@ import {
   type AgentToolMode,
 } from '@biu/host-tools'
 import type { SessionAcpConfig, SessionRecord } from '@biu/types/session'
+import { readAgentStateSnapshot } from './chat-runtime.ts'
 
 const PLAN_MODE_CONTROL_PREFIXES = ['context_compact_'] as const
 
@@ -143,18 +144,29 @@ export function registerChatInspectorRoutes(
       'title' in resolved.effective && typeof resolved.effective.title === 'string'
         ? resolved.effective.title
         : record.config?.title ?? null
+    const acpRuntime =
+      typeof ctx.get === 'function'
+        ? (ctx.get('acpRuntime' as never) as {
+            getModels?: (agentId: string, fallbackAcp?: SessionAcpConfig) => unknown
+          } | undefined)
+        : undefined
     const loop =
       typeof ctx.get === 'function'
         ? (ctx.get('agentLoop' as never) as {
             getAcpModels?: (agentId: string, fallbackAcp?: SessionAcpConfig) => unknown
           } | undefined)
         : undefined
-    const acpModels = loop?.getAcpModels?.(id, record.config?.acp) ?? null
+    const acpModels = acpRuntime?.getModels?.(id, record.config?.acp) ?? loop?.getAcpModels?.(id, record.config?.acp) ?? null
+    const agentState = readAgentStateSnapshot(ctx, id, {
+      config: record.config,
+      events: record.events,
+    })
     const body: Record<string, unknown> = {
       agentId: id,
       title,
       agentMode: mode,
       extraTools: pinnedExtras,
+      agentState,
       defaults: resolved.defaults,
       config: resolved.config ?? null,
       effective: resolved.effective,

@@ -18,10 +18,14 @@ import {
 import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
   formatAcpCommandLine,
+  isAgentStateActive,
+  isErrorTurnEndReason,
   isSessionCompactPoint,
   nameFromSessionMascot,
   normalizeSessionConfig,
   parseAcpCommandLine,
+  type AgentActivityState,
+  type HostAgentStateSnapshot,
   type MessageSender,
   type SessionAcpConfig,
   type SessionConfig,
@@ -58,42 +62,8 @@ type SessionRecordLike = {
   project?: { path?: string; name?: string } | null
 }
 
-export type SessionActivityState = 'idle' | 'working' | 'waiting' | 'review' | 'error'
-
-const NON_ERROR_TURN_END_REASONS = new Set(['complete', 'end_turn', 'done', 'empty', 'stop'])
-const ERROR_TURN_END_REASONS = new Set([
-  'error',
-  'llm-error',
-  'failed',
-  'cancelled',
-  'canceled',
-  'aborted',
-  'rate_limit',
-  'rate-limit',
-  'interrupted',
-  'timeout',
-  'max-steps',
-  'max_steps',
-  'tool-loop-detected',
-  'host-restart',
-])
-
-export function isErrorTurnEndReason(reason?: string | null): boolean {
-  if (typeof reason !== 'string') return false
-  const normalized = reason.trim().toLowerCase()
-  if (!normalized) return false
-  if (NON_ERROR_TURN_END_REASONS.has(normalized)) return false
-  if (ERROR_TURN_END_REASONS.has(normalized)) return true
-  return (
-    normalized.includes('error') ||
-    normalized.includes('fail') ||
-    normalized.includes('cancel') ||
-    normalized.includes('abort') ||
-    normalized.includes('rate_limit') ||
-    normalized.includes('rate-limit') ||
-    normalized.includes('interrupt')
-  )
-}
+export type SessionActivityState = AgentActivityState
+export { isErrorTurnEndReason }
 
 export function computeSessionActivityState(input: {
   waitingApprovals?: number
@@ -119,6 +89,10 @@ export function computeSessionActivityState(input: {
 }
 
 type SessionLiveActivityHooks = {
+  getAgentState?: (
+    id: string,
+    hints?: { config?: SessionConfig; lastTurnEndedAt?: number; lastTurnEndReason?: string },
+  ) => HostAgentStateSnapshot | undefined
   isBusy?: (id: string) => boolean
   waitingApprovals?: (id: string) => number
   getLastTurnEnd?: (id: string) => { endedAt: number; reason?: string } | undefined
@@ -142,6 +116,10 @@ type SessionsLike = {
   create?: (opts?: { id?: string; title?: string; config?: SessionConfig }) => Promise<{ id: string }>
   require?: (id: string) => Promise<SessionRecordLike>
   setProject?: (id: string, project: { path: string } | null) => Promise<unknown>
+  getAgentState?: (
+    id: string,
+    hints?: { config?: SessionConfig; lastTurnEndedAt?: number; lastTurnEndReason?: string },
+  ) => HostAgentStateSnapshot | undefined
   isBusy?: (id: string) => boolean
   waitingApprovals?: (id: string) => number
   getLastTurnEnd?: (id: string) => { endedAt: number; reason?: string } | undefined
@@ -178,19 +156,45 @@ function sessionCreatedAt(row: SessionSummary) {
 
 function applyLiveActivityFields(record: DbRecord, hooks?: SessionLiveActivityHooks): DbRecord {
   const id = String(record.id ?? '')
+  const fallbackEndedAt =
+    typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) && record.lastTurnEndedAt > 0
+      ? record.lastTurnEndedAt
+      : undefined
+  const fallbackEndReason =
+    typeof record.lastTurnEndReason === 'string' && record.lastTurnEndReason.trim()
+      ? record.lastTurnEndReason.trim()
+      : undefined
+
+  const snapshot = id
+    ? hooks?.getAgentState?.(id, {
+        lastTurnEndedAt: fallbackEndedAt,
+        lastTurnEndReason: fallbackEndReason,
+      })
+    : undefined
+
+  if (snapshot) {
+    const active = isAgentStateActive(snapshot.state)
+    const reviewedAt = hooks?.getReviewedAt?.(id)
+    const activityState: SessionActivityState =
+      snapshot.state === 'idle' &&
+      reviewedAt !== undefined &&
+      snapshot.lastTurnEndedAt !== undefined &&
+      snapshot.lastTurnEndedAt > reviewedAt
+        ? 'review'
+        : snapshot.state
+    const next: DbRecord = { ...record, activityState, agentState: snapshot }
+    if (!active && snapshot.lastTurnEndedAt) next.lastTurnEndedAt = snapshot.lastTurnEndedAt
+    else delete next.lastTurnEndedAt
+    if (!active && snapshot.lastTurnEndReason) next.lastTurnEndReason = snapshot.lastTurnEndReason
+    else delete next.lastTurnEndReason
+    return next
+  }
+
   const waitingApprovals = id ? Number(hooks?.waitingApprovals?.(id) ?? 0) : 0
   const busy = Boolean(id && hooks?.isBusy?.(id))
   const trackedEnd = !busy && id ? hooks?.getLastTurnEnd?.(id) : undefined
-  const rawEndedAt =
-    trackedEnd?.endedAt ??
-    (typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) && record.lastTurnEndedAt > 0
-      ? record.lastTurnEndedAt
-      : undefined)
-  const rawEndReason =
-    trackedEnd?.reason ??
-    (typeof record.lastTurnEndReason === 'string' && record.lastTurnEndReason.trim()
-      ? record.lastTurnEndReason.trim()
-      : undefined)
+  const rawEndedAt = trackedEnd?.endedAt ?? fallbackEndedAt
+  const rawEndReason = trackedEnd?.reason ?? fallbackEndReason
   const reviewedAt = id ? hooks?.getReviewedAt?.(id) : undefined
   const activityState = computeSessionActivityState({
     waitingApprovals,
@@ -301,7 +305,16 @@ function recentMessages(events: SessionEvent[], limit = 12) {
   return out.reverse()
 }
 
-function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; textLimit?: number; busy?: boolean; inboxPending?: number }) {
+function sessionProgress(
+  record: SessionRecordLike,
+  opts: {
+    afterSeq?: number
+    textLimit?: number
+    agentState?: HostAgentStateSnapshot
+    busy?: boolean
+    inboxPending?: number
+  },
+) {
   const textLimit = Math.min(2000, Math.max(80, opts.textLimit ?? 600))
   const afterSeq = opts.afterSeq == null || !Number.isFinite(opts.afterSeq) ? undefined : opts.afterSeq
   let turn: number | null = null
@@ -349,11 +362,14 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
   }
   if (assistantText.length > textLimit) assistantText = `${assistantText.slice(0, textLimit)}…`
   const newest = record.events.at(-1)
-  const busy = opts.busy == null ? openTurn : Boolean(opts.busy)
+  const state = opts.agentState?.state ?? ((opts.busy ?? openTurn) ? 'working' : 'idle')
+  const active = isAgentStateActive(state)
   return {
-    status: busy ? 'running' : 'idle',
+    state,
+    status: active ? 'running' : 'idle',
+    ...(opts.agentState ? { agentState: opts.agentState } : {}),
     turn,
-    step,
+    step: opts.agentState?.step ?? step,
     ...(reason ? { reason } : {}),
     lastTool,
     assistantText,
@@ -1028,9 +1044,13 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (!sessions.require) throw new Error('session inspect unavailable')
           const record = await sessions.require(id)
           const limit = Math.min(40, Math.max(1, Number(args?.limit) || 12))
+          const agentState = sessions.getAgentState?.(id, { config: record.config ?? undefined })
+          const active = agentState ? isAgentStateActive(agentState.state) : Boolean(sessions.isBusy?.(id))
           return {
             id: record.id,
-            status: sessions.isBusy?.(id) ? 'running' : 'idle',
+            state: agentState?.state ?? (active ? 'working' : 'idle'),
+            status: active ? 'running' : 'idle',
+            ...(agentState ? { agentState } : {}),
             title: record.config?.title,
             config: record.config ?? null,
             project: record.project ?? null,
@@ -1098,12 +1118,14 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         run: async (id, _record, args) => {
           if (!sessions.require) throw new Error('session progress unavailable')
           const record = await sessions.require(id)
+          const agentState = sessions.getAgentState?.(id, { config: record.config ?? undefined })
           return {
             agentId: record.id,
             ...sessionProgress(record, {
               afterSeq: args?.afterSeq == null ? undefined : Number(args.afterSeq),
               textLimit: args?.textLimit == null ? undefined : Number(args.textLimit),
-              busy: sessions.isBusy?.(id),
+              agentState,
+              busy: agentState ? isAgentStateActive(agentState.state) : sessions.isBusy?.(id),
               inboxPending: sessions.inboxPending?.(id),
             }),
           }

@@ -1,7 +1,15 @@
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
-import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
-import type { InboxKind, SessionGoal, SessionRuntime } from '@biu/types/session'
+import type {
+  AgentHandle,
+  AgentRuntimeAdapter,
+  AgentSendOptions,
+  AgentTurn,
+  ClaimedInput,
+  RuntimeCapabilities,
+  RuntimeDispatchInput,
+} from '@biu/types/agent-loop'
+import type { AgentRuntimeKind, InboxKind, SessionGoal } from '@biu/types/session'
 import { currentAgentId } from '../session-scope.ts'
 import { isVisionArtifactUrl } from '../artifacts.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
@@ -16,6 +24,7 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { bindObservability, getAccountPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { AgentEngineCoordinator } from '../engine/index.ts'
 import {
   continuationPrompt,
   decideGoalContinuation,
@@ -26,7 +35,7 @@ import {
 } from './goal.ts'
 import { currentPromptLocale, normalizePromptLocale, runWithPromptLocale, type PromptLocale } from './system-prompt.ts'
 
-export type { AgentTurn, AgentSendOptions, AgentHandle, LlmConfig }
+export type { AgentTurn, AgentSendOptions, AgentHandle, AgentRuntimeAdapter, RuntimeCapabilities, RuntimeDispatchInput, LlmConfig }
 
 export type InboxRow = {
   id: string
@@ -34,17 +43,13 @@ export type InboxRow = {
   text: string
 }
 
-export interface ExternalCliTurnDelivery {
-  agentId: string
-  text: string
-  wait: boolean
-  sender?: AgentSendOptions['sender']
-  images?: AgentSendOptions['images']
-}
-
-export interface ExternalCliAgentBridge {
-  isTakenOver(agentId: string): boolean
-  deliver(input: ExternalCliTurnDelivery): Promise<AgentTurn>
+export const NATIVE_RUNTIME_CAPABILITIES: RuntimeCapabilities = {
+  supportsMidTurnSteer: true,
+  supportsGoalAutoContinue: true,
+  supportsCloudDistributed: true,
+  supportsPrePostStepHooks: true,
+  supportsLiveUiContext: true,
+  ownsExternalQueue: false,
 }
 
 interface TurnWaiter {
@@ -74,7 +79,6 @@ interface LiveAgent {
   accountId?: string
   workspaceId?: string
   lastLocale?: PromptLocale
-  runtime?: SessionRuntime
 }
 
 const AGENT_SWEEP_INTERVAL_MS = 5 * 60_000
@@ -110,11 +114,33 @@ function nextInboxId() {
 export class AgentsService extends Service {
   private lives = new Map<string, LiveAgent>()
   private creating = new Map<string, Promise<AgentHandle>>()
-  private readonly externalCliBridges = new Set<ExternalCliAgentBridge>()
+  private readonly runtimeAdapters = new Map<AgentRuntimeKind, AgentRuntimeAdapter>()
+  private readonly nativeAdapter: AgentRuntimeAdapter
   private llm: LlmConfig = { provider: 'deepseek', apiKey: '', model: 'deepseek-chat' }
 
   constructor(ctx: Context) {
     super(ctx, 'agents')
+    this.nativeAdapter = {
+      kind: 'native',
+      capabilities: NATIVE_RUNTIME_CAPABILITIES,
+      owns: () => true,
+      dispatch: async () => {
+        throw new Error('native runtime dispatches through AgentsService inbox scheduler')
+      },
+      cancel: async (agentId) => this.cancelLiveTurn(agentId),
+      release: async (agentId) => {
+        this.cancelLiveTurn(agentId)
+        await this.waitIdle(agentId)
+      },
+    }
+    this.runtimeAdapters.set('native', this.nativeAdapter)
+    const acpRuntime =
+      typeof ctx.get === 'function'
+        ? (ctx.get('acpRuntime' as never) as { createAdapter?: () => AgentRuntimeAdapter } | undefined)
+        : undefined
+    if (acpRuntime?.createAdapter) {
+      this.runtimeAdapters.set('acp', acpRuntime.createAdapter())
+    }
     ctx.effect(() => {
       const offRevoked = ctx.on('tenant/revoked', (payload) => {
         this.disposeForTenant(payload.accountId, payload.workspaceId)
@@ -229,7 +255,7 @@ export class AgentsService extends Service {
         live.disposed = true
         live.restartWhenIdle = false
         this.lives.delete(id)
-        this.ctx.agentLoop?.disposeAcpSession?.(id)
+        void this.getRuntimeAdapter('acp')?.release(id, { reason: 'idle eviction' }).catch(() => undefined)
         evicted += 1
       }
     }
@@ -240,26 +266,79 @@ export class AgentsService extends Service {
     this.llm = llm
   }
 
-  registerExternalCliBridge(bridge: ExternalCliAgentBridge): () => void {
-    this.externalCliBridges.add(bridge)
+  registerRuntimeAdapter(adapter: AgentRuntimeAdapter): () => void {
+    this.runtimeAdapters.set(adapter.kind, adapter)
     return () => {
-      this.externalCliBridges.delete(bridge)
-    }
-  }
-
-  private findExternalCliBridge(agentId: string): ExternalCliAgentBridge | undefined {
-    for (const bridge of this.externalCliBridges) {
-      try {
-        if (bridge.isTakenOver(agentId)) return bridge
-      } catch {
-        /* isolate external CLI bridge errors */
+      if (this.runtimeAdapters.get(adapter.kind) === adapter) {
+        this.runtimeAdapters.delete(adapter.kind)
       }
     }
-    return undefined
   }
 
-  isExternallyTakenOver(agentId: string): boolean {
-    return Boolean(this.findExternalCliBridge(agentId))
+  getRuntimeAdapter(kind: AgentRuntimeKind): AgentRuntimeAdapter | undefined {
+    return this.runtimeAdapters.get(kind)
+  }
+
+  /** Resolve the active runtime adapter for an agent (terminal-cli > acp > native). */
+  resolveAdapter(agentId: string): AgentRuntimeAdapter {
+    const terminal = this.runtimeAdapters.get('terminal-cli')
+    if (terminal) {
+      try {
+        if (terminal.owns(agentId)) return terminal
+      } catch {
+        /* isolate adapter ownership errors */
+      }
+    }
+    const acp = this.runtimeAdapters.get('acp')
+    if (acp) {
+      try {
+        if (acp.owns(agentId)) return acp
+      } catch {
+        /* isolate adapter ownership errors */
+      }
+    }
+    return this.runtimeAdapters.get('native') ?? this.nativeAdapter
+  }
+
+  /** Cancel an in-memory Native/ACP live turn if running. */
+  cancelLiveTurn(agentId: string): boolean {
+    const live = this.lives.get(agentId)
+    if (!live) return false
+    const wasRunning = Boolean(live.running || live.flushing)
+    live.restartWhenIdle = false
+    for (const item of live.inbox) {
+      if (!item.waiter) continue
+      const w = item.waiter
+      item.waiter = undefined
+      w.resolve({ text: '', steps: [] })
+    }
+    live.abort.abort()
+    return wasRunning
+  }
+
+  /** Cancel active execution across whichever runtime currently owns the agent. */
+  async cancelAgent(agentId: string): Promise<boolean> {
+    const adapter = this.resolveAdapter(agentId)
+    if (adapter.capabilities.ownsExternalQueue) {
+      const liveCancelled = this.cancelLiveTurn(agentId)
+      try {
+        const extCancelled = Boolean(await adapter.cancel(agentId))
+        return liveCancelled || extCancelled
+      } catch {
+        return liveCancelled
+      }
+    }
+    return this.cancelLiveTurn(agentId)
+  }
+
+  private reportWorking(agentId: string, working: boolean, step?: number): void {
+    const stateSvc =
+      typeof this.ctx.get === 'function'
+        ? (this.ctx.get('agentState' as never) as
+            | { reportWorking?: (id: string, busy: boolean, opts?: { step?: number }) => void }
+            | undefined)
+        : undefined
+    stateSvc?.reportWorking?.(agentId, working, typeof step === 'number' ? { step } : undefined)
   }
 
   private resolveLlm(agentId: string): LlmConfig {
@@ -288,23 +367,13 @@ export class AgentsService extends Service {
     }
   }
 
-  private resolveRuntime(agentId: string, live: LiveAgent): SessionRuntime | undefined {
-    const peeked = this.ctx.sessions.peek(agentId)
-    if (peeked) {
-      live.runtime = peeked.config?.runtime
-      return live.runtime
-    }
-    return live.runtime
-  }
-
-  private refreshUncachedRuntimeAndFlushIfAcp(agentId: string, live: LiveAgent, itemId?: string) {
-    if (this.ctx.sessions.peek(agentId) || live.runtime === 'acp') return
+  private refreshUncachedAdapterAndFlushIfNonSteerable(agentId: string, live: LiveAgent, itemId?: string) {
+    if (this.ctx.sessions.peek(agentId)) return
     void this.ctx.sessions
       .get(agentId)
       .then((rec) => {
         if (!rec || live.disposed || this.lives.get(agentId) !== live) return
-        live.runtime = rec.config?.runtime
-        if (live.runtime !== 'acp' || live.inbox.length === 0) return
+        if (this.resolveAdapter(agentId).capabilities.supportsMidTurnSteer || live.inbox.length === 0) return
         if (itemId) {
           if (live.inbox.some((row) => (row.id ?? '') === itemId)) {
             this.steerInbox(agentId, itemId)
@@ -367,12 +436,12 @@ export class AgentsService extends Service {
   steerInbox(agentId: string, itemId?: string) {
     const live = this.lives.get(agentId)
     if (!live || live.disposed || live.inbox.length === 0) return false
-    const isAcpRuntime = this.resolveRuntime(agentId, live) === 'acp'
+    const canMidTurnSteer = this.resolveAdapter(agentId).capabilities.supportsMidTurnSteer
     if (itemId) {
       const idx = live.inbox.findIndex((row) => (row.id ?? '') === itemId)
       if (idx < 0) return false
       const target = live.inbox[idx]!
-      const shouldFlushNow = !live.running || isAcpRuntime || target.kind === 'steer'
+      const shouldFlushNow = !live.running || !canMidTurnSteer || target.kind === 'steer'
       if (shouldFlushNow) {
         if (idx > 0) {
           live.inbox.splice(idx, 1)
@@ -385,11 +454,11 @@ export class AgentsService extends Service {
       }
       target.kind = 'steer'
       this.emitInbox(agentId)
-      this.refreshUncachedRuntimeAndFlushIfAcp(agentId, live, itemId)
+      this.refreshUncachedAdapterAndFlushIfNonSteerable(agentId, live, itemId)
       return true
     }
     const allSteering = live.inbox.every((row) => row.kind === 'steer')
-    if (!live.running || isAcpRuntime || allSteering) {
+    if (!live.running || !canMidTurnSteer || allSteering) {
       live.inbox[0]!.kind = 'wake'
       this.emitInbox(agentId)
       void live.handle.flush({ wait: false }).catch(() => undefined)
@@ -399,7 +468,7 @@ export class AgentsService extends Service {
       row.kind = 'steer'
     }
     this.emitInbox(agentId)
-    this.refreshUncachedRuntimeAndFlushIfAcp(agentId, live)
+    this.refreshUncachedAdapterAndFlushIfNonSteerable(agentId, live)
     return true
   }
 
@@ -418,7 +487,7 @@ export class AgentsService extends Service {
       live.disposed = true
       live.restartWhenIdle = false
       this.lives.delete(id)
-      this.ctx.agentLoop?.disposeAcpSession?.(id)
+      void this.getRuntimeAdapter('acp')?.release(id, { reason: 'capacity eviction' }).catch(() => undefined)
       evicted += 1
     }
     return evicted
@@ -449,7 +518,7 @@ export class AgentsService extends Service {
   }
 
   private async createLocked(id: string): Promise<AgentHandle> {
-    const initialSession = (await this.ctx.sessions.get(id)) ?? (await this.ctx.sessions.create(id))
+    await this.ctx.sessions.get(id) ?? (await this.ctx.sessions.create(id))
     const existing = this.lives.get(id)
     if (existing && !existing.disposed) {
       this.touchLive(id, existing)
@@ -473,7 +542,6 @@ export class AgentsService extends Service {
       lastActiveAt: Date.now(),
       accountId: currentAccountId().trim() || tenant?.accountId || undefined,
       workspaceId: currentRequestWorkspaceId().trim() || tenant?.workspaceId || undefined,
-      runtime: initialSession.config?.runtime,
     }
 
     const settleWaitersResolve = (waiters: TurnWaiter[], turn: AgentTurn) => {
@@ -556,13 +624,6 @@ export class AgentsService extends Service {
             accumulatedSteps = []
           }
           try {
-            const peeked = this.ctx.sessions.peek(id)
-            if (peeked) {
-              live.runtime = peeked.config?.runtime
-            } else {
-              const loaded = await this.ctx.sessions.get(id)
-              if (loaded) live.runtime = loaded.config?.runtime
-            }
             const inheritedChain =
               (
                 [...claimed].reverse().find((item) => Boolean(item.callChain)) as
@@ -662,7 +723,7 @@ export class AgentsService extends Service {
           if (live.running === running) {
             live.running = undefined
             this.notifyWorkspaceAgentsChanged()
-            this.ctx.emit('agent/status', { agentId: id, status: 'idle' })
+            this.reportWorking(id, false)
             if (live.disposed || this.lives.get(id) !== live) {
               live.restartWhenIdle = false
               resolvePendingInboxWaiters(live.inbox)
@@ -696,7 +757,7 @@ export class AgentsService extends Service {
         })
       live.running = running
       this.notifyWorkspaceAgentsChanged()
-      this.ctx.emit('agent/status', { agentId: id, status: 'running', step: 0 })
+      this.reportWorking(id, true, 0)
       if (!wait) {
         void running.catch(() => undefined)
         return Promise.resolve({ text: '', steps: [] })
@@ -788,14 +849,19 @@ export class AgentsService extends Service {
         const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const wait = opts?.wait !== false
-        const cliBridge = this.findExternalCliBridge(id)
-        if (cliBridge) {
-          return await cliBridge.deliver({
-            agentId: id,
+        const adapter = this.resolveAdapter(id)
+        if (adapter.capabilities.ownsExternalQueue) {
+          return await adapter.dispatch(id, {
             text: trimmed || '（图片）',
+            kind: 'wake',
             wait,
+            ...(extraTools.length ? { extraTools } : {}),
             ...(opts?.sender ? { sender: opts.sender } : {}),
             ...(images ? { images } : {}),
+            ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
+            ...(opts?.locale ? { locale: opts.locale } : {}),
+            ...(parentTraceId ? { parentTraceId } : {}),
+            ...(clientRoute ? { clientRoute } : {}),
           })
         }
         const activeCallChain = currentAgentCallChain()
@@ -844,15 +910,15 @@ export class AgentsService extends Service {
         return turnPromise ?? { text: '', steps: [] }
       },
       inject: (text: string, opts?: AgentSendOptions) => {
-        const cliBridge = this.findExternalCliBridge(id)
-        if (cliBridge) {
+        const adapter = this.resolveAdapter(id)
+        if (adapter.capabilities.ownsExternalQueue) {
           const trimmed = text.trim()
           const images = sanitizeImages(opts?.images)
           if (!trimmed && !images?.length) return
-          void cliBridge
-            .deliver({
-              agentId: id,
+          void adapter
+            .dispatch(id, {
               text: trimmed || '（图片）',
+              kind: 'inject',
               wait: false,
               ...(opts?.sender ? { sender: opts.sender } : {}),
               ...(images ? { images } : {}),
@@ -864,20 +930,21 @@ export class AgentsService extends Service {
       },
       steer: (text: string, opts?: AgentSendOptions) => {
         if (live.disposed) return
-        const cliBridge = this.findExternalCliBridge(id)
-        if (cliBridge) {
+        const adapter = this.resolveAdapter(id)
+        if (adapter.capabilities.ownsExternalQueue) {
           const trimmed = text.trim()
           const images = sanitizeImages(opts?.images)
           if (!trimmed && !images?.length) return
-          void cliBridge
-            .deliver({
-              agentId: id,
-              text: trimmed || '（图片）',
-              wait: false,
-              ...(opts?.sender ? { sender: opts.sender } : {}),
-              ...(images ? { images } : {}),
-            })
-            .catch(() => undefined)
+          const payload: RuntimeDispatchInput = {
+            text: trimmed || '（图片）',
+            kind: 'steer',
+            wait: false,
+            ...(opts?.sender ? { sender: opts.sender } : {}),
+            ...(images ? { images } : {}),
+          }
+          void Promise.resolve(adapter.steer ? adapter.steer(id, payload) : adapter.dispatch(id, payload)).catch(
+            () => undefined,
+          )
           return
         }
         // 空闲（或刚好收尾）时没有步间可插：退化成普通 send，不让 steer 搁浅。
@@ -887,26 +954,26 @@ export class AgentsService extends Service {
         }
         const item = queueSideInput('steer', text, opts)
         if (!item) return
-        // ACP 引擎没有步间 drainMidTurn 钩子：走 steerInbox 立即置顶为 wake 并 flush，避免在回合中途静默卡死。
-        if (this.resolveRuntime(id, live) === 'acp') {
+        // 不支持步间 drainMidTurn 钩子的 runtime：走 steerInbox 立即置顶为 wake 并 flush，避免在回合中途静默卡死。
+        if (!adapter.capabilities.supportsMidTurnSteer) {
           this.steerInbox(id, item.id)
         } else {
-          this.refreshUncachedRuntimeAndFlushIfAcp(id, live, item.id)
+          this.refreshUncachedAdapterAndFlushIfNonSteerable(id, live, item.id)
         }
       },
       flush: async (opts?: { wait?: boolean }) => {
         const wait = opts?.wait !== false
         if (live.disposed || live.inbox.length === 0) return { flushed: false }
-        const cliBridge = this.findExternalCliBridge(id)
-        if (cliBridge) {
+        const adapter = this.resolveAdapter(id)
+        if (adapter.capabilities.ownsExternalQueue) {
           const drained = live.inbox.splice(0, live.inbox.length)
           this.emitInbox(id)
           let lastResult: AgentTurn = { text: '', steps: [] }
           for (const item of drained) {
             try {
-              const turn = await cliBridge.deliver({
-                agentId: id,
+              const turn = await adapter.dispatch(id, {
                 text: item.text,
+                kind: item.kind,
                 wait: wait || Boolean(item.waiter),
                 ...(item.sender ? { sender: item.sender } : {}),
                 ...(item.images ? { images: item.images } : {}),
@@ -956,6 +1023,17 @@ export class AgentsService extends Service {
         live.restartWhenIdle = false
         resolvePendingInboxWaiters(live.inbox)
         live.abort.abort()
+        const adapter = this.resolveAdapter(id)
+        if (adapter.capabilities.ownsExternalQueue) {
+          try {
+            const res = adapter.cancel(id)
+            if (res && typeof res.catch === 'function') {
+              void res.catch(() => undefined)
+            }
+          } catch {
+            /* isolate external runtime cancel errors */
+          }
+        }
       },
       dispose: () => {
         const wasDisposed = Boolean(live.disposed)
@@ -965,7 +1043,6 @@ export class AgentsService extends Service {
         live.inbox.length = 0
         live.abort.abort()
         if (this.lives.get(id) === live) this.lives.delete(id)
-        this.ctx.agentLoop?.disposeAcpSession?.(id)
         this.notifyWorkspaceAgentsChanged()
         this.ctx.emit('agent/inbox', { agentId: id, inbox: [] })
         if (!wasDisposed) this.ctx.emit('agent/disposed', { agentId: id })
@@ -1145,6 +1222,9 @@ export const inject = ['agentLoop', 'sessions', 'tools']
 export function apply(ctx: Context) {
   const run = () => {
     const agents = new AgentsService(ctx)
+    if (!ctx.get('engineCoordinator' as never)) {
+      new AgentEngineCoordinator(ctx)
+    }
     // 无循环依赖地把"按 session 取 AgentHandle"的能力装进 SessionsService：
     // agents 依赖 sessions（单向）；反向派工能力通过 sessions.installAgentFactory 回调注入。
     ctx.sessions.installAgentFactory((id) => agents.create(id))

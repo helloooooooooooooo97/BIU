@@ -91,6 +91,7 @@ export class TerminalCliMessageBridge {
   private readonly activeWaiters = new Map<string, ActiveWaiter>()
   private readonly draining = new Set<string>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly cancelEpochs = new Map<string, number>()
 
   private readonly now: () => number
   private readonly submitDelayMs: number
@@ -238,6 +239,19 @@ export class TerminalCliMessageBridge {
     })
   }
 
+  async cancel(agentId: string): Promise<boolean> {
+    const cleanAgent = agentId?.trim()
+    if (!cleanAgent) return false
+    const binding = this.bindingsByAgent.get(cleanAgent)
+    if (!binding) return false
+    this.abortPendingForAgent(cleanAgent, 'external CLI turn cancelled')
+    try {
+      return Boolean(await this.deps.writePty(binding.terminalSessionId, '\x03'))
+    } catch {
+      return false
+    }
+  }
+
   disposeAll(): void {
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
@@ -249,6 +263,7 @@ export class TerminalCliMessageBridge {
     this.lastUserInputByTerminal.clear()
     this.queues.clear()
     this.draining.clear()
+    this.cancelEpochs.clear()
   }
 
   private clearTimer(agentId: string): void {
@@ -270,6 +285,7 @@ export class TerminalCliMessageBridge {
   }
 
   private abortPendingForAgent(agentId: string, reason: string): void {
+    this.cancelEpochs.set(agentId, (this.cancelEpochs.get(agentId) ?? 0) + 1)
     this.clearTimer(agentId)
     const err = new Error(reason)
     const active = this.activeWaiters.get(agentId)
@@ -339,23 +355,36 @@ export class TerminalCliMessageBridge {
       this.activeWaiters.set(agentId, waiter)
     }
 
+    const epoch = this.cancelEpochs.get(agentId) ?? 0
     let ok = false
+    let cancelledDuringWrite = false
     try {
       const pasted = `${BRACKETED_PASTE_START}${next.input.text}${BRACKETED_PASTE_END}`
       const wrotePaste = await this.deps.writePty(binding.terminalSessionId, pasted)
-      if (wrotePaste) {
+      if ((this.cancelEpochs.get(agentId) ?? 0) !== epoch) {
+        cancelledDuringWrite = true
+      } else if (wrotePaste) {
         if (this.submitDelayMs > 0) {
           await new Promise<void>((r) => {
             const t = setTimeout(r, this.submitDelayMs)
             t.unref?.()
           })
         }
-        ok = Boolean(await this.deps.writePty(binding.terminalSessionId, '\r'))
+        if ((this.cancelEpochs.get(agentId) ?? 0) !== epoch) {
+          cancelledDuringWrite = true
+        } else {
+          ok = Boolean(await this.deps.writePty(binding.terminalSessionId, '\r'))
+        }
       }
     } catch {
       ok = false
     } finally {
       this.draining.delete(agentId)
+    }
+
+    if (cancelledDuringWrite || (this.cancelEpochs.get(agentId) ?? 0) !== epoch) {
+      if (!next.input.wait) next.resolve({ text: '', steps: [] })
+      return
     }
 
     if (!ok) {

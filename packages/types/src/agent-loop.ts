@@ -1,4 +1,10 @@
-import type { InboxKind, MessageSender, LiveUiContext, SessionConfig } from './session/index.ts'
+import type {
+  AgentRuntimeKind,
+  InboxKind,
+  LiveUiContext,
+  MessageSender,
+  SessionConfig,
+} from './session/index.ts'
 
 export interface AgentTurn {
   text: string
@@ -74,4 +80,43 @@ export interface AgentRunOptions {
 
 export interface AgentRunner {
   run(claimed: ClaimedInput[], opts?: AgentRunOptions): Promise<AgentTurn>
+}
+
+export interface RuntimeCapabilities {
+  supportsMidTurnSteer: boolean
+  supportsGoalAutoContinue: boolean
+  supportsCloudDistributed: boolean
+  supportsPrePostStepHooks: boolean
+  supportsLiveUiContext: boolean
+  ownsExternalQueue: boolean
+}
+
+export interface RuntimeDispatchInput {
+  text: string
+  kind: InboxKind
+  wait: boolean
+  extraTools?: string[]
+  sender?: MessageSender
+  images?: AgentSendOptions['images']
+  liveContext?: LiveUiContext
+  locale?: string | null
+  parentTraceId?: string
+  clientRoute?: string
+}
+
+export interface AgentRuntimeAdapter {
+  readonly kind: AgentRuntimeKind
+  readonly capabilities: RuntimeCapabilities
+  /** Whether this adapter currently owns execution for the given agent. */
+  owns(agentId: string): boolean
+  /** Dispatch a turn or message to this runtime. */
+  dispatch(agentId: string, input: RuntimeDispatchInput): Promise<AgentTurn>
+  /** Steer an in-progress turn if supported (or deliver to external runtime). */
+  steer?(agentId: string, input: RuntimeDispatchInput): void | Promise<void>
+  /** Cancel the active execution (Native abort / ACP cancel / Terminal Ctrl+C). */
+  cancel(agentId: string): Promise<boolean>
+  /** Release and clean up resources for the agent (engine switch / agent disposal). */
+  release(agentId: string, opts?: { flush?: boolean; reason?: string }): Promise<void>
+  /** React to session config changes (e.g. ACP hot-swap model/configOptions). */
+  onConfigChanged?(agentId: string, prev: SessionConfig | undefined, next: SessionConfig | undefined): Promise<void>
 }

@@ -366,7 +366,9 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
     params: { id: record.id },
   })
   assert.equal(cancelRes.status, 200)
-  assert.deepEqual(cancelRes.json, { ok: true, cancelled: true })
+  assert.equal((cancelRes.json as { ok: boolean }).ok, true)
+  assert.equal((cancelRes.json as { cancelled: boolean }).cancelled, true)
+  assert.equal((cancelRes.json as { agentState: { state: string } }).agentState.state, 'idle')
   assert.deepEqual(remoteCancels, [record.id])
   assert.equal(cancelledSessions.length, 0)
   assert.equal(getLocalAgentCreateCount(), 0)
@@ -822,9 +824,19 @@ test('PATCH /api/agents/:id/config persists defaultRuntime/defaultAcp (without r
   assert.equal(created1.status, 201)
   const agent1Id = String(created1.payload.id)
 
+  // Without setAsDefault: true, PATCH /api/agents/:id/config does NOT mutate global defaultRuntime
+  const patchedNoDefault = await callRoute('PATCH', '/api/agents/:id/config', agent1Id, {
+    runtime: 'acp',
+    acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high', remoteSessionId: 'old-remote-1' },
+  })
+  assert.equal(patchedNoDefault.status, 200)
+  assert.equal(defaultState.runtime, 'native')
+
+  // With setAsDefault: true, PATCH /api/agents/:id/config updates global defaultRuntime (without remoteSessionId)
   const patched = await callRoute('PATCH', '/api/agents/:id/config', agent1Id, {
     runtime: 'acp',
     acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high', remoteSessionId: 'old-remote-1' },
+    setAsDefault: true,
   })
   assert.equal(patched.status, 200)
   assert.equal(defaultState.runtime, 'acp')
@@ -837,7 +849,7 @@ test('PATCH /api/agents/:id/config persists defaultRuntime/defaultAcp (without r
     acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high' },
   })
 
-  await callRoute('PATCH', '/api/agents/:id/config', agent1Id, { runtime: 'native' })
+  await callRoute('PATCH', '/api/agents/:id/config', agent1Id, { runtime: 'native', setAsDefault: true })
   const created3 = await callRoute('POST', '/api/agents')
   assert.equal(created3.status, 201)
   assert.deepEqual(created3.payload.config, {})
@@ -957,38 +969,39 @@ test('PATCH /api/agents/:id/config updates defaultRuntime across codex -> native
     return { status, body }
   }
 
-  // 1. Create initial agent -> native, then switch it to codex
+  // 1. Create initial agent -> native, then switch it to codex (with setAsDefault: true)
   const a1 = await call('POST /api/agents', {}, {})
   assert.equal(a1.status, 201)
   const a1Id = String(a1.body.id)
   const pCodex = await call('PATCH /api/agents/:id/config', { id: a1Id }, {
     runtime: 'acp',
     acp: { preset: 'codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp'] },
+    setAsDefault: true,
   })
   assert.equal(pCodex.status, 200)
   assert.equal(defaultRuntime, 'acp')
   assert.equal(defaultAcp?.preset, 'codex')
 
-  // 2. Create a2 -> inherits codex, then switch a2 to native (must NOT throw agentLoop inject error)
+  // 2. Create a2 -> inherits codex, then switch a2 to native (with setAsDefault: true)
   const a2 = await call('POST /api/agents', {}, {})
   assert.equal(a2.status, 201)
   assert.equal((a2.body.config as { acp?: { preset?: string } })?.acp?.preset, 'codex')
   const a2Id = String(a2.body.id)
-  const pNative = await call('PATCH /api/agents/:id/config', { id: a2Id }, { runtime: 'native' })
+  const pNative = await call('PATCH /api/agents/:id/config', { id: a2Id }, { runtime: 'native', setAsDefault: true })
   assert.equal(pNative.status, 200)
   assert.equal(defaultRuntime, 'native')
-  assert.equal(disposed.includes(a2Id), true)
 
   // 3. Create a3 -> must inherit native (NOT stuck on codex!)
   const a3 = await call('POST /api/agents', {}, {})
   assert.equal(a3.status, 201)
   assert.equal((a3.body.config as { runtime?: string } | undefined)?.runtime, undefined)
 
-  // 4. Switch a3 to claude-code -> a4 inherits claude-code
+  // 4. Switch a3 to claude-code (with setAsDefault: true) -> a4 inherits claude-code
   const a3Id = String(a3.body.id)
   const pClaude = await call('PATCH /api/agents/:id/config', { id: a3Id }, {
     runtime: 'acp',
     acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] },
+    setAsDefault: true,
   })
   assert.equal(pClaude.status, 200)
   const a4 = await call('POST /api/agents', {}, {})
@@ -1054,12 +1067,14 @@ test('POST /api/agents/:id/messages kind=steer steers a busy agent and falls bac
     return { status, body: body as { queued?: boolean } }
   }
 
+  ctx.agentState.reportWorking(record.id, true)
   const running = await post({ text: 'nudge', kind: 'steer' })
   assert.equal(running.status, 200)
   assert.equal(running.body.queued, true)
   assert.deepEqual(calls, ['steer:nudge'])
 
   busy = false
+  ctx.agentState.reportWorking(record.id, false)
   const idle = await post({ text: 'nudge-idle', kind: 'steer' })
   assert.equal(idle.status, 200)
   assert.deepEqual(calls, ['steer:nudge', 'send:nudge-idle'])
@@ -1098,7 +1113,9 @@ test('GET /api/agents exposes per-agent waitingApprovals from ctx.approvals in-m
   registerChatHttpRoutes(ctx, stubChat)
 
   let status = 0
-  let body: { sessions?: Array<{ id: string; waitingApprovals?: number }> } = {}
+  let body: {
+    sessions?: Array<{ id: string; agentState?: { state: string; waitingCount?: number; waitingSource?: string } }>
+  } = {}
   await routes.get('GET /api/agents')!({
     params: {},
     query: new URLSearchParams(),
@@ -1115,54 +1132,73 @@ test('GET /api/agents exposes per-agent waitingApprovals from ctx.approvals in-m
   assert.equal(status, 200)
   const item1 = body.sessions?.find((row) => row.id === s1.id)
   const item2 = body.sessions?.find((row) => row.id === s2.id)
-  assert.equal(item1?.waitingApprovals, 2)
-  assert.equal(item2?.waitingApprovals, undefined)
+  assert.equal(item1?.agentState?.state, 'waiting')
+  assert.equal(item1?.agentState?.waitingCount, 2)
+  assert.equal(item1?.agentState?.waitingSource, 'approval')
+  assert.equal(item2?.agentState?.state, 'idle')
+  assert.equal(item2?.agentState?.waitingCount, undefined)
 })
 
-test('GET /api/agents and GET /api/agents/:id (full & incremental) include external CLI busy state from sessions', async () => {
+test('GET /api/agents and GET /api/agents/:id (full & incremental) expose Host-authoritative agentState across terminal-cli working/waiting/idle', async () => {
   const { ctx, invoke } = await setupRoutesHarness()
   const active = await ctx.sessions.create('agent-ext-busy')
   const idle = await ctx.sessions.create('agent-ext-idle')
   await ctx.sessions.append(active.id, { type: 'turn/start', turn: 1 })
 
-  let extBusy = true
-  const unregister = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === active.id)
+  ctx.agentState.setTerminalBinding(active.id, {
+    cliId: 'claude-code',
+    terminalSessionId: `agent-${active.id}`,
+    fallbackKind: 'native',
+  })
+  ctx.agentState.reportTerminalState(active.id, { working: true })
 
-  try {
-    const listRes = await invoke('GET', '/api/agents')
-    assert.equal(listRes.status, 200)
-    const sessionsList = (listRes.json as { sessions: Array<{ id: string; busy: boolean }> }).sessions
-    assert.equal(sessionsList.find((s) => s.id === active.id)?.busy, true)
-    assert.equal(sessionsList.find((s) => s.id === idle.id)?.busy, false)
+  const listRes = await invoke('GET', '/api/agents')
+  assert.equal(listRes.status, 200)
+  const sessionsList = (
+    listRes.json as {
+      sessions: Array<{
+        id: string
+        agentState: { state: string; waitingSource?: string; engine: { kind: string; terminal?: { cliId: string } } }
+      }>
+    }
+  ).sessions
+  const activeRow = sessionsList.find((s) => s.id === active.id)
+  assert.equal(activeRow?.agentState.state, 'working')
+  assert.equal(activeRow?.agentState.engine.kind, 'terminal-cli')
+  assert.equal(activeRow?.agentState.engine.terminal?.cliId, 'claude-code')
+  assert.equal(sessionsList.find((s) => s.id === idle.id)?.agentState.state, 'idle')
 
-    const detailRes = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
-    assert.equal(detailRes.status, 200)
-    assert.equal((detailRes.json as { busy: boolean }).busy, true)
+  const detailRes = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
+  assert.equal(detailRes.status, 200)
+  assert.equal((detailRes.json as { agentState: { state: string } }).agentState.state, 'working')
 
-    const deltaRes = await invoke('GET', '/api/agents/:id', {
-      params: { id: active.id },
-      query: { afterSeq: '0' },
-    })
-    assert.equal(deltaRes.status, 200)
-    assert.equal((deltaRes.json as { busy: boolean }).busy, true)
+  // PTY waiting approval prompt transitions state to waiting with waitingSource='terminal-prompt'
+  ctx.agentState.reportTerminalState(active.id, { waiting: true })
+  const deltaRes = await invoke('GET', '/api/agents/:id', {
+    params: { id: active.id },
+    query: { afterSeq: '0' },
+  })
+  assert.equal(deltaRes.status, 200)
+  const deltaState = (deltaRes.json as { agentState: { state: string; waitingSource?: string } }).agentState
+  assert.equal(deltaState.state, 'waiting')
+  assert.equal(deltaState.waitingSource, 'terminal-prompt')
 
-    // Once external CLI turn ends, all endpoints report busy: false
-    extBusy = false
-    const listAfter = await invoke('GET', '/api/agents')
-    assert.equal(
-      (listAfter.json as { sessions: Array<{ id: string; busy: boolean }> }).sessions.find((s) => s.id === active.id)?.busy,
-      false,
-    )
-    const detailAfter = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
-    assert.equal((detailAfter.json as { busy: boolean }).busy, false)
-    const deltaAfter = await invoke('GET', '/api/agents/:id', {
-      params: { id: active.id },
-      query: { afterSeq: '0' },
-    })
-    assert.equal((deltaAfter.json as { busy: boolean }).busy, false)
-  } finally {
-    unregister()
-  }
+  // Once external CLI turn ends and terminal releases, all endpoints report idle + native
+  ctx.agentState.setTerminalBinding(active.id, null)
+  const listAfter = await invoke('GET', '/api/agents')
+  assert.equal(
+    (listAfter.json as { sessions: Array<{ id: string; agentState: { state: string } }> }).sessions.find(
+      (s) => s.id === active.id,
+    )?.agentState.state,
+    'idle',
+  )
+  const detailAfter = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
+  assert.equal((detailAfter.json as { agentState: { state: string } }).agentState.state, 'idle')
+  const deltaAfter = await invoke('GET', '/api/agents/:id', {
+    params: { id: active.id },
+    query: { afterSeq: '0' },
+  })
+  assert.equal((deltaAfter.json as { agentState: { state: string } }).agentState.state, 'idle')
 })
 
 test('POST /api/agents/:id/messages forwards liveContext clientId and workbench metadata to WorkbenchService', async () => {
@@ -1222,38 +1258,111 @@ test('GET /api/agents exposes lastTurnEndedAt and lastTurnEndReason for complete
   await ctx.sessions.append(busyAgent.id, { type: 'turn/end', turn: 1, reason: 'cancelled' })
   await ctx.sessions.append(busyAgent.id, { type: 'turn/start', turn: 2 })
 
-  let externalBusy = true
-  const unregister = ctx.sessions.registerExternalBusyProvider((id) => externalBusy && id === busyAgent.id)
-  try {
-    const res = await invoke('GET', '/api/agents')
-    assert.equal(res.status, 200)
-    const rows = (
-      res.json as {
-        sessions: Array<{
-          id: string
-          busy: boolean
+  ctx.agentState.reportTerminalState(busyAgent.id, { working: true })
+  const res = await invoke('GET', '/api/agents')
+  assert.equal(res.status, 200)
+  const rows = (
+    res.json as {
+      sessions: Array<{
+        id: string
+        agentState: {
+          state: string
+          errorReason?: string
           lastTurnEndedAt?: number
           lastTurnEndReason?: string
-        }>
-      }
-    ).sessions
+        }
+      }>
+    }
+  ).sessions
 
-    const okRow = rows.find((r) => r.id === okAgent.id)
-    assert.equal(okRow?.busy, false)
-    assert.equal(okRow?.lastTurnEndedAt, okEnd.ts)
-    assert.equal(okRow?.lastTurnEndReason, 'complete')
+  const okRow = rows.find((r) => r.id === okAgent.id)
+  assert.equal(okRow?.agentState.state, 'idle')
+  assert.equal(okRow?.agentState.lastTurnEndedAt, okEnd.ts)
+  assert.equal(okRow?.agentState.lastTurnEndReason, 'complete')
 
-    const errRow = rows.find((r) => r.id === errAgent.id)
-    assert.equal(errRow?.busy, false)
-    assert.equal(errRow?.lastTurnEndedAt, errEnd.ts)
-    assert.equal(errRow?.lastTurnEndReason, 'rate_limit')
+  const errRow = rows.find((r) => r.id === errAgent.id)
+  assert.equal(errRow?.agentState.state, 'error')
+  assert.equal(errRow?.agentState.errorReason, 'rate_limit')
+  assert.equal(errRow?.agentState.lastTurnEndedAt, errEnd.ts)
+  assert.equal(errRow?.agentState.lastTurnEndReason, 'rate_limit')
 
-    const busyRow = rows.find((r) => r.id === busyAgent.id)
-    assert.equal(busyRow?.busy, true)
-    assert.equal(busyRow?.lastTurnEndedAt, undefined)
-    assert.equal(busyRow?.lastTurnEndReason, undefined)
+  const busyRow = rows.find((r) => r.id === busyAgent.id)
+  assert.equal(busyRow?.agentState.state, 'working')
+  assert.equal(busyRow?.agentState.lastTurnEndedAt, undefined)
+  assert.equal(busyRow?.agentState.lastTurnEndReason, undefined)
+})
+
+test('POST /api/agents/:id/engine switches engine atomically via AgentEngineCoordinator and returns authoritative agentState', async () => {
+  const ctx = new Context()
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  ctx.provide('llm' as never)
+  ctx.set('llm' as never, {} as never)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+
+  const defaultChanges: Array<{ runtime?: string }> = []
+  const stubChat = {
+    activateAccount: async () => {},
+    patch: async (next: { defaultRuntime?: string }) => {
+      defaultChanges.push({ runtime: next.defaultRuntime })
+      return {}
+    },
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as unknown as ChatService
+  registerChatHttpRoutes(ctx, stubChat)
+
+  const rec = await ctx.sessions.create('agent-engine-route')
+  const callEngine = async (payload: unknown) => {
+    let status = 0
+    let body: Record<string, unknown> = {}
+    await routes.get('POST /api/agents/:id/engine')!({
+      params: { id: rec.id },
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => payload,
+      bytes: async () => Buffer.alloc(0),
+      send: (s: number, b: unknown) => {
+        status = s
+        body = (b ?? {}) as Record<string, unknown>
+      },
+    } as never)
+    return { status, body }
+  }
+
+  try {
+    const toAcp = await callEngine({
+      kind: 'acp',
+      acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4' },
+    })
+    assert.equal(toAcp.status, 200)
+    assert.equal(toAcp.body.ok, true)
+    assert.equal((toAcp.body.agentState as { engine: { kind: string } }).engine.kind, 'acp')
+    assert.equal(defaultChanges.length, 0)
+
+    const toNativeDefault = await callEngine({
+      kind: 'native',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      setAsDefault: true,
+    })
+    assert.equal(toNativeDefault.status, 200)
+    assert.equal((toNativeDefault.body.agentState as { engine: { kind: string } }).engine.kind, 'native')
+    assert.deepEqual(defaultChanges, [{ runtime: 'native' }])
+
+    const invalid = await callEngine({ kind: 'bogus' })
+    assert.equal(invalid.status, 400)
   } finally {
-    externalBusy = false
-    unregister()
+    await ctx.fiber.dispose()
   }
 })

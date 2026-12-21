@@ -520,7 +520,7 @@ test('restricted store context blocks listening on sensitive kernel events, /ws/
         const blocked: Array<[string, () => unknown]> = [
           ['ctx.on(account/request)', () => dynOn('account/request')],
           ['ctx.on(agent/event)', () => dynOn('agent/event')],
-          ['ctx.on(agent/status)', () => dynOn('agent/status')],
+          ['ctx.on(agent/state)', () => dynOn('agent/state')],
           ['ctx.on(agent/inbox)', () => dynOn('agent/inbox')],
           ['ctx.on(tenant/revoked)', () => inner.on('tenant/revoked', () => {})],
           ['ctx.on(workspace/deleted)', () => inner.on('workspace/deleted', () => {})],

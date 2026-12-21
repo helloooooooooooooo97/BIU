@@ -589,10 +589,12 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
     })
     ctx.provide('sessions' as never, fakeSessions as never)
 
+    const { AgentStateService } = await import('../state/index.ts')
+    new AgentStateService(ctx)
     const finishedEvents: Array<{ agentId: string; text: string }> = []
-    const statusEvents: Array<{ agentId: string; status: string }> = []
+    const stateEvents: Array<{ agentId: string; state: string }> = []
     ctx.on('agent/finished', (p) => finishedEvents.push(p))
-    ctx.on('agent/status', (p) => statusEvents.push({ agentId: p.agentId, status: p.status }))
+    ctx.on('agent/state', (p) => stateEvents.push({ agentId: p.agentId, state: p.state }))
 
     const pool = new AcpSessionPool()
     try {
@@ -617,7 +619,7 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.equal(turn1End?.type === 'turn/end' ? turn1End.reason : '', 'complete')
       assert.equal(finishedEvents.length, 1)
       assert.equal(finishedEvents[0]?.agentId, 'agent-acp-1')
-      assert.equal(statusEvents.at(-1)?.status, 'idle')
+      assert.equal(stateEvents.at(-1)?.state, 'idle')
 
       // 第二轮复用同一个子进程与同一个 remoteSessionId，并捕获上报的子模型列表
       const models = pool.getModels('agent-acp-1')
