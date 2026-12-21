@@ -15,9 +15,6 @@ import type { SessionNavigationHost } from './types.ts'
 export class SessionNavigationController {
   constructor(private readonly host: SessionNavigationHost) {}
 
-  /** URL → 状态：只由路由层调用，不回写 URL。
-   * 只有 `/agents/:id` 才换成主 Session。搜索把页面/其它记录开到左侧、进数据模块，都不改全局会话。
-   * 聊天首页冷启动拉最近一条；数据页只绑 agentId，不拉 turns，等悬浮窗打开再补正文。 */
   async applyRoute(route: AppRoute) {
     if (route.kind === 'auth') return
     if (route.kind === 'session') {
@@ -84,7 +81,6 @@ export class SessionNavigationController {
     await this.host.load(latest, { view: 'chat' })
   }
 
-  /** 悬浮窗 / 发消息前补齐当前会话正文。数据页冷启动只绑了 id。 */
   async ensureSessionThread() {
     const state = this.host.getState()
     if (!state.agentId) {
@@ -101,29 +97,14 @@ export class SessionNavigationController {
     await this.host.load(agentId, { view: state.view || 'chat' })
   }
 
-  /** 路由指向已删除/不存在的会话：不报 404，回首页并打开最近一条。 */
   async leaveMissingSession(agentId: string) {
     this.host.dropCache(agentId)
-    this.host.clearBusyHold()
+    this.host.clearTransientTimers()
     this.host.dropAgentActivity?.(agentId)
-    const state = this.host.getState()
-    const busyAgents = { ...state.busyAgents }
-    delete busyAgents[agentId]
-    const waitingAgents = { ...state.waitingAgents }
-    delete waitingAgents[agentId]
-    const errorAgents = { ...state.errorAgents }
-    delete errorAgents[agentId]
-    const reviewAgents = { ...state.reviewAgents }
-    delete reviewAgents[agentId]
     this.host.replace({
       error: undefined,
       agentId: null,
-      busyAgents,
-      waitingAgents,
-      errorAgents,
-      reviewAgents,
-      pending: false,
-      agentStatus: 'idle',
+      agentStep: undefined,
       ...emptyThreadResetPatch(),
       ...pendingInspectorPatch(),
     })
@@ -144,7 +125,6 @@ export class SessionNavigationController {
     void this.host.revalidate(state.agentId, state.view)
   }
 
-  /** 上滑加载更早 chat turn；返回是否真正拉到了数据 */
   async loadOlder(): Promise<boolean> {
     this.host.flushChunkFrame()
     const { agentId, hasMoreOlder, loadingOlder, events } = this.host.getState()

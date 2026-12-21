@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { PassThrough } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
+import type { HostAgentState, HostAgentStateSnapshot } from '../events.ts'
 import type { CliIO } from '../io.ts'
 
 export interface RecordedRequest {
@@ -15,7 +16,18 @@ export interface RecordedRequest {
 export type RouteResult = { status?: number; body?: unknown } | undefined
 export type RouteHandler = (req: RecordedRequest, params: Record<string, string>) => RouteResult | Promise<RouteResult>
 
-export type ScriptStep = { event: Record<string, unknown> } | { status: 'running' | 'idle' } | { delayMs: number }
+export type ScriptStep =
+  | { event: Record<string, unknown> }
+  | {
+      state: HostAgentState
+      step?: number
+      waitingCount?: number
+      waitingSource?: 'approval' | 'terminal-prompt'
+      errorReason?: string
+      lastTurnEndReason?: string
+      revision?: number
+    }
+  | { delayMs: number }
 
 export interface MockHostOptions {
   /** When set, `/api/*` (except login) and `/ws` require `Bearer <token>` or a minted `wsTicket`. */
@@ -30,7 +42,7 @@ export interface MockHostOptions {
 export function defaultScript(agentId: string, text: string): ScriptStep[] {
   void agentId
   return [
-    { status: 'running' },
+    { state: 'working', step: 1 },
     { event: { type: 'user/message', text, kind: 'wake' } },
     { event: { type: 'turn/start', turn: 1 } },
     { event: { type: 'step/start', turn: 1, step: 1 } },
@@ -48,7 +60,7 @@ export function defaultScript(agentId: string, text: string): ScriptStep[] {
     { event: { type: 'assistant/message', text: 'Done: 3 pages.' } },
     { event: { type: 'step/end', turn: 1, step: 2 } },
     { event: { type: 'turn/end', turn: 1, reason: 'complete' } },
-    { status: 'idle' },
+    { state: 'idle', lastTurnEndReason: 'complete' },
   ]
 }
 
@@ -60,9 +72,10 @@ export class MockHost {
   readonly sockets = new Set<WebSocket>()
   readonly routes = new Map<string, RouteHandler>()
   readonly agents: Array<Record<string, unknown>> = [
-    { id: 'agent-old', title: 'Old agent', updatedAt: 1_000, busy: false },
-    { id: 'agent-recent', title: 'Recent agent', updatedAt: 5_000, lastMessageAt: 9_000, busy: false },
+    { id: 'agent-old', title: 'Old agent', updatedAt: 1_000 },
+    { id: 'agent-recent', title: 'Recent agent', updatedAt: 5_000, lastMessageAt: 9_000 },
   ]
+  readonly agentStates = new Map<string, HostAgentStateSnapshot>()
   readonly history = new Map<string, Array<Record<string, unknown>>>()
   readonly tickets = new Set<string>()
   url = ''
@@ -133,8 +146,43 @@ export class MockHost {
     this.broadcast({ type: 'session', payload: { agentId, event: { ...event, seq, ts: Date.now() } }, ts: Date.now(), seq })
   }
 
-  emitStatus(agentId: string, status: string) {
-    this.broadcast({ type: 'agent', payload: { agentId, status }, ts: Date.now() })
+  makeAgentState(
+    agentId: string,
+    state: HostAgentState = 'idle',
+    extra: Partial<Omit<HostAgentStateSnapshot, 'agentId' | 'state'>> = {},
+  ): HostAgentStateSnapshot {
+    const prev = this.agentStates.get(agentId)
+    const revision = extra.revision ?? (prev ? prev.revision + 1 : 1)
+    const snapshot: HostAgentStateSnapshot = {
+      agentId,
+      revision,
+      state,
+      engine: extra.engine ?? prev?.engine ?? { kind: 'native' },
+      updatedAt: extra.updatedAt ?? Date.now(),
+      ...(extra.step !== undefined ? { step: extra.step } : {}),
+      ...(extra.waitingCount !== undefined ? { waitingCount: extra.waitingCount } : {}),
+      ...(extra.waitingSource !== undefined ? { waitingSource: extra.waitingSource } : {}),
+      ...(extra.errorReason !== undefined ? { errorReason: extra.errorReason } : {}),
+      ...(extra.lastTurnEndedAt !== undefined ? { lastTurnEndedAt: extra.lastTurnEndedAt } : {}),
+      ...(extra.lastTurnEndReason !== undefined ? { lastTurnEndReason: extra.lastTurnEndReason } : {}),
+      ...(extra.lastCompletedRevision !== undefined ? { lastCompletedRevision: extra.lastCompletedRevision } : {}),
+    }
+    if (!prev || snapshot.revision >= prev.revision) this.agentStates.set(agentId, snapshot)
+    return snapshot
+  }
+
+  getAgentState(agentId: string): HostAgentStateSnapshot {
+    return this.agentStates.get(agentId) ?? this.makeAgentState(agentId, 'idle')
+  }
+
+  emitAgentState(
+    agentId: string,
+    state: HostAgentState,
+    extra: Partial<Omit<HostAgentStateSnapshot, 'agentId' | 'state'>> = {},
+  ): HostAgentStateSnapshot {
+    const snapshot = this.makeAgentState(agentId, state, extra)
+    this.broadcast({ type: 'agent/state', payload: snapshot, ts: Date.now() })
+    return snapshot
   }
 
   async playScript(agentId: string, text: string) {
@@ -151,11 +199,14 @@ export class MockHost {
       await new Promise((resolve) => setTimeout(resolve, 'delayMs' in step ? step.delayMs : 2))
       if (state.cancelled) break
       if ('event' in step) this.emitEvent(agentId, step.event)
-      else if ('status' in step) this.emitStatus(agentId, step.status)
+      else if ('state' in step) {
+        const { state: agentState, ...extra } = step
+        this.emitAgentState(agentId, agentState, extra)
+      }
     }
     if (state.cancelled) {
       this.emitEvent(agentId, { type: 'turn/end', turn: 1, reason: 'cancelled' })
-      this.emitStatus(agentId, 'idle')
+      this.emitAgentState(agentId, 'idle', { lastTurnEndReason: 'cancelled' })
     }
     this.running.delete(agentId)
   }
@@ -231,11 +282,21 @@ export class MockHost {
       this.tickets.add(ticket)
       return { body: { ticket, exp: Date.now() + 30_000, workspaceId: 'ws-1' } }
     }
-    if (method === 'GET' && path === '/api/agents') return { body: { sessions: this.agents } }
+    if (method === 'GET' && path === '/api/agents') {
+      return {
+        body: {
+          sessions: this.agents.map((agent) => ({
+            ...agent,
+            agentState: this.agentStates.get(String(agent.id)) ?? (agent.agentState as HostAgentStateSnapshot | undefined) ?? this.getAgentState(String(agent.id)),
+          })),
+        },
+      }
+    }
     if (method === 'POST' && path === '/api/agents') {
       const id = `agent-new-${this.nextAgent++}`
-      this.agents.push({ id, title: body.title, updatedAt: Date.now() + 100_000, busy: false })
-      return { status: 201, body: { id, version: 1, title: body.title } }
+      const agentState = this.makeAgentState(id, 'idle')
+      this.agents.push({ id, title: body.title, updatedAt: Date.now() + 100_000 })
+      return { status: 201, body: { id, version: 1, title: body.title, agentState } }
     }
     const agentMatch = /^\/api\/agents\/([^/]+)(\/.*)?$/.exec(path)
     if (agentMatch) {
@@ -244,19 +305,58 @@ export class MockHost {
       const known = this.agents.find((agent) => agent.id === id)
       if (!known) return { status: 404, body: { error: 'unknown session' } }
       if (method === 'GET' && sub === '') {
-        return { body: { id, busy: false, events: this.history.get(id) ?? [], config: { title: known.title } } }
+        return { body: { id, agentState: this.getAgentState(id), events: this.history.get(id) ?? [], config: { title: known.title } } }
       }
       if (method === 'PATCH' && sub === '/config') return { body: { id, config: body } }
+      if (method === 'POST' && sub === '/engine') {
+        const kind = body.kind === 'acp' || body.kind === 'terminal-cli' ? body.kind : 'native'
+        const engine =
+          kind === 'acp'
+            ? { kind: 'acp' as const, acp: (body.acp as Record<string, unknown>) ?? {} }
+            : kind === 'terminal-cli'
+              ? {
+                  kind: 'terminal-cli' as const,
+                  terminal: {
+                    cliId: String(body.cliId ?? 'claude'),
+                    terminalSessionId: String(body.terminalSessionId ?? `agent-${id}`),
+                    fallbackKind: 'native' as const,
+                  },
+                }
+              : {
+                  kind: 'native' as const,
+                  ...(typeof body.provider === 'string' ? { provider: body.provider as 'deepseek' | 'openai' | 'anthropic' } : {}),
+                  ...(typeof body.model === 'string' ? { model: body.model } : {}),
+                }
+        const agentState = this.emitAgentState(id, 'idle', { engine })
+        return {
+          body: {
+            ok: true,
+            agentId: id,
+            agentState,
+            config: { title: known.title, runtime: kind === 'acp' ? 'acp' : 'native' },
+          },
+        }
+      }
       if (method === 'POST' && sub === '/messages') {
         const text = String(body.text ?? '')
-        if (body.wait === true) return { body: { agentId: id, text: 'Done: 3 pages.', busy: false, queued: false, inbox: [] } }
+        if (body.wait === true) {
+          return {
+            body: {
+              agentId: id,
+              text: 'Done: 3 pages.',
+              agentState: this.makeAgentState(id, 'idle', { lastTurnEndReason: 'complete' }),
+              queued: false,
+              inbox: [],
+            },
+          }
+        }
         setTimeout(() => void this.playScript(id, text), 5)
-        return { body: { agentId: id, busy: true, queued: true, inbox: [] } }
+        return { body: { agentId: id, agentState: this.makeAgentState(id, 'working'), queued: true, inbox: [] } }
       }
       if (method === 'POST' && sub === '/cancel') {
         const state = this.running.get(id)
         if (state) state.cancelled = true
-        return { body: { ok: true } }
+        return { body: { ok: true, agentState: this.getAgentState(id) } }
       }
     }
     if (method === 'GET' && path === '/api/db/list') {

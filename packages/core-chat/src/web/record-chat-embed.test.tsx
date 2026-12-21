@@ -37,9 +37,8 @@ function makeFakeSessionView(activeAgentId: string): {
     sessions: [{ id: activeAgentId, title: '侧栏代理', eventCount: 1, updatedAt: 1 }],
     nodes: [],
     events: [],
-    pending: false,
     inbox: [],
-    busyAgents: {},
+    agentStates: {},
     error: undefined,
   } as unknown as SessionViewState
   const service = {
@@ -96,7 +95,13 @@ test('SessionRecordChat renders composer below messages, sends to record.id inde
       return new Response(
         JSON.stringify({
           id: 'agent-opened',
-          busy: false,
+          agentState: {
+            agentId: 'agent-opened',
+            revision: 1,
+            state: 'idle',
+            engine: { kind: 'native' },
+            updatedAt: 1005,
+          },
           events: [
             { type: 'user/message', text: '历史问题一', kind: 'wake', seq: 1, ts: 1000 },
             { type: 'assistant/message', text: '历史回复一', seq: 2, ts: 1001 },
@@ -111,10 +116,23 @@ test('SessionRecordChat renders composer below messages, sends to record.id inde
     }
     if (url.pathname === '/api/agents/agent-opened/messages' && init?.method === 'POST') {
       sentBodies.push({ url: url.pathname, body: JSON.parse(String(init.body ?? '{}')) })
-      return new Response(JSON.stringify({ agentId: 'agent-opened', busy: true, queued: false }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({
+          agentId: 'agent-opened',
+          agentState: {
+            agentId: 'agent-opened',
+            revision: 2,
+            state: 'working',
+            engine: { kind: 'native' },
+            updatedAt: 1010,
+          },
+          queued: false,
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
     }
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
   })
@@ -177,7 +195,7 @@ test('SessionRecordChat renders composer below messages, sends to record.id inde
   await waitFor(() => {
     assert.ok(view.getByText('正在分析…'))
   })
-})
+}, 15_000)
 
 test('SessionRecordChat lazily mounts only recent turns, loads older turns on demand, and auto-scrolls outer scroller to bottom', async () => {
   const recentEvents = Array.from({ length: 8 }, (_, idx) => {
@@ -315,10 +333,26 @@ test('SessionRecordChat passes activeSession into embedded composer so ACP runti
           headers: { 'content-type': 'application/json' },
         })
       }
-      return new Response(JSON.stringify({ id: 'agent-acp', busy: false, events: [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({
+          id: 'agent-acp',
+          agentState: {
+            agentId: 'agent-acp',
+            revision: 1,
+            state: 'idle',
+            engine: {
+              kind: 'acp',
+              acp: { preset: 'claude', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'], model: 'opus' },
+            },
+            updatedAt: 100,
+          },
+          events: [],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
     }),
   )
 

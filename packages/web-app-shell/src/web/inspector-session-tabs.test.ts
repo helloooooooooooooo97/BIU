@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, test } from 'vitest'
+import { clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
-import { bindSessionView, resetAgentBusyMap, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, type AgentActivityState, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import { ChatHeaderBreadcrumb } from './chat-session-title.tsx'
 import { inspectorPanelMatches } from './inspector-panels.ts'
@@ -12,7 +13,7 @@ import { resetWorkbenchStoreForTests, setWorkbenchMode } from './workbench-store
 
 afterEach(() => {
   cleanup()
-  resetAgentBusyMap()
+  clearAgentStatusesForTests()
   flushDeferredStorageWrites()
   localStorage.clear()
   resetWorkbenchStoreForTests()
@@ -23,21 +24,20 @@ test('requiresSession tabs hide when no session is selected', () => {
   assert.equal(inspectorPanelMatches({ requiresSession: true, centerKinds: ['session'] }, 'abc'), true)
 })
 
-test('inspector mascot reflects live busyAgents rather than stale session list busy flag', () => {
+test('inspector mascot reflects live agentStates rather than stale session metadata', () => {
   setWorkbenchMode('follow')
 
-  const makeFixture = (opts: { listBusy: boolean; liveBusy: boolean }) => {
-    const session: SessionListItem & { busy?: boolean } = {
+  const makeFixture = (opts: { liveBusy: boolean }) => {
+    const session: SessionListItem = {
       id: 's-1',
       title: '研发助手',
       eventCount: 2,
       updatedAt: 1700000001000,
-      busy: opts.listBusy,
     }
     const state = {
       agentId: 's-1',
       sessions: [session],
-      busyAgents: opts.liveBusy ? ({ 's-1': true } as Record<string, true>) : ({} as Record<string, true>),
+      agentStates: opts.liveBusy ? ({ 's-1': 'working' } as Record<string, AgentActivityState>) : ({} as Record<string, AgentActivityState>),
       focusCallId: null,
       inspectorReady: true,
       sessionInspector: { tab: 'catalog', opened: ['catalog'] },
@@ -58,8 +58,8 @@ test('inspector mascot reflects live busyAgents rather than stale session list b
     return { source, slots, useSessionView: bindSessionView(source) }
   }
 
-  // Case 1: live busyAgents['s-1'] = true while stale list item busy = false -> mascot must be busy
-  const f1 = makeFixture({ listBusy: false, liveBusy: true })
+  // Case 1: live agentStates['s-1'] = 'working' -> mascot must be busy
+  const f1 = makeFixture({ liveBusy: true })
   const v1 = render(
     createElement(Workbench, {
       open: true,
@@ -77,8 +77,8 @@ test('inspector mascot reflects live busyAgents rather than stale session list b
   assert.equal(mascot1.classList.contains('is-busy'), true)
   v1.unmount()
 
-  // Case 2: live busyAgents = {} while stale list item busy = true -> mascot must NOT be busy
-  const f2 = makeFixture({ listBusy: true, liveBusy: false })
+  // Case 2: live agentStates = {} -> mascot must NOT be busy
+  const f2 = makeFixture({ liveBusy: false })
   const v2 = render(
     createElement(Workbench, {
       open: true,
@@ -104,7 +104,7 @@ test('ChatHeaderBreadcrumb trigger and popover agent mascots subscribe to live b
       { id: 'a-1', title: '架构排查', eventCount: 2, updatedAt: 1700000002000 },
       { id: 'a-2', title: '测试6', eventCount: 1, updatedAt: 1700000001000 },
     ] as SessionListItem[],
-    busyAgents: { 'a-1': true } as Record<string, true>,
+    agentStates: { 'a-1': 'working' } as Record<string, AgentActivityState>,
   }
   const source = {
     subscribe: (fn: () => void) => {
@@ -141,7 +141,7 @@ test('ChatHeaderBreadcrumb trigger and popover agent mascots subscribe to live b
   assert.ok(view.getByTestId('chat-crumb-option-engine-a-2'))
 
   act(() => {
-    state = { ...state, busyAgents: { 'a-2': true } }
+    state = { ...state, agentStates: { 'a-2': 'working' } }
     for (const fn of listeners) fn()
   })
 

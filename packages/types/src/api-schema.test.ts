@@ -146,6 +146,31 @@ describe('@biu/types/api-contracts', () => {
     assert.equal(API_CONTRACTS.fsdb.list.path, '/api/db/list')
     assert.equal(API_CONTRACTS.channels.listMessages.path, '/api/channels/:id/messages')
     assert.equal(API_CONTRACTS.sessions.controlGoal.path, '/api/agents/:id/goal')
+    assert.equal(API_CONTRACTS.sessions.switchEngine.path, '/api/agents/:id/engine')
+    assert.equal(
+      safeParse(SESSION_CONTRACTS.switchEngine.body!, { kind: 'native', model: 'deepseek-chat' }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(SESSION_CONTRACTS.switchEngine.body!, {
+        kind: 'acp',
+        acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-4' } },
+        setAsDefault: true,
+      }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(SESSION_CONTRACTS.switchEngine.body!, { kind: 'terminal-cli', cliId: 'claude-code' }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(SESSION_CONTRACTS.switchEngine.body!, { kind: 'release-terminal' }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(SESSION_CONTRACTS.switchEngine.body!, { kind: 'invalid-kind' }).ok,
+      false,
+    )
     assert.equal(API_CONTRACTS.config.testChatConfig.path, '/api/chat/config/test')
     assert.equal(API_CONTRACTS.plugins.reviewPublicSubmission.path, '/api/plugin-store/admin/public-submissions/:submissionId/review')
     assert.equal(API_CONTRACTS.diagnostics.getSnapshot.path, '/api/ops/diagnostics')

@@ -122,4 +122,60 @@ describe('TerminalCliMessageBridge', () => {
     assert.equal(bridge.isTakenOver('ag-2'), false)
     bridge.disposeAll()
   })
+
+  test('cancel(agentId) aborts active waiter & queued deliveries, writes Ctrl+C (\\x03), and keeps binding intact', async () => {
+    const writes: Array<{ id: string; data: string }> = []
+    const bridge = new TerminalCliMessageBridge({
+      writePty: (id, data) => {
+        writes.push({ id, data })
+        return true
+      },
+      isAgentBusy: () => false,
+      submitDelayMs: 0,
+      userInputBackoffMs: 0,
+    })
+
+    assert.equal(await bridge.cancel('ag-unbound'), false)
+    assert.equal(writes.length, 0)
+
+    bridge.bind('ag-cancel', 'agent-ag-cancel', 'claude-code')
+    const activeTurn = bridge.deliver({ agentId: 'ag-cancel', text: '长任务', wait: true })
+    await new Promise((r) => setTimeout(r, 10))
+    const queuedWaitTurn = bridge.deliver({ agentId: 'ag-cancel', text: '排队等待', wait: true })
+    const queuedFireTurn = bridge.deliver({ agentId: 'ag-cancel', text: '排队忽略', wait: false })
+
+    assert.equal(await bridge.cancel('ag-cancel'), true)
+    await assert.rejects(() => activeTurn, /cancelled/)
+    await assert.rejects(() => queuedWaitTurn, /cancelled/)
+    assert.deepEqual(await queuedFireTurn, { text: '', steps: [] })
+    assert.deepEqual(writes.at(-1), { id: 'agent-ag-cancel', data: '\x03' })
+    assert.equal(bridge.isTakenOver('ag-cancel'), true)
+    bridge.disposeAll()
+  })
+
+  test('cancel(agentId) mid-submitDelay aborts cleanly without writing a stray CR afterward', async () => {
+    const writes: Array<{ id: string; data: string }> = []
+    const bridge = new TerminalCliMessageBridge({
+      writePty: (id, data) => {
+        writes.push({ id, data })
+        return true
+      },
+      isAgentBusy: () => false,
+      submitDelayMs: 40,
+      userInputBackoffMs: 0,
+    })
+    bridge.bind('ag-mid', 'agent-ag-mid', 'agy')
+
+    const pending = bridge.deliver({ agentId: 'ag-mid', text: '打断粘贴', wait: true })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(await bridge.cancel('ag-mid'), true)
+    await assert.rejects(() => pending, /cancelled/)
+    await new Promise((r) => setTimeout(r, 60))
+
+    assert.deepEqual(writes, [
+      { id: 'agent-ag-mid', data: '\x1b[200~打断粘贴\x1b[201~' },
+      { id: 'agent-ag-mid', data: '\x03' },
+    ])
+    bridge.disposeAll()
+  })
 })

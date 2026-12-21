@@ -717,17 +717,19 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
   assert.equal(errRec?.lastTurnEndedAt, endEv.ts)
   assert.equal(errRec?.lastTurnEndReason, 'cancelled')
 
-  let extBusy = true
-  const unregBusy = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === liveAgent.id)
+  ctx.agentState.reportTerminalState(liveAgent.id, { working: true })
   try {
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'working')
     pendingMap = { [liveAgent.id]: 1 }
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'waiting')
     pendingMap = {}
-    extBusy = false
+    ctx.agentState.reportTerminalState(liveAgent.id, { waiting: true })
+    assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'waiting')
+    ctx.agentState.reportTerminalState(liveAgent.id, { working: false, waiting: false })
+    assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'idle')
+    ctx.agentState.reportTerminalState(liveAgent.id, { exitCode: 1 })
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'error')
   } finally {
-    unregBusy()
     await ctx.fiber.dispose()
   }
 })

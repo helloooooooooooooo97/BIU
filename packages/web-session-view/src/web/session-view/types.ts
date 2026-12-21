@@ -1,10 +1,10 @@
 import type { BoundedMap } from '@biu/web-client/cache'
+import type { HostAgentStateSnapshot } from '@biu/types/session'
 import type { ChatNode, SessionEvent } from '../session-project.ts'
 import type {
   ConversationView,
   SessionCacheEntry,
   SessionListItem,
-  SessionPayload,
   SessionViewState,
 } from '../session-state-helpers.ts'
 
@@ -20,12 +20,7 @@ export interface SessionThreadLoaderHost extends SessionStateHost {
   buildNodes(events: SessionEvent[]): ChatNode[]
   flushChunkFrame(): void
   setHoldPreviousThread(hold: boolean): void
-  busyFlagsFor(agentId: string): Pick<SessionViewState, 'pending' | 'agentStatus'>
-  reconcileBusyFromDetail(
-    agentId: string,
-    body: SessionPayload,
-    events: SessionEvent[],
-  ): Partial<SessionViewState>
+  applyAgentState(snapshot?: HostAgentStateSnapshot | null): void
   wantsTrajectory(view?: ConversationView): boolean
   bumpTrajectoryGen(): void
   ensureTrajectory(): Promise<void>
@@ -36,7 +31,7 @@ export interface SessionThreadLoaderHost extends SessionStateHost {
 export interface SessionNavigationHost extends SessionStateHost {
   buildNodes(events: SessionEvent[]): ChatNode[]
   flushChunkFrame(): void
-  clearBusyHold(): void
+  clearTransientTimers(): void
   isThreadHydrated(agentId: string): boolean
   unmarkThreadHydrated(agentId: string): void
   getInflightRevalidate(agentId: string): Promise<void> | undefined
@@ -52,8 +47,8 @@ export interface SessionNavigationHost extends SessionStateHost {
 }
 
 export interface SessionMutationsHost extends SessionStateHost {
-  forgetStaleListBusy(sessions: SessionListItem[]): SessionListItem[]
-  syncBusyFromSessions(sessions: SessionListItem[]): Record<string, true> | null
+  owner: object
+  hydrateAgentStates(items: ReadonlyArray<SessionListItem>, opts?: { pruneMissing?: boolean }): void
   leaveMissingSession(agentId: string): Promise<void>
   load(agentId: string, options?: { view?: ConversationView; wait?: boolean }): Promise<void>
   dropCache(agentId: string): void
@@ -69,15 +64,12 @@ export interface SessionMessagingHost extends SessionStateHost {
     }
   }
   flushChunkFrame(): void
-  markBusyHold(): void
-  markLocalRun(agentId: string): void
-  markLocalIdle(agentId: string): void
   paintOutgoingUser(
     agentId: string,
     content: string,
     pics: Array<{ name: string; mime: string; url: string }>,
   ): void
-  setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string): void
+  applyAgentState(snapshot?: HostAgentStateSnapshot | null): void
   ensureSession(): Promise<string>
   load(agentId: string, options?: { view?: ConversationView; wait?: boolean }): Promise<void>
 }

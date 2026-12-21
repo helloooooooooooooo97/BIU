@@ -14,7 +14,6 @@
     "./client-storage": "./src/client-storage.ts",
     "./external-store": "./src/external-store.ts",
     "./agent-status": "./src/agent-status.ts",
-    "./terminal-takeover": "./src/terminal-takeover.ts",
     "./typed-api": "./src/typed-api.ts",
     "./async-utils": "./src/async-utils.ts",
     "./workspace-transport": "./src/workspace-transport.ts",

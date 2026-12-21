@@ -5,8 +5,12 @@ import { ConfirmDialog } from '@biu/biu-ui'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
-import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
-import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
+import {
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+  switchAgentEngine,
+} from '@biu/web-client/agent-status'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
@@ -14,7 +18,7 @@ import { isComposerFocusPending, requestComposerFocus } from '@biu/web-app-shell
 import { useT } from '@biu/public-i18n/react'
 import { readDraftMap, readNativeModelPreview, requestComposerModelMenuOpen } from './composer-drafts.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'
-import { resolveAcpTriggerPreview } from './use-composer-acp.ts'
+import { resolveAcpTriggerPreview, terminalCliDisplayLabel } from './use-composer-acp.ts'
 
 const FullChatComposer = lazy(() =>
   import('./composer.tsx').then((m) => ({ default: m.ChatComposer })),
@@ -38,30 +42,40 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     sessionSource,
     (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
   )
-  const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inboxLen = useSessionViewValue(sessionSource, (state) => state.inbox.length)
   const hasGoal = Boolean(
     activeSession?.goal && (activeSession.goal.status === 'pursuing' || activeSession.goal.status === 'paused'),
   )
   const pickState = usePickState(pick)
-  const terminalTakeovers = useSyncExternalStore(
-    subscribeTerminalTakeovers,
-    getTerminalTakeoversSnapshot,
-    getTerminalTakeoversSnapshot,
-  )
   const agentStatuses = useSyncExternalStore(
     subscribeAgentStatuses,
     getAgentStatusesSnapshot,
     getAgentStatusesSnapshot,
   )
-  const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
-  const takeoverAgentRunning = Boolean(
-    pending || (terminalTakeover ? agentStatuses.get(terminalTakeover.agentId)?.state === 'working' : false),
-  )
+  const agentSnap = agentId ? agentStatuses.get(agentId) ?? null : null
+  const pending = Boolean(isAgentStateActive(agentSnap?.state))
+  const terminalBinding =
+    agentSnap?.engine.kind === 'terminal-cli' && agentSnap.engine.terminal?.terminalSessionId
+      ? agentSnap.engine.terminal
+      : null
+  const terminalTakeover = terminalBinding && agentId
+    ? {
+        agentId,
+        paneId: `terminal::${terminalBinding.terminalSessionId}`,
+        sessionId: terminalBinding.terminalSessionId,
+        cliId: terminalBinding.cliId,
+        cliLabel: terminalCliDisplayLabel(terminalBinding.cliId),
+      }
+    : null
+  const takeoverAgentRunning = pending
   const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false)
+  const [releasingTakeover, setReleasingTakeover] = useState(false)
 
   useEffect(() => {
-    if (!terminalTakeover) setReleaseConfirmOpen(false)
+    if (!terminalTakeover) {
+      setReleaseConfirmOpen(false)
+      setReleasingTakeover(false)
+    }
   }, [terminalTakeover, agentId])
 
   const [hydrated, setHydrated] = useState(
@@ -165,6 +179,7 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
         <ConfirmDialog
           testId="composer-takeover-release-confirm"
           danger
+          confirmDisabled={releasingTakeover}
           title={t('composer.takeoverReleaseConfirmTitle')}
           message={
             takeoverAgentRunning
@@ -172,13 +187,20 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
               : t('composer.takeoverReleaseConfirmMessage', { cli: terminalTakeover.cliLabel })
           }
           confirmLabel={t('composer.takeoverReleaseConfirmAction')}
-          onCancel={() => setReleaseConfirmOpen(false)}
-          onConfirm={() => {
+          onCancel={() => {
+            if (releasingTakeover) return
             setReleaseConfirmOpen(false)
-            emitAppEvent('biu:release-terminal-takeover', {
-              agentId: terminalTakeover.agentId,
-              paneId: terminalTakeover.paneId,
-            })
+          }}
+          onConfirm={() => {
+            if (releasingTakeover) return
+            const targetId = terminalTakeover.agentId
+            setReleasingTakeover(true)
+            void switchAgentEngine(targetId, { kind: 'release-terminal' })
+              .catch(() => undefined)
+              .finally(() => {
+                setReleasingTakeover(false)
+                setReleaseConfirmOpen(false)
+              })
           }}
         />
       ) : null}

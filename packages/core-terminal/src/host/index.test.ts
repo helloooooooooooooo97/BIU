@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
-import type { Context } from 'cordis'
+import { Context } from 'cordis'
 import type { IPty } from 'node-pty'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
@@ -1811,14 +1811,14 @@ describe('external CLI sidecar transcript sync wiring', () => {
       }
     })
 
-    test('registers external busy provider on sessions and emits agent/status running/idle across CLI turns', async () => {
+    test('reports terminal-cli working/waiting/idle state and binding to AgentStateService across CLI turns', async () => {
       const home = mkdtempSync(join(tmpdir(), 'biu-cli-busy-home-'))
       try {
         const transcriptDir = join(home, '.claude', 'projects', 'busy-proj')
         mkdirSync(transcriptDir, { recursive: true })
         const transcriptPath = join(transcriptDir, 'busy-hook.jsonl')
-        const busyProviders = new Set<(agentId: string) => boolean>()
-        const emittedStatuses: Array<{ agentId: string; status: string; step?: number }> = []
+        const stateReports: Array<{ agentId: string; working?: boolean; waiting?: boolean; step?: number; exitCode?: number }> = []
+        const bindingReports: Array<{ agentId: string; binding: unknown }> = []
         const routes = new Map<string, RouteHandler>()
         const cleanups: Array<() => void> = []
         const { spawnFn } = createMockSpawn()
@@ -1833,12 +1833,18 @@ describe('external CLI sidecar transcript sync wiring', () => {
             return { seq }
           },
           patchConfig: async () => {},
-          registerExternalBusyProvider: (provider: (agentId: string) => boolean) => {
-            busyProviders.add(provider)
-            return () => busyProviders.delete(provider)
+        }
+        const agentStateSvc = {
+          reportTerminalState: (
+            agentId: string,
+            report: { working?: boolean; waiting?: boolean; step?: number; exitCode?: number },
+          ) => {
+            stateReports.push({ agentId, ...report })
+          },
+          setTerminalBinding: (agentId: string, binding: unknown) => {
+            bindingReports.push({ agentId, binding })
           },
         }
-        const isExternalBusy = (agentId: string) => [...busyProviders].some((p) => p(agentId))
 
         const fakeCtx = {
           http: {
@@ -1850,13 +1856,11 @@ describe('external CLI sidecar transcript sync wiring', () => {
           on() {
             return () => {}
           },
-          emit(event: string, payload: unknown) {
-            if (event === 'agent/status') {
-              emittedStatuses.push(payload as { agentId: string; status: string; step?: number })
-            }
-          },
+          emit() {},
           get(name: string) {
-            return name === 'sessions' ? sessionsSvc : undefined
+            if (name === 'sessions') return sessionsSvc
+            if (name === 'agentState') return agentStateSvc
+            return undefined
           },
           effect(fn: () => (() => void) | void) {
             const teardown = fn()
@@ -1885,7 +1889,7 @@ describe('external CLI sidecar transcript sync wiring', () => {
           return statusCode
         }
 
-        // Open terminal bound to agent-live
+        // Open terminal bound to agent-live -> reports terminal binding to AgentStateService
         assert.equal(
           await call('POST /api/terminal/sessions', {
             id: 'term-live',
@@ -1896,9 +1900,12 @@ describe('external CLI sidecar transcript sync wiring', () => {
           }),
           200,
         )
-        assert.equal(isExternalBusy('agent-live'), false)
+        assert.deepEqual(bindingReports.at(-1), {
+          agentId: 'agent-live',
+          binding: { cliId: 'claude-code', terminalSessionId: 'term-live', fallbackKind: 'native' },
+        })
 
-        // Turn starts (user message only, no reply yet) -> busy=true & agent/status=running
+        // Turn starts (user message only, no reply yet) -> reports working=true
         writeFileSync(transcriptPath, userLine('u1', 'working hard'))
         assert.equal(
           await call('POST /api/terminal/cli-sync', {
@@ -1910,17 +1917,17 @@ describe('external CLI sidecar transcript sync wiring', () => {
           }),
           200,
         )
-        assert.equal(isExternalBusy('agent-live'), true)
-        assert.deepEqual(emittedStatuses, [{ agentId: 'agent-live', status: 'running', step: 0 }])
+        assert.equal(stateReports.at(-1)?.agentId, 'agent-live')
+        assert.equal(stateReports.at(-1)?.working, true)
+        assert.equal(stateReports.at(-1)?.step, 0)
 
-        // DELETE terminal mid-turn -> flushes turn/end, clears external busy, emits idle
+        // DELETE terminal mid-turn -> flushes turn/end, reports working=false, clears binding
         assert.equal(await call('DELETE /api/terminal/sessions/:id', {}, { id: 'term-live' }), 200)
-        assert.equal(isExternalBusy('agent-live'), false)
-        assert.equal(emittedStatuses.at(-1)?.agentId, 'agent-live')
-        assert.equal(emittedStatuses.at(-1)?.status, 'idle')
+        assert.equal(stateReports.at(-1)?.agentId, 'agent-live')
+        assert.equal(stateReports.at(-1)?.working, false)
+        assert.deepEqual(bindingReports.at(-1), { agentId: 'agent-live', binding: null })
 
         for (const fn of cleanups) fn()
-        assert.equal(busyProviders.size, 0)
       } finally {
         rmSync(home, { recursive: true, force: true })
       }
@@ -2468,18 +2475,22 @@ describe('external CLI sidecar transcript sync wiring', () => {
       host.dispose()
     })
 
-    test('registers ExternalCliAgentBridge on agents service and delivers messages via PTY bracketed paste + synced turn/end', async () => {
+    test('registers terminal-cli AgentRuntimeAdapter on agents service, delivers/cancels via PTY, and cleans up on agent/disposed', async () => {
       const routes = new Map<string, (rc: { params: Record<string, string>; req: { headers: Record<string, string> }; json: <T>() => Promise<T>; send: (code: number, body: unknown) => void }) => unknown>()
       const listeners = new Map<string, Set<(payload: unknown) => void>>()
       const cleanups: Array<() => void> = []
       const writtenByPty: string[] = []
-      let registeredBridge: {
-        isTakenOver(id: string): boolean
-        deliver(input: { agentId: string; text: string; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+      let registeredAdapter: {
+        kind: string
+        owns(id: string): boolean
+        dispatch(agentId: string, input: { text: string; kind: 'wake' | 'inject' | 'steer'; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+        cancel(agentId: string): Promise<boolean>
+        release(agentId: string, opts?: { flush?: boolean; reason?: string }): Promise<void>
       } | null = null
-      const setBridge = (b: typeof registeredBridge) => {
-        registeredBridge = b
+      const setAdapter = (a: typeof registeredAdapter) => {
+        registeredAdapter = a
       }
+      const createdPtys: MockPty[] = []
 
       const fakeCtx = {
         http: {
@@ -2507,10 +2518,10 @@ describe('external CLI sidecar transcript sync wiring', () => {
         get: (name: string) => {
           if (name === 'agents') {
             return {
-              registerExternalCliBridge: (bridge: typeof registeredBridge) => {
-                setBridge(bridge)
+              registerRuntimeAdapter: (adapter: typeof registeredAdapter) => {
+                setAdapter(adapter)
                 return () => {
-                  if (registeredBridge === bridge) setBridge(null)
+                  if (registeredAdapter === adapter) setAdapter(null)
                 }
               },
             }
@@ -2522,23 +2533,28 @@ describe('external CLI sidecar transcript sync wiring', () => {
       apply(fakeCtx as unknown as Context, {
         allowDesktopOverride: () => true,
         spawnFn: (_file, _args, opts) => {
-          const pty = new MockPty(9100, opts.cols ?? 80, opts.rows ?? 24)
+          const pty = new MockPty(9100 + createdPtys.length, opts.cols ?? 80, opts.rows ?? 24)
           const origWrite = pty.write.bind(pty)
           pty.write = (data: string) => {
             writtenByPty.push(data)
             origWrite(data)
           }
+          createdPtys.push(pty)
           return pty
         },
         initialCommandDelayMs: 0,
         cliBridgeOptions: { submitDelayMs: 0, userInputBackoffMs: 0 },
       })
 
-      const bridge = registeredBridge as {
-        isTakenOver(id: string): boolean
-        deliver(input: { agentId: string; text: string; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+      const adapter = registeredAdapter as {
+        kind: string
+        owns(id: string): boolean
+        dispatch(agentId: string, input: { text: string; kind: 'wake' | 'inject' | 'steer'; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+        cancel(agentId: string): Promise<boolean>
+        release(agentId: string, opts?: { flush?: boolean; reason?: string }): Promise<void>
       } | null
-      assert.ok(bridge, 'core-terminal must register ExternalCliAgentBridge on agents')
+      assert.ok(adapter, 'core-terminal must register terminal-cli AgentRuntimeAdapter on agents')
+      assert.equal(adapter.kind, 'terminal-cli')
 
       const postHandler = routes.get('POST /api/terminal/sessions')!
       let statusCode = 0
@@ -2551,9 +2567,9 @@ describe('external CLI sidecar transcript sync wiring', () => {
         },
       })
       assert.equal(statusCode, 200)
-      assert.equal(bridge.isTakenOver('ag-bridge'), true)
+      assert.equal(adapter.owns('ag-bridge'), true)
 
-      const pendingTurn = bridge.deliver({ agentId: 'ag-bridge', text: '你好 CLI', wait: true })
+      const pendingTurn = adapter.dispatch('ag-bridge', { text: '你好 CLI', kind: 'wake', wait: true })
       await new Promise((r) => setTimeout(r, 10))
       assert.ok(writtenByPty.some((chunk) => chunk.includes('\x1b[200~你好 CLI\x1b[201~')))
       assert.ok(writtenByPty.includes('\r'))
@@ -2565,7 +2581,190 @@ describe('external CLI sidecar transcript sync wiring', () => {
       const turn = await pendingTurn
       assert.equal(turn.text, 'CLI 收到回复')
 
+      // cancel() sends Ctrl+C (\x03) and aborts in-flight waiter while keeping terminal alive
+      const pendingCancel = adapter.dispatch('ag-bridge', { text: '可中断任务', kind: 'wake', wait: true })
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(await adapter.cancel('ag-bridge'), true)
+      await assert.rejects(() => pendingCancel, /cancelled/)
+      assert.equal(writtenByPty.at(-1), '\x03')
+      assert.equal(adapter.owns('ag-bridge'), true)
+
+      // Spawn a collaborative `biu` terminal and bare shell for same agent: agent/disposed MUST NOT kill them
+      await postHandler({
+        params: {},
+        req: { headers: {} },
+        json: async () => ({ id: 'term-biu-keep', cliId: 'biu', agentId: 'ag-bridge', initialCommand: 'biu' }) as never,
+        send: () => {},
+      })
+      await postHandler({
+        params: {},
+        req: { headers: {} },
+        json: async () => ({ id: 'term-bare-keep', agentId: 'ag-bridge' }) as never,
+        send: () => {},
+      })
+
+      fakeCtx.emit('agent/disposed', { agentId: 'ag-bridge' })
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(adapter.owns('ag-bridge'), false)
+      assert.equal(createdPtys[0]!.killed, true, 'bound external CLI PTY must be destroyed on agent/disposed')
+      assert.equal(createdPtys[1]!.killed, false, 'biu CLI terminal must NOT be destroyed')
+      assert.equal(createdPtys[2]!.killed, false, 'bare shell terminal must NOT be destroyed')
+
       for (const fn of cleanups) fn()
+    })
+
+    test('PTY working->idle without open transcript clears working, biu/bare non-zero exit never contaminates agentState, external exit is atomic, and session/deleted + failed restart clear bindings', async () => {
+      const { AgentStateService } = await import('@biu/host-sessions/state')
+      const ctx = new Context()
+      const agentState = new AgentStateService(ctx)
+      const routes = new Map<
+        string,
+        (rc: {
+          params: Record<string, string>
+          req: { headers: Record<string, string> }
+          json: <T>() => Promise<T>
+          send: (code: number, body: unknown) => void
+        }) => unknown
+      >()
+      const createdPtys: MockPty[] = []
+      const emittedStates: Array<{ agentId: string; state: string; errorReason?: string; engineKind: string }> = []
+      ctx.on('agent/state', (snap) => {
+        emittedStates.push({
+          agentId: snap.agentId,
+          state: snap.state,
+          ...(snap.errorReason ? { errorReason: snap.errorReason } : {}),
+          engineKind: snap.engine.kind,
+        })
+      })
+      ctx.provide('http' as never)
+      ctx.set('http' as never, {
+        route: (method: string, path: string, handler: never) => {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws: () => {},
+        broadcast: () => {},
+      } as never)
+
+      let failNextSpawn = false
+      const fiber = await ctx.plugin({
+        name: 'core-terminal-verifier-test',
+        inject: ['http'],
+        apply: (inner) =>
+          apply(inner, {
+            allowDesktopOverride: () => true,
+            initialCommandDelayMs: 5_000,
+            ptySignalIdleDebounceMs: 30,
+            ptySignalWaitingDebounceMs: 20,
+            ptyActivityThrottleMs: 5,
+            spawnFn: (_file, _args, opts) => {
+              if (failNextSpawn) {
+                failNextSpawn = false
+                throw new Error('simulated spawn failure')
+              }
+              const pty = new MockPty(9500 + createdPtys.length, opts.cols ?? 80, opts.rows ?? 24)
+              createdPtys.push(pty)
+              return pty
+            },
+            cliBridgeOptions: { submitDelayMs: 0, userInputBackoffMs: 0 },
+            cliSyncOptions: { pollIntervalMs: 600_000 },
+          }),
+      })
+
+      const call = async (key: string, body?: unknown, params: Record<string, string> = {}) => {
+        let statusCode = 0
+        let responseBody: unknown = null
+        await routes.get(key)!({
+          params,
+          req: { headers: {} },
+          json: async () => (body ?? {}) as never,
+          send: (code: number, payload: unknown) => {
+            statusCode = code
+            responseBody = payload
+          },
+        })
+        return { statusCode, responseBody }
+      }
+
+      try {
+        // 1. PTY working -> idle without any open transcript turn (e.g. CLI startup spinner or /help) MUST clear working
+        await call('POST /api/terminal/sessions', {
+          id: 'term-ghost-1',
+          agentId: 'ag-ghost',
+          cliId: 'agy',
+          initialCommand: 'agy',
+        })
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'idle')
+        createdPtys[0]!.emitData('\x1b]7501;working\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'working')
+        createdPtys[0]!.emitData('\x1b]7501;idle\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'idle', 'PTY idle without open turn must clear working')
+
+        // 2. Collaborative `biu` CLI tab & bare shell non-zero exit MUST NOT contaminate Native/ACP agentState
+        await call('POST /api/terminal/sessions', {
+          id: 'term-biu-1',
+          agentId: 'ag-native',
+          cliId: 'biu',
+          initialCommand: 'biu attach ag-native',
+        })
+        await call('POST /api/terminal/sessions', {
+          id: 'term-bare-1',
+          agentId: 'ag-native',
+        })
+        emittedStates.length = 0
+        createdPtys[1]!.emitExit(137)
+        createdPtys[2]!.emitExit(1)
+        assert.equal(agentState.getSnapshot('ag-native').state, 'idle')
+        assert.equal(
+          emittedStates.some((e) => e.agentId === 'ag-native'),
+          false,
+          'biu and bare shell exits must never emit error/state updates for Native/ACP agents',
+        )
+
+        // 3. External CLI non-zero exit atomically clears binding and transitions straight to error (NO transient idle!)
+        emittedStates.length = 0
+        createdPtys[0]!.emitData('\x1b]7501;working\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'working')
+        emittedStates.length = 0
+        createdPtys[0]!.emitExit(137)
+        const ghostAfterExit = emittedStates.filter((e) => e.agentId === 'ag-ghost')
+        assert.equal(ghostAfterExit.length, 1, 'external non-zero exit must emit exactly one atomic snapshot')
+        assert.equal(ghostAfterExit[0]!.state, 'error')
+        assert.equal(ghostAfterExit[0]!.errorReason, 'exit_code_137')
+        assert.equal(ghostAfterExit[0]!.engineKind, 'native')
+
+        // 4. session/deleted destroys bound external CLI PTY cleanly
+        await call('POST /api/terminal/sessions', {
+          id: 'term-del-1',
+          agentId: 'ag-del',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        })
+        assert.equal(agentState.getSnapshot('ag-del').engine.kind, 'terminal-cli')
+        const delPty = createdPtys.at(-1)!
+        ctx.emit('session/deleted', { agentId: 'ag-del' })
+        await new Promise((r) => setTimeout(r, 25))
+        assert.equal(delPty.killed, true, 'session/deleted must destroy bound external CLI PTY')
+
+        // 5. Failed POST /api/terminal/sessions/:id/restart clears stale terminalBinding on agentState
+        await call('POST /api/terminal/sessions', {
+          id: 'term-restart-fail',
+          agentId: 'ag-restart-fail',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        })
+        assert.equal(agentState.getSnapshot('ag-restart-fail').engine.kind, 'terminal-cli')
+        failNextSpawn = true
+        const restartRes = await call('POST /api/terminal/sessions/:id/restart', {}, { id: 'term-restart-fail' })
+        assert.equal(restartRes.statusCode, 500)
+        assert.equal(
+          agentState.getSnapshot('ag-restart-fail').engine.kind,
+          'native',
+          'failed terminal restart must clear stale terminal-cli binding on agentState',
+        )
+      } finally {
+        await fiber.dispose()
+        await ctx.fiber.dispose()
+      }
     })
   })
 })

@@ -1,6 +1,12 @@
+import {
+  applyHostAgentState,
+  switchAgentEngine,
+  type HostAgentStateSnapshot,
+  type SwitchEngineRequest,
+} from '@biu/web-client/agent-status'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, FSDB_CONTRACTS, SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
-import { formatAcpCommandLine, localizeSessionMascotTitle, type SessionAcpConfig, type SessionRuntime } from '@biu/types/session'
+import { formatAcpCommandLine, localizeSessionMascotTitle, parseAcpCommandLine, type SessionAcpConfig, type SessionRuntime } from '@biu/types/session'
 import './session-config.css'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import {
@@ -182,7 +188,8 @@ async function fetchSessionInspectorPayload(
       params: { id: agentId },
     })
     if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
-    const raw = res.data as unknown as InspectorPayload
+    const raw = res.data as unknown as InspectorPayload & { agentState?: HostAgentStateSnapshot }
+    if (raw.agentState) applyHostAgentState(raw.agentState)
     return { ok: true, body: { ...raw, agentId: raw.agentId ?? agentId } }
   } catch (err) {
     return { ok: false, error: String(err) }
@@ -390,6 +397,21 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     const errMessage = await runSessionConfigPatch(agentId, patch, refresh, sessionView)
     if (errMessage !== null) setError(errMessage)
     setBusy(false)
+  }
+
+  async function runEngineSwitch(req: SwitchEngineRequest) {
+    if (!agentId) return
+    setBusy(true)
+    setError('')
+    try {
+      await switchAgentEngine(agentId, req)
+      await refresh()
+      void sessionView.refreshSessions({ refresh: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
   function toggleExtra(name: string, checked: boolean) {
@@ -614,7 +636,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                             }`}
                             onClick={() => {
                               setAcpProbeResult(null)
-                              void patchSessionConfig({ runtime: 'native' })
+                              void runEngineSwitch({ kind: 'native' })
                             }}
                           >
                             {isEn ? 'BIU Native' : 'BIU 原生引擎'}
@@ -632,7 +654,18 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                               const defaultPreset = acpPresets.find((item) => item.available) ?? acpPresets[0]
                               const nextCmd = acpCommandDraft.trim() || defaultPreset?.commandLine || 'gemini --acp'
                               setAcpCommandDraft(nextCmd)
-                              void patchSessionConfig({ runtime: 'acp', acpCommand: nextCmd })
+                              const parsed = parseAcpCommandLine(nextCmd)
+                              if (!parsed) return
+                              void runEngineSwitch({
+                                kind: 'acp',
+                                acp: {
+                                  ...(defaultPreset && nextCmd === defaultPreset.commandLine
+                                    ? { preset: defaultPreset.id }
+                                    : {}),
+                                  command: parsed.command,
+                                  args: parsed.args,
+                                },
+                              })
                             }}
                           >
                             {isEn ? 'Local ACP CLI' : '本地 ACP CLI'}
@@ -661,8 +694,8 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                     onClick={() => {
                                       setAcpCommandDraft(preset.commandLine)
                                       setAcpProbeResult(null)
-                                      void patchSessionConfig({
-                                        runtime: 'acp',
+                                      void runEngineSwitch({
+                                        kind: 'acp',
                                         acp: {
                                           preset: preset.id,
                                           command: preset.command,
@@ -705,7 +738,12 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                 const next = acpCommandDraft.trim()
                                 const prev = formatAcpCommandLine(data?.config?.acp)
                                 if (!next || next === prev) return
-                                void patchSessionConfig({ runtime: 'acp', acpCommand: next })
+                                const parsed = parseAcpCommandLine(next)
+                                if (!parsed) return
+                                void runEngineSwitch({
+                                  kind: 'acp',
+                                  acp: { command: parsed.command, args: parsed.args },
+                                })
                               }}
                               onKeyDown={(event) => {
                                 if (event.key !== 'Enter') return

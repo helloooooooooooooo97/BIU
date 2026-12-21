@@ -3,7 +3,7 @@ import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { sliceTailTurns } from '@biu/host-sessions/window'
 import { runWithToolPolicy } from '@biu/host-tools'
-import type { SessionConfig, SessionEvent } from '@biu/types/session'
+import type { HostAgentStateSnapshot, SessionConfig, SessionEvent } from '@biu/types/session'
 import {
   CHAT_PROVIDERS,
   applyModeToLlm,
@@ -147,6 +147,55 @@ export async function isSessionDeletedAsync(ctx: Context, id: string): Promise<b
   return Boolean(tags.isDeleted('/agents', id))
 }
 
+export function readAgentStateSnapshot(
+  ctx: Context,
+  id: string,
+  hints?: {
+    config?: SessionConfig
+    events?: readonly SessionEvent[]
+    lastTurnEndedAt?: number
+    lastTurnEndReason?: string
+  },
+): HostAgentStateSnapshot {
+  const stateSvc =
+    typeof ctx.get === 'function'
+      ? (ctx.get('agentState' as never) as
+          | {
+              getSnapshot?: (
+                agentId: string,
+                h?: {
+                  config?: SessionConfig
+                  events?: readonly SessionEvent[]
+                  lastTurnEndedAt?: number
+                  lastTurnEndReason?: string
+                },
+              ) => HostAgentStateSnapshot
+            }
+          | undefined)
+      : undefined
+  if (stateSvc?.getSnapshot) {
+    return stateSvc.getSnapshot(id, hints)
+  }
+  const working = Boolean(ctx.agents?.isBusy?.(id))
+  const cfg = hints?.config
+  const engine =
+    cfg?.runtime === 'acp' && cfg.acp?.command?.trim()
+      ? { kind: 'acp' as const, acp: cfg.acp }
+      : {
+          kind: 'native' as const,
+          ...(cfg?.provider ? { provider: cfg.provider } : {}),
+          ...(cfg?.model ? { model: cfg.model } : {}),
+        }
+  return {
+    agentId: id,
+    revision: 1,
+    state: working ? 'working' : 'idle',
+    ...(working ? { step: 0 } : {}),
+    engine,
+    updatedAt: Date.now(),
+  }
+}
+
 export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
   const record = await ctx.sessions.get(id)
   const sessions = ctx.sessions as typeof ctx.sessions & {
@@ -162,10 +211,14 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     return { status: 404 as const, body: { error: 'unknown session' } }
   }
   const window = sliceTailTurns(record.events, limitTurns)
+  const agentState = readAgentStateSnapshot(ctx, record.id, {
+    config: record.config,
+    events: record.events,
+  })
   const payload: Record<string, unknown> = {
     id: record.id,
     version: record.version,
-    busy: Boolean(ctx.agents?.isBusy?.(record.id)),
+    agentState,
     events: window.events,
     hasMore: window.hasMore,
     totalTurns: window.totalTurns,

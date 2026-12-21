@@ -1,5 +1,6 @@
 import { t } from '@biu/public-i18n'
-import { mergeInspectorBind, type SessionAcpConfig, type SessionInspectorBind, type SessionRuntime } from '@biu/types/session'
+import { removeAgentStatus, restoreAgentStatus, syncAgentMetadata } from '@biu/web-client/agent-status'
+import { mergeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS } from '../locales/index.ts'
 import { markSidebarMascotFresh } from '../session-mascot-fresh.ts'
 import { getSessionsList } from '../sessions-list.ts'
@@ -25,68 +26,14 @@ import {
 } from '../session-state-helpers.ts'
 import type { SessionMutationsHost } from './types.ts'
 
-function waitingCountsEqual(a: Record<string, number>, b: Record<string, number>): boolean {
-  if (a === b) return true
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (const key of keysA) {
-    if (a[key] !== b[key]) return false
-  }
-  return true
-}
-
-function mergeWaitingCounts(
-  approvals: ApprovalItem[],
-  currentAgentId: string | null,
-  serverCounts: Record<string, number>,
-): Record<string, number> {
-  const fromApprovals: Record<string, number> = {}
-  for (const row of approvals) {
-    const key = row.agentId || currentAgentId || ''
-    if (!key) continue
-    fromApprovals[key] = (fromApprovals[key] ?? 0) + 1
-  }
-  const out: Record<string, number> = {}
-  for (const [id, count] of Object.entries(serverCounts)) {
-    if (count > 0) out[id] = count
-  }
-  for (const [id, count] of Object.entries(fromApprovals)) {
-    if (count > (out[id] ?? 0)) out[id] = count
-  }
-  return out
-}
-
-function pruneMapByPresentIds<T>(
-  map: Record<string, T>,
-  presentIds: ReadonlySet<string>,
-): Record<string, T> | undefined {
-  let changed = false
-  const next: Record<string, T> = {}
-  for (const [id, value] of Object.entries(map)) {
-    if (!presentIds.has(id)) {
-      changed = true
-      continue
-    }
-    next[id] = value
-  }
-  return changed ? next : undefined
-}
-
 export class SessionMutationsController {
   private inspectorPatchChain = new Map<string, Promise<void>>()
-  private serverWaitingCounts: Record<string, number> = {}
   private workspaceGen = 0
 
   constructor(private readonly host: SessionMutationsHost) {}
 
   resetWorkspace() {
     this.workspaceGen += 1
-    this.serverWaitingCounts = {}
-  }
-
-  dropAgentWaiting(agentId: string) {
-    if (agentId) delete this.serverWaitingCounts[agentId]
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -95,78 +42,15 @@ export class SessionMutationsController {
     const resolvedAgentId = item.agentId || existing?.agentId
     const merged: ApprovalItem = resolvedAgentId ? { ...item, agentId: resolvedAgentId } : item
     const approvals = [...state.approvals.filter((row) => row.id !== item.id), merged]
-    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
-    this.host.replace({
-      approvals,
-      ...(waitingCountsEqual(state.waitingAgents, waitingAgents) ? {} : { waitingAgents }),
-    })
+    this.host.replace({ approvals })
   }
 
-  removeApproval(id: string, opts?: { agentId?: string; count?: number }) {
+  removeApproval(id: string) {
     const state = this.host.getState()
-    const existing = state.approvals.find((row) => row.id === id)
-    const targetAgentId =
-      opts?.agentId ?? existing?.agentId ?? (existing ? (state.agentId ?? undefined) : undefined)
-    const approvals = existing ? state.approvals.filter((row) => row.id !== id) : state.approvals
-    if (targetAgentId) {
-      if (typeof opts?.count === 'number' && Number.isFinite(opts.count)) {
-        const nextCount = Math.max(0, Math.floor(opts.count))
-        if (nextCount > 0) this.serverWaitingCounts[targetAgentId] = nextCount
-        else delete this.serverWaitingCounts[targetAgentId]
-      } else if (this.serverWaitingCounts[targetAgentId]) {
-        const decremented = this.serverWaitingCounts[targetAgentId]! - 1
-        if (decremented > 0) this.serverWaitingCounts[targetAgentId] = decremented
-        else delete this.serverWaitingCounts[targetAgentId]
-      }
-    }
-    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
-    const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
-    if (!existing && !waitingChanged) return
+    if (!state.approvals.some((row) => row.id === id)) return
     this.host.replace({
-      ...(existing ? { approvals } : {}),
-      ...(waitingChanged ? { waitingAgents } : {}),
+      approvals: state.approvals.filter((row) => row.id !== id),
     })
-  }
-
-  setAgentWaitingApprovals(agentId: string, count: number) {
-    const id = agentId.trim()
-    if (!id) return
-    const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
-    if (safeCount > 0) this.serverWaitingCounts[id] = safeCount
-    else delete this.serverWaitingCounts[id]
-
-    const state = this.host.getState()
-    const approvals =
-      safeCount === 0 && state.approvals.some((row) => row.agentId === id)
-        ? state.approvals.filter((row) => row.agentId !== id)
-        : state.approvals
-    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
-    const approvalsChanged = approvals !== state.approvals
-    const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
-    if (!approvalsChanged && !waitingChanged) return
-    this.host.replace({
-      ...(approvalsChanged ? { approvals } : {}),
-      ...(waitingChanged ? { waitingAgents } : {}),
-    })
-  }
-
-  /** 本地乐观更新指定代理的 runtime / acp 字段，使侧边栏图标与输入框 0ms 同步切换。 */
-  patchSessionRuntimeOptimistic(agentId: string, runtime: SessionRuntime, acp?: SessionAcpConfig | null) {
-    const state = this.host.getState()
-    let changed = false
-    const sessions = state.sessions.map((item) => {
-      if (item.id !== agentId) return item
-      changed = true
-      if (runtime === 'acp' && acp) {
-        return { ...item, runtime: 'acp' as const, acp }
-      }
-      const rest = { ...item, runtime: 'native' as const }
-      delete rest.acp
-      return rest
-    })
-    if (changed) {
-      this.host.replace({ sessions })
-    }
   }
 
   async refreshSessions(opts?: { refresh?: boolean }) {
@@ -174,56 +58,38 @@ export class SessionMutationsController {
     try {
       const fetched = await getSessionsList<SessionListItem>(opts)
       if (!fetched || gen !== this.workspaceGen) return
-      const next = this.host.forgetStaleListBusy(fetched)
-      const busyAgents = this.host.syncBusyFromSessions(next)
       const state = this.host.getState()
-      const presentIds = new Set(next.map((item) => item.id))
-      const nextServerWaiting: Record<string, number> = {}
-      for (const item of next) {
-        if (typeof item.waitingApprovals === 'number' && item.waitingApprovals > 0) {
-          nextServerWaiting[item.id] = Math.floor(item.waitingApprovals)
-        }
+      const presentIds = new Set(fetched.map((item) => item.id))
+
+      // Hydrate Host-authoritative state + engine + title + mascot into the single store.
+      this.host.hydrateAgentStates(fetched, { pruneMissing: true })
+
+      // Prune stale pending approval cards for agents whose Host state is no longer waiting.
+      const waitingByAgent = new Set<string>()
+      for (const item of fetched) {
+        if (item.agentState?.state === 'waiting') waitingByAgent.add(item.id)
       }
-      this.serverWaitingCounts = nextServerWaiting
       const prunedApprovals = state.approvals.filter((row) => {
         const ownerId = row.agentId || state.agentId || ''
         if (!ownerId || !presentIds.has(ownerId)) return true
-        return (nextServerWaiting[ownerId] ?? 0) > 0
+        return waitingByAgent.has(ownerId)
       })
       const approvalsChanged = prunedApprovals.length !== state.approvals.length
-      const nextApprovals = approvalsChanged ? prunedApprovals : state.approvals
-      const mergedWaiting = mergeWaitingCounts(nextApprovals, state.agentId, this.serverWaitingCounts)
-      const prunedWaiting = pruneMapByPresentIds(mergedWaiting, presentIds) ?? mergedWaiting
-      const waitingChanged = !waitingCountsEqual(state.waitingAgents, prunedWaiting)
-      const prunedErrors = pruneMapByPresentIds(state.errorAgents, presentIds)
-      const prunedReviews = pruneMapByPresentIds(state.reviewAgents, presentIds)
-      const sessionsChanged = !sessionsEqual(state.sessions, next)
-      if (!sessionsChanged && !busyAgents && !waitingChanged && !approvalsChanged && !prunedErrors && !prunedReviews) {
-        return
-      }
+      const sessionsChanged = !sessionsEqual(state.sessions, fetched)
+      if (!sessionsChanged && !approvalsChanged) return
+
       const patch: Partial<SessionViewState> = {}
       const currentId = state.agentId
       if (sessionsChanged) {
-        patch.sessions = next
-        const currentItem = currentId ? next.find((item) => item.id === currentId) : undefined
+        patch.sessions = fetched
+        const currentItem = currentId ? fetched.find((item) => item.id === currentId) : undefined
         if (currentItem?.project?.path && !state.project?.path) {
           patch.project = currentItem.project
         }
       }
-      if (busyAgents) {
-        patch.busyAgents = busyAgents
-        if (currentId) {
-          const running = Boolean(busyAgents[currentId])
-          patch.agentStatus = running ? 'running' : 'idle'
-          patch.pending = running
-        }
-      }
-      if (approvalsChanged) patch.approvals = nextApprovals
-      if (waitingChanged) patch.waitingAgents = prunedWaiting
-      if (prunedErrors) patch.errorAgents = prunedErrors
-      if (prunedReviews) patch.reviewAgents = prunedReviews
+      if (approvalsChanged) patch.approvals = prunedApprovals
       this.host.replace(patch)
-      if (sessionsChanged && currentId && !next.some((item) => item.id === currentId)) {
+      if (sessionsChanged && currentId && !fetched.some((item) => item.id === currentId)) {
         await this.host.leaveMissingSession(currentId)
       }
     } catch {
@@ -238,22 +104,14 @@ export class SessionMutationsController {
       if (!got || gen !== this.workspaceGen) return
       const { approvalMode, approvals } = got
       const state = this.host.getState()
-      const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
-      const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
       const approvalsSame =
         state.approvalMode === approvalMode &&
         state.approvals.length === approvals.length &&
         state.approvals.every(
           (item, index) => item.id === approvals[index]?.id && item.agentId === approvals[index]?.agentId,
         )
-      if (approvalsSame && !waitingChanged) {
-        return
-      }
-      this.host.replace({
-        approvalMode,
-        approvals,
-        ...(waitingChanged ? { waitingAgents } : {}),
-      })
+      if (approvalsSame) return
+      this.host.replace({ approvalMode, approvals })
     } catch {
       /* host 未就绪时忽略 */
     }
@@ -272,7 +130,6 @@ export class SessionMutationsController {
   async newSession(opts: { projectPath?: string; createProject?: boolean } = {}) {
     const { id, project: boundProject } = await postCreateSessionApi(opts)
     markSidebarMascotFresh(id)
-    // 先刷新列表再 load，确保 load() 读取到已绑定的 listedProject，避免 project=undefined 触发 projectView 回写把新会话清空进「未分组」。
     await this.refreshSessions({ refresh: true })
     if (boundProject?.path) {
       const sessions = this.host.getState().sessions
@@ -366,15 +223,18 @@ export class SessionMutationsController {
   async setSessionTitle(id: string, title: string) {
     const next = title.trim()
     const prev = this.host.getState().sessions
+    const prevTitle = prev.find((item) => item.id === id)?.title
     if (next) {
       this.host.replace({
         sessions: prev.map((item) => (item.id === id ? { ...item, title: next } : item)),
       })
+      syncAgentMetadata(id, { title: next })
     }
     try {
       await patchSessionConfigApi(id, { title: next || null }, 'rename failed')
     } catch (error) {
       this.host.replace({ sessions: prev, error: String(error) })
+      if (prevTitle !== undefined) syncAgentMetadata(id, { title: prevTitle })
       throw error
     }
     void this.refreshSessions({ refresh: true })
@@ -416,18 +276,11 @@ export class SessionMutationsController {
   async deleteSession(id: string) {
     const state = this.host.getState()
     const prevSessions = state.sessions
-    const prevBusyAgents = state.busyAgents
-    const prevWaitingAgents = state.waitingAgents
-    const prevErrorAgents = state.errorAgents
-    const prevReviewAgents = state.reviewAgents
-    const prevAgentStates = state.agentStates
-    const prevServerWaiting = this.serverWaitingCounts[id]
+    const prevStatusSnapshot = removeAgentStatus(id)
     const wasActive = state.agentId === id
     const prevActiveSnapshot = wasActive
       ? {
           agentId: state.agentId,
-          pending: state.pending,
-          agentStatus: state.agentStatus,
           project: state.project,
           events: state.events,
           nodes: state.nodes,
@@ -442,28 +295,12 @@ export class SessionMutationsController {
           switchingSession: state.switchingSession,
         }
       : undefined
-    // 乐观更新：先从侧栏拿掉，避免等网络才「卡一下消失」
     this.host.dropCache(id)
-    delete this.serverWaitingCounts[id]
-    const busyAgents = { ...state.busyAgents }
-    delete busyAgents[id]
-    const waitingAgents = { ...state.waitingAgents }
-    delete waitingAgents[id]
-    const errorAgents = { ...state.errorAgents }
-    delete errorAgents[id]
-    const reviewAgents = { ...state.reviewAgents }
-    delete reviewAgents[id]
     this.host.replace({
       sessions: prevSessions.filter((item) => item.id !== id),
-      busyAgents,
-      waitingAgents,
-      errorAgents,
-      reviewAgents,
       ...(wasActive
         ? {
             agentId: null,
-            pending: false,
-            agentStatus: 'idle' as const,
             project: undefined,
             error: undefined,
             ...emptyThreadResetPatch(),
@@ -474,16 +311,9 @@ export class SessionMutationsController {
     try {
       await deleteSessionApi(id)
     } catch (error) {
-      if (prevServerWaiting !== undefined) {
-        this.serverWaitingCounts[id] = prevServerWaiting
-      }
+      if (prevStatusSnapshot) restoreAgentStatus(prevStatusSnapshot)
       this.host.replace({
         sessions: prevSessions,
-        busyAgents: prevBusyAgents,
-        waitingAgents: prevWaitingAgents,
-        errorAgents: prevErrorAgents,
-        reviewAgents: prevReviewAgents,
-        agentStates: prevAgentStates,
         ...(prevActiveSnapshot ?? {}),
         error: String(error),
       })
@@ -501,8 +331,6 @@ export class SessionMutationsController {
     this.host.replace({
       agentId: null,
       approvals: [],
-      pending: false,
-      agentStatus: 'idle',
       inbox: [],
       project: undefined,
       error: undefined,

@@ -1,4 +1,5 @@
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import './chat-thread.css'
 import { useNavigate } from 'react-router-dom'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
@@ -64,7 +65,12 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     const start = revealStart >= turns.length ? firstPaintStartIndex(turns.length) : revealStart
     return start <= 0 ? turns : turns.slice(start)
   }, [turns, revealStart, virtualize])
-  const pending = useSessionViewValue(sessionSource, (state) => state.pending)
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
+  const pending = Boolean(agentId && isAgentStateActive(agentStatuses.get(agentId)?.state))
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const error = useSessionViewValue(sessionSource, (state) => state.error)
   const hasMoreOlder = useSessionViewValue(sessionSource, (state) => state.hasMoreOlder)

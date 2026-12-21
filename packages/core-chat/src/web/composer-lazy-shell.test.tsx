@@ -1,28 +1,26 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
-  clearTerminalTakeoverByPane,
-  resetTerminalTakeovers,
-  setTerminalTakeover,
-} from '@biu/web-client/terminal-takeover'
+  applyHostAgentState,
+  clearAgentStatusesForTests,
+} from '@biu/web-client/agent-status'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import { LazyChatComposerShell } from './composer-lazy-shell.tsx'
 
-function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: string | null }> = {}) {
+function makeSessionFixture(overrides: Partial<{ agentId: string | null }> = {}) {
+  const agentId = overrides.agentId ?? 's-lazy-1'
   const state = {
-    agentId: overrides.agentId ?? 's-lazy-1',
-    sessions: [{ id: 's-lazy-1', title: 'Test', eventCount: 0, updatedAt: 1 }],
+    agentId,
+    sessions: [{ id: agentId || 's-lazy-1', title: 'Test', eventCount: 0, updatedAt: 1 }],
     events: [],
     nodes: [],
     trajectory: [],
     view: 'chat' as const,
-    agentStatus: 'idle' as const,
-    pending: overrides.pending ?? false,
     inbox: [],
-    busyAgents: {},
+    agentStates: {},
     approvalMode: 'auto' as const,
     approvals: [],
     hasMoreOlder: false,
@@ -41,7 +39,7 @@ function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: stri
     flushInbox: () => {},
     dropInboxItem: () => {},
     controlGoal: () => {},
-    ensureSession: async () => 's-lazy-1',
+    ensureSession: async () => agentId || 's-lazy-1',
   } as unknown as SessionViewService
   return { source, useSessionView: bindSessionView(source) }
 }
@@ -49,13 +47,15 @@ function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: stri
 describe('LazyChatComposerShell', () => {
   beforeEach(() => {
     localStorage.clear()
-    resetTerminalTakeovers()
+    clearAgentStatusesForTests()
   })
 
   afterEach(() => {
     cleanup()
-    resetTerminalTakeovers()
+    clearAgentStatusesForTests()
     localStorage.clear()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('renders lightweight composer shell without hydrating Tiptap on idle cold boot', () => {
@@ -117,10 +117,8 @@ describe('LazyChatComposerShell', () => {
       nodes: [],
       trajectory: [],
       view: 'chat' as const,
-      agentStatus: 'idle' as const,
-      pending: false,
       inbox: [],
-      busyAgents: {},
+      agentStates: {},
       approvalMode: 'auto' as const,
       approvals: [],
       hasMoreOlder: false,
@@ -161,13 +159,19 @@ describe('LazyChatComposerShell', () => {
     )
     const input = view.getByLabelText('输入消息')
     fireEvent.focus(input)
-    // Emitting focus event is also safe after hydration starts
     emitAppEvent('biu:composer-focus', undefined)
     assert.ok(view.container.querySelector('.composer-stack'))
   })
 
   it('does not read localStorage for stored drafts on re-renders after hydration', () => {
-    const { source, useSessionView } = makeSessionFixture({ pending: true })
+    applyHostAgentState({
+      agentId: 's-lazy-1',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
+    const { source, useSessionView } = makeSessionFixture()
     const getItemSpy = vi.spyOn(Storage.prototype, 'getItem')
     const view = render(
       <MemoryRouter>
@@ -185,23 +189,53 @@ describe('LazyChatComposerShell', () => {
     getItemSpy.mockRestore()
   })
 
-  it('renders disabled takeover pill on unhydrated lazy shell when external CLI holds the agent', () => {
-    const released: Array<Record<string, unknown>> = []
-    const focused: Array<Record<string, unknown>> = []
-    const offRelease = onAppEvent('biu:release-terminal-takeover', (detail) =>
-      released.push(detail as Record<string, unknown>),
+  it('renders disabled takeover pill on unhydrated lazy shell and releases atomically via POST /api/agents/:id/engine', async () => {
+    const engineCalls: Array<{ url: string; body: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        if (url.includes('/engine')) {
+          engineCalls.push({ url, body })
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              agentId: 's-lazy-1',
+              agentState: {
+                agentId: 's-lazy-1',
+                revision: 2,
+                state: 'idle',
+                engine: { kind: 'native' },
+                updatedAt: 200,
+              },
+              config: null,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({}), { status: 200 })
+      }),
     )
+
+    const focused: Array<Record<string, unknown>> = []
     const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) =>
       focused.push(detail as Record<string, unknown>),
     )
     try {
-      setTerminalTakeover({
+      applyHostAgentState({
         agentId: 's-lazy-1',
-        paneId: 'terminal::term-lazy-1',
-        sessionId: 'term-lazy-1',
-        cliId: 'claude-code',
-        cliLabel: 'Claude Code',
-        title: 'Test',
+        revision: 1,
+        state: 'idle',
+        engine: {
+          kind: 'terminal-cli',
+          terminal: {
+            cliId: 'claude-code',
+            terminalSessionId: 'term-lazy-1',
+            fallbackKind: 'native',
+          },
+        },
+        updatedAt: 100,
       })
       const { source, useSessionView } = makeSessionFixture({ agentId: 's-lazy-1' })
       const view = render(
@@ -219,36 +253,42 @@ describe('LazyChatComposerShell', () => {
 
       fireEvent.click(view.getByTestId('composer-takeover-focus'))
       assert.deepEqual(focused, [{ paneId: 'terminal::term-lazy-1' }])
-      assert.deepEqual(released, [])
+      assert.equal(engineCalls.length, 0)
 
-      // Release requires explicit confirmation dialog before killing PTY
+      // Release requires explicit confirmation dialog before calling POST /api/agents/:id/engine
       fireEvent.click(view.getByTestId('composer-takeover-release'))
       const dialog = view.getByTestId('composer-takeover-release-confirm')
-      assert.deepEqual(released, [])
+      assert.equal(engineCalls.length, 0)
       fireEvent.click(within(dialog).getByRole('button', { name: '停止并切回 Web' }))
-      assert.deepEqual(released, [{ agentId: 's-lazy-1', paneId: 'terminal::term-lazy-1' }])
 
-      // Clearing takeover restores the lightweight unhydrated composer shell live
-      act(() => clearTerminalTakeoverByPane('terminal::term-lazy-1'))
-      assert.equal(view.queryByTestId('composer-takeover'), null)
+      await waitFor(() => {
+        assert.equal(engineCalls.length, 1)
+        assert.equal(Boolean(view.queryByTestId('composer-takeover')), false)
+      })
+      assert.deepEqual(engineCalls[0]?.body, { kind: 'release-terminal' })
       assert.ok(view.getByTestId('composer-lazy-shell'))
 
       // Takeover for another agent leaves this agent's lazy shell unlocked
-      act(() =>
-        setTerminalTakeover({
+      act(() => {
+        applyHostAgentState({
           agentId: 'other-agent',
-          paneId: 'terminal::term-other',
-          sessionId: 'term-other',
-          cliId: 'codex',
-          cliLabel: 'Codex CLI',
-          title: 'Other',
-        }),
-      )
+          revision: 1,
+          state: 'idle',
+          engine: {
+            kind: 'terminal-cli',
+            terminal: {
+              cliId: 'codex',
+              terminalSessionId: 'term-other',
+              fallbackKind: 'native',
+            },
+          },
+          updatedAt: 300,
+        })
+      })
       assert.equal(view.queryByTestId('composer-takeover'), null)
       assert.ok(view.getByTestId('composer-lazy-shell'))
     } finally {
       offFocus()
-      offRelease()
     }
   })
 })

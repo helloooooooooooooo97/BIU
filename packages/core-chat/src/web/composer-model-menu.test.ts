@@ -652,15 +652,32 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
     }),
   )
 
-  const patchDeferreds: Array<() => void> = []
-  const patchBodies: Array<Record<string, unknown>> = []
+  const switchDeferreds: Array<() => void> = []
+  const switchBodies: Array<Record<string, unknown>> = []
   const refreshSessions = vi.fn(async () => {})
-  const patchSessionRuntimeOptimistic = vi.fn()
   callApiResultMock.mockImplementation((contract: unknown, opts?: { body?: Record<string, unknown> }) => {
-    if (contract === SESSION_CONTRACTS.updateConfig) {
-      patchBodies.push(opts?.body ?? {})
+    if (contract === SESSION_CONTRACTS.switchEngine) {
+      switchBodies.push(opts?.body ?? {})
+      const body = opts?.body ?? {}
       return new Promise((resolve) => {
-        patchDeferreds.push(() => resolve({ ok: true, status: 200, data: {} }))
+        switchDeferreds.push(() =>
+          resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              agentId: 'agent-fast-switch',
+              agentState: {
+                agentId: 'agent-fast-switch',
+                revision: switchBodies.length,
+                state: 'idle',
+                engine: { kind: 'acp', acp: body.acp },
+                updatedAt: Date.now(),
+              },
+              config: null,
+            },
+          }),
+        )
       })
     }
     return Promise.resolve({ ok: true, status: 200, data: {} })
@@ -677,13 +694,13 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
       approvalMode: 'auto',
       modelOpen: true,
       ensureSession: async () => 'agent-fast-switch',
-      sessionView: { refreshSessions, patchSessionRuntimeOptimistic } as never,
+      sessionView: { refreshSessions } as never,
     }),
   )
 
   assert.equal(result.current.acpModelName, 'Gemini Neon · High')
 
-  // First click: immediately updates UI to Gemini Helium while PATCH is still pending, without freezing acpBusy
+  // First click: immediately updates UI to Gemini Helium while POST /engine is still pending, without freezing acpBusy
   let p1!: Promise<boolean>
   let p2!: Promise<boolean>
   act(() => {
@@ -691,32 +708,32 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
   })
   assert.equal(result.current.acpBusy, false)
   assert.equal(result.current.acpModelName, 'Gemini Helium · High')
-  assert.equal(patchSessionRuntimeOptimistic.mock.calls.length, 1)
 
-  // Rapid second click BEFORE first PATCH resolves: must NOT be blocked and must preserve merged configOptions
+  // Rapid second click BEFORE first request resolves: must NOT be blocked and must preserve merged configOptions
   act(() => {
     p2 = result.current.selectAcpConfigOption('model', 'orchestrator-neon')
   })
   assert.equal(result.current.acpModelName, 'Orchestrator (Neon) · High')
 
-  // Patches are serialized so second PATCH only fires after first resolves
+  // Engine switches are serialized so second POST /engine only fires after first resolves
   await waitFor(() => {
-    assert.equal(patchBodies.length, 1)
+    assert.equal(switchBodies.length, 1)
   })
-  assert.equal((patchBodies[0]!.acp as Record<string, Record<string, string>>).configOptions.model, 'gemini-helium')
+  assert.equal(switchBodies[0]!.kind, 'acp')
+  assert.equal((switchBodies[0]!.acp as Record<string, Record<string, string>>).configOptions.model, 'gemini-helium')
   await act(async () => {
-    patchDeferreds[0]!()
+    switchDeferreds[0]!()
     await p1
   })
-  // First (superseded) patch must not trigger premature refreshSessions
+  // First (superseded) switch must not trigger premature refreshSessions
   assert.equal(refreshSessions.mock.calls.length, 0)
   await waitFor(() => {
-    assert.equal(patchBodies.length, 2)
+    assert.equal(switchBodies.length, 2)
   })
-  assert.equal((patchBodies[1]!.acp as Record<string, Record<string, string>>).configOptions.model, 'orchestrator-neon')
+  assert.equal((switchBodies[1]!.acp as Record<string, Record<string, string>>).configOptions.model, 'orchestrator-neon')
 
   await act(async () => {
-    patchDeferreds[1]!()
+    switchDeferreds[1]!()
     await p2
   })
   assert.equal(refreshSessions.mock.calls.length, 1)

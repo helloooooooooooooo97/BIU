@@ -149,6 +149,136 @@ export function normalizeSessionGoal(value: unknown): SessionGoal | undefined {
 
 export type SessionRuntime = 'native' | 'acp'
 
+export type AgentRuntimeKind = 'native' | 'acp' | 'terminal-cli'
+
+export interface AgentTerminalEngineBinding {
+  cliId: string
+  terminalSessionId: string
+  /** Fallback Web engine when the terminal session exits or is released. */
+  fallbackKind: SessionRuntime
+}
+
+export interface AgentEngineSpec {
+  kind: AgentRuntimeKind
+  /** Provider override when kind === 'native' (falls back to global default). */
+  provider?: 'deepseek' | 'openai' | 'anthropic'
+  /** Model override when kind === 'native'. */
+  model?: string
+  /** Active ACP configuration when kind === 'acp' (or retained fallback when kind === 'terminal-cli' with fallbackKind === 'acp'). */
+  acp?: SessionAcpConfig
+  /** Live terminal binding when kind === 'terminal-cli'. */
+  terminal?: AgentTerminalEngineBinding
+}
+
+export type HostAgentState = 'idle' | 'working' | 'waiting' | 'error'
+export type AgentActivityState = HostAgentState | 'review'
+export type AgentWaitingSource = 'approval' | 'terminal-prompt'
+
+export interface HostAgentStateSnapshot {
+  agentId: string
+  /** Strictly monotonic per-agent revision; clients drop updates with revision <= localRevision. */
+  revision: number
+  state: HostAgentState
+  /** Present when state === 'working' and a step number is known. */
+  step?: number
+  /** Present when state === 'waiting'. */
+  waitingCount?: number
+  /** Source of waiting state ('approval' or 'terminal-prompt'). */
+  waitingSource?: AgentWaitingSource
+  /** Present when state === 'error'. */
+  errorReason?: string
+  /** Latest turn completion metadata for orthogonal client-side review calculation. */
+  lastTurnEndedAt?: number
+  lastTurnEndReason?: string
+  /** Revision at which the latest turn ended (for monotonic review tracking). */
+  lastCompletedRevision?: number
+  /** Host-authoritative active execution engine. */
+  engine: AgentEngineSpec
+  updatedAt: number
+}
+
+export type SwitchEngineRequest =
+  | {
+      kind: 'native'
+      provider?: 'deepseek' | 'openai' | 'anthropic'
+      model?: string
+      setAsDefault?: boolean
+    }
+  | {
+      kind: 'acp'
+      acp: SessionAcpConfig
+      setAsDefault?: boolean
+    }
+  | {
+      kind: 'terminal-cli'
+      cliId: string
+      cwd?: string
+      /** Optional preferred terminal session id (defaults to `agent-${agentId}`). */
+      terminalSessionId?: string
+      title?: string
+      workspaceId?: string
+    }
+  | {
+      kind: 'release-terminal'
+    }
+
+export interface SwitchEngineResponse {
+  ok: true
+  agentId: string
+  agentState: HostAgentStateSnapshot
+  config: SessionConfig | null
+  /** Populated when kind === 'terminal-cli' (created or reused terminal session id). */
+  terminalSessionId?: string
+  /** Populated when kind === 'terminal-cli' (created or reused terminal session summary). */
+  terminalSession?: {
+    id: string
+    cliId?: string
+    agentId?: string
+    title?: string
+    cwd?: string
+    exited?: boolean
+  }
+}
+
+const NON_ERROR_TURN_END_REASONS = new Set(['complete', 'end_turn', 'done', 'empty', 'stop'])
+const ERROR_TURN_END_REASONS = new Set([
+  'error',
+  'llm-error',
+  'failed',
+  'cancelled',
+  'canceled',
+  'aborted',
+  'rate_limit',
+  'rate-limit',
+  'interrupted',
+  'timeout',
+  'max-steps',
+  'max_steps',
+  'tool-loop-detected',
+  'host-restart',
+])
+
+export function isErrorTurnEndReason(reason?: string | null): boolean {
+  if (typeof reason !== 'string') return false
+  const normalized = reason.trim().toLowerCase()
+  if (!normalized) return false
+  if (NON_ERROR_TURN_END_REASONS.has(normalized)) return false
+  if (ERROR_TURN_END_REASONS.has(normalized)) return true
+  return (
+    normalized.includes('error') ||
+    normalized.includes('fail') ||
+    normalized.includes('cancel') ||
+    normalized.includes('abort') ||
+    normalized.includes('rate_limit') ||
+    normalized.includes('rate-limit') ||
+    normalized.includes('interrupt')
+  )
+}
+
+export function isAgentStateActive(state: HostAgentState | AgentActivityState | undefined): boolean {
+  return state === 'working' || state === 'waiting'
+}
+
 export interface SessionAcpConfig {
   /** 预设 id（如 'agy' | 'claude-code' | 'codex' | 'opencode' | 'gemini' | 'custom'） */
   preset?: string

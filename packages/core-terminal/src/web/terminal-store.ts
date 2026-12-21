@@ -5,17 +5,10 @@ import { apiJson } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   getAgentStatus,
+  getAgentTerminalBinding,
   type AgentActivityState,
   type AgentStatusMascot,
 } from '@biu/web-client/agent-status'
-import {
-  clearTerminalTakeoverByAgent,
-  clearTerminalTakeoverByPane,
-  getTerminalTakeoverForAgent,
-  getTerminalTakeoversSnapshot,
-  resetTerminalTakeovers,
-  setTerminalTakeover,
-} from '@biu/web-client/terminal-takeover'
 import {
   buildTerminalPaneId,
   extractAgentIdFromTerminalPaneId,
@@ -90,21 +83,6 @@ function persistPanes(map: ReadonlyMap<string, TerminalPaneMeta>): void {
 const paneStore = createExternalStore<ReadonlyMap<string, TerminalPaneMeta>>(loadPersistedPanes())
 const supportStore = createExternalStore<TerminalStatusResponse | null>(null)
 const runtimeStateByPane = new Map<string, { connState: TerminalCaptionStatusDot; exitCode?: number }>()
-
-/** Single source of truth for deriving a bound terminal tab's Agent status from runtime + agent snapshot. */
-export function deriveBoundAgentStatus(
-  agentState: AgentActivityState | undefined,
-  runtime?: { connState: TerminalCaptionStatusDot; exitCode?: number },
-): AgentActivityState {
-  if (
-    runtime &&
-    (runtime.connState === 'error' ||
-      (runtime.connState === 'exited' && runtime.exitCode !== undefined && runtime.exitCode !== 0))
-  ) {
-    return 'error'
-  }
-  return agentState ?? 'idle'
-}
 
 export function setTerminalPaneRuntimeState(
   paneId: string,
@@ -216,7 +194,7 @@ export function findTerminalPaneForAgent(
 let syncingCaptionsDepth = 0
 
 /**
- * Push a terminal pane's latest caption (title, engine icon, and bound Agent status ring/mascot)
+ * Push a terminal pane's latest caption (title, engine icon, and Host-authoritative Agent status ring/mascot)
  * to `inspector-captions` even when the tab is currently unmounted in the background.
  */
 export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'): void {
@@ -226,17 +204,19 @@ export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'
   syncingCaptionsDepth += 1
   try {
     const runtime = runtimeStateByPane.get(paneId)
+    const sessionId = meta?.sessionId ?? extractTerminalSessionId(paneId)
     const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
-    const takeover = boundAgentId ? getTerminalTakeoverForAgent(boundAgentId) : null
-    const effectiveCliId = meta?.cliId ?? (takeover?.paneId === paneId ? takeover.cliId : undefined)
+    const binding = boundAgentId ? getAgentTerminalBinding(boundAgentId) : null
+    const effectiveCliId =
+      meta?.cliId ?? (binding?.terminalSessionId === sessionId ? binding.cliId : undefined)
     const boundTitle = agentSnap?.title?.trim() || ''
-    const effectiveTitle =
-      (boundAgentId ? boundTitle : '') || meta?.title || (takeover?.paneId === paneId ? takeover.title : '') || fallbackTitle
+    const effectiveTitle = (boundAgentId ? boundTitle : '') || meta?.title || fallbackTitle
     if (meta && boundAgentId && boundTitle && (meta.title !== boundTitle || !meta.titleLocked)) {
       upsertTerminalPaneMeta(paneId, { title: boundTitle, titleLocked: true })
     }
+    // Single source of truth: bound terminal tabs render the exact 5-state from `@biu/web-client/agent-status`.
     const boundStatus: AgentActivityState | undefined = boundAgentId
-      ? deriveBoundAgentStatus(agentSnap?.state, runtime)
+      ? (agentSnap?.state ?? 'idle')
       : undefined
     reportTerminalCaption(
       paneId,
@@ -277,55 +257,37 @@ export function syncAllTerminalPaneCaptions(fallbackTitle = '终端', extraPaneI
 }
 
 /**
- * Handle a Host WS `terminal/session-exit` broadcast even when the terminal pane is detached/unmounted:
- * immediately unlocks external CLI takeovers and marks runtime state as `exited` (preserving `exitCode`).
+ * Handle a Host WS `terminal/session-exit` broadcast for plain shell panes.
+ * Bound agent state & engine updates flow strictly through Host `agent/state`.
  */
 export function handleTerminalSessionExit(
   detail: { sessionId?: string; agentId?: string; exitCode?: number },
   fallbackTitle = '终端',
 ): void {
   const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId.trim() : ''
-  const agentId = typeof detail.agentId === 'string' ? detail.agentId.trim() : ''
   const exitCode =
     typeof detail.exitCode === 'number' && Number.isFinite(detail.exitCode)
       ? detail.exitCode
       : undefined
-  if (!sessionId && !agentId) return
+  if (!sessionId) return
 
   const matchedPaneIds = new Set<string>()
   const panes = paneStore.getSnapshot()
-  if (sessionId) {
-    const directPaneId = buildTerminalPaneId(sessionId)
-    if (panes.has(directPaneId) || runtimeStateByPane.has(directPaneId) || extractAgentIdFromTerminalPaneId(directPaneId)) {
-      matchedPaneIds.add(directPaneId)
-    }
-    for (const meta of panes.values()) {
-      if (meta.sessionId === sessionId) matchedPaneIds.add(meta.paneId)
-    }
-    for (const takeover of getTerminalTakeoversSnapshot().values()) {
-      if (takeover.sessionId === sessionId) {
-        matchedPaneIds.add(takeover.paneId)
-      }
-    }
+  const directPaneId = buildTerminalPaneId(sessionId)
+  if (panes.has(directPaneId) || runtimeStateByPane.has(directPaneId)) {
+    matchedPaneIds.add(directPaneId)
   }
-  if (agentId) {
-    const takeover = getTerminalTakeoverForAgent(agentId)
-    if (takeover && (!sessionId || takeover.sessionId === sessionId)) {
-      matchedPaneIds.add(takeover.paneId)
-      clearTerminalTakeoverByAgent(agentId)
-    }
+  for (const meta of panes.values()) {
+    if (meta.sessionId === sessionId) matchedPaneIds.add(meta.paneId)
   }
-
   for (const paneId of matchedPaneIds) {
-    clearTerminalTakeoverByPane(paneId)
     setTerminalPaneRuntimeState(paneId, { connState: 'exited', exitCode }, fallbackTitle)
   }
 }
 
 /**
- * Reconcile persisted terminal panes & takeover locks against the Host's authoritative PTY list
- * (`GET /api/terminal/sessions`) so hard-refreshed background tabs immediately show bound Agent
- * info and restore external CLI takeover locks without waiting for the user to click each tab.
+ * Reconcile persisted terminal panes against the Host's live PTY list (`GET /api/terminal/sessions`).
+ * External CLI engine bindings are owned by Host `AgentStateService` (`agentState.engine.terminal`).
  */
 export async function reconcileTerminalSessionsFromHost(
   fallbackTitle = '终端',
@@ -356,22 +318,14 @@ export async function reconcileTerminalSessionsFromHost(
         cwd: session.cwd?.trim() || existing?.cwd,
         agentId,
       })
-      if (!session.exited && isExternalCliTakeover(agentId, cliId)) {
-        publishTerminalTakeoverForPane(paneId)
-      } else {
-        clearTerminalTakeoverByPane(paneId)
-      }
     }
     for (const [paneId, meta] of [...paneStore.getSnapshot().entries()]) {
       const liveSession = liveByPane.get(paneId)
       if (!liveSession) {
-        clearTerminalTakeoverByPane(paneId)
-        // Drop stale persisted meta when the session no longer exists on Host and is not an active open tab / pending launch.
         if (!meta.pendingCommand && !(openedPaneIds && openedPaneIds.has(paneId))) {
           removeTerminalPaneMeta(paneId)
         }
       } else if (liveSession.exited && !meta.pendingCommand && openedPaneIds && !openedPaneIds.has(paneId)) {
-        clearTerminalTakeoverByPane(paneId)
         removeTerminalPaneMeta(paneId)
       }
     }
@@ -381,23 +335,6 @@ export async function reconcileTerminalSessionsFromHost(
     syncAllTerminalPaneCaptions(fallbackTitle)
     return []
   }
-}
-
-/** Publish (or clear) the takeover entry for a pane according to its current meta. */
-export function publishTerminalTakeoverForPane(paneId: string): void {
-  const meta = paneStore.getSnapshot().get(paneId)
-  if (!meta || !meta.agentId || !meta.cliId || !isExternalCliTakeover(meta.agentId, meta.cliId)) {
-    clearTerminalTakeoverByPane(paneId)
-    return
-  }
-  setTerminalTakeover({
-    agentId: meta.agentId,
-    paneId,
-    sessionId: meta.sessionId,
-    cliId: meta.cliId,
-    cliLabel: findTerminalCliLauncher(meta.cliId)?.label ?? meta.cliId,
-    title: meta.title,
-  })
 }
 
 export type TerminalCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'
@@ -557,5 +494,4 @@ registerWorkspaceCache('core-terminal-store', () => {
   if (paneStore.getSnapshot().size > 0) {
     paneStore.set(new Map())
   }
-  resetTerminalTakeovers()
 })

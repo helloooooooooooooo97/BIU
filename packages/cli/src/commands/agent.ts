@@ -17,11 +17,14 @@ import {
   type CommandContext,
 } from '../context.ts'
 import {
-  agentStatusFromFrame,
+  agentStateFromFrame,
   inboxFromFrame,
+  isAgentStateActive,
   isFailureReason,
   sessionEventFromFrame,
   TurnTracker,
+  type HostAgentState,
+  type HostAgentStateSnapshot,
   type SessionEvent,
   type TurnUpdate,
 } from '../events.ts'
@@ -68,8 +71,8 @@ export async function cmdAgents(ctx: CommandContext): Promise<number> {
   const rows = agents.map((agent) => [
     agent.id,
     String(agent.title ?? ''),
-    agent.busy ? 'running' : 'idle',
-    agent.runtime === 'acp' ? String((agent.acp as { preset?: string } | undefined)?.preset ?? 'acp') : 'biu',
+    agent.agentState?.state ?? 'idle',
+    engineOf(agent),
     relativeTime(agent.lastMessageAt ?? agent.updatedAt),
   ])
   for (const line of formatTable(rows, ['ID', 'TITLE', 'STATUS', 'ENGINE', 'ACTIVE'], ctx.pal)) writeLine(ctx.io.stdout, line)
@@ -207,12 +210,44 @@ export function slashCompleter(line: string): [string[], string] {
 const MAX_EXPAND_LINES = 120
 const DOUBLE_CTRL_C_MS = 1500
 
-function engineOf(agent: { runtime?: unknown; acp?: unknown; config?: Record<string, unknown> }): string {
+function engineOf(agent: {
+  runtime?: unknown
+  acp?: unknown
+  config?: Record<string, unknown>
+  agentState?: HostAgentStateSnapshot
+}): string {
+  const engine = agent.agentState?.engine
+  if (engine) {
+    if (engine.kind === 'terminal-cli') return engine.terminal?.cliId || 'terminal-cli'
+    if (engine.kind === 'acp') {
+      const acp = engine.acp as { preset?: string; command?: string } | undefined
+      return String(acp?.preset || acp?.command || 'acp')
+    }
+    return 'biu'
+  }
   const cfg = (agent.config ?? {}) as { runtime?: unknown; acp?: unknown }
   const runtime = cfg.runtime ?? agent.runtime
   const acp = (cfg.acp ?? agent.acp) as { preset?: string; command?: string } | undefined
   if (runtime === 'acp') return String(acp?.preset || acp?.command || 'acp')
   return 'biu'
+}
+
+function activityLabelForState(snapshot?: HostAgentStateSnapshot | null, fallbackState?: HostAgentState): string | null {
+  const state = snapshot?.state ?? fallbackState
+  if (state === 'working') return 'Working…'
+  if (state === 'waiting') {
+    if (snapshot?.waitingSource === 'approval') return 'Waiting for approval…'
+    if (snapshot?.waitingSource === 'terminal-prompt') return 'Waiting for input…'
+    return 'Waiting…'
+  }
+  return null
+}
+
+function stateMarker(state: HostAgentState | undefined, pal: Palette): string {
+  if (state === 'working') return pal.yellow('●')
+  if (state === 'waiting') return pal.cyan('●')
+  if (state === 'error') return pal.red('●')
+  return pal.dim('○')
 }
 
 export type ModelChoice =
@@ -479,7 +514,7 @@ export function agentPickerItems(agents: AgentSummary[], currentId: string, pal:
       value: agent.id,
       label: `${String(agent.title ?? '').trim() || 'Untitled'}${current}`,
       detail: parts.join(' · '),
-      marker: agent.busy ? pal.yellow('●') : pal.dim('○'),
+      marker: stateMarker(agent.agentState?.state, pal),
     }
   })
 }
@@ -526,7 +561,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   const interactive = io.stdinIsTTY && io.stdoutIsTTY
   const columns = () => Number((io.stdout as { columns?: number }).columns) || 80
 
-  let busy = false
+  let currentAgentState: HostAgentStateSnapshot | null = null
+  let currentAgentStateRevision: number | null = null
+  let optimisticActive = false
   let closing = false
   let finished = false
   let inbox: InboxItem[] = []
@@ -544,6 +581,31 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     dock?.rethemeTranscript(nextTheme)
   }
 
+  const effectiveState = (): HostAgentState => {
+    if (optimisticActive) return 'working'
+    return currentAgentState?.state ?? 'idle'
+  }
+  const isActive = (): boolean => isAgentStateActive(effectiveState())
+  const resetAgentState = (snapshot?: HostAgentStateSnapshot | null) => {
+    currentAgentState = snapshot ?? null
+    currentAgentStateRevision = snapshot ? snapshot.revision : null
+    optimisticActive = false
+  }
+  const applyAgentState = (snapshot: HostAgentStateSnapshot, opts: { allowEqual?: boolean } = {}): boolean => {
+    if (
+      currentAgentStateRevision !== null &&
+      (opts.allowEqual ? snapshot.revision < currentAgentStateRevision : snapshot.revision <= currentAgentStateRevision)
+    ) {
+      return false
+    }
+    currentAgentStateRevision = snapshot.revision
+    currentAgentState = snapshot
+    optimisticActive = false
+    return true
+  }
+
+  let submitImpl: ((line: string) => void) | null = null
+  const earlyLines: string[] = []
   // Interactive terminals get the fixed bottom composer; piped / scripted stdin keeps plain readline.
   const dock: TerminalDock | null = interactive
     ? new TerminalDock({
@@ -553,7 +615,10 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         completer: slashCompleter,
         getColumns: columns,
         getRows: () => (io.stdout as { rows?: number }).rows || 24,
-        onSubmit: (line) => submit(line),
+        onSubmit: (line) => {
+          if (submitImpl) submitImpl(line)
+          else earlyLines.push(line)
+        },
         onEscape: () => onEscape(),
         onSigint: (currentLine) => onSigint(currentLine),
         onEof: () => {
@@ -623,7 +688,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     if (id === agentId) setInbox(items)
   }
 
-  const printBanner = (detail: AgentDetail) => {
+  const printBanner = (detail: AgentDetail, stateOverride?: HostAgentState) => {
     const config = (detail.config ?? {}) as { title?: unknown; model?: unknown; reasoningEffort?: unknown; effort?: unknown }
     const title = String(config.title ?? detail.title ?? '')
     if (!interactive) {
@@ -644,7 +709,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           effort: typeof effort === 'string' ? effort : undefined,
           engine: active.engine,
           projectPath: detail.project?.path,
-          busy: Boolean(detail.busy),
+          agentState: stateOverride ?? detail.agentState?.state,
           width: Math.min(80, Math.max(28, columns() - 2)),
         },
         pal,
@@ -661,6 +726,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     beforePrint?.()
     agentId = id
     currentDetail = detail
+    resetAgentState(detail.agentState)
     updateFooter()
     await syncInbox(id)
     printBanner(detail)
@@ -674,8 +740,11 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       renderer.breakLine()
       say(pal.dim('────────────────────'))
     }
-    if (detail.busy) say(pal.yellow('(agent is running a turn…)'))
-    dock?.setActivity(detail.busy ? 'Working…' : null)
+    const state = detail.agentState?.state
+    if (state === 'working') say(pal.yellow('(agent is running a turn…)'))
+    else if (state === 'waiting') say(pal.yellow(`(agent is ${activityLabelForState(detail.agentState)?.toLowerCase() ?? 'waiting…'})`))
+    else if (state === 'error') say(pal.red(`(agent error${detail.agentState?.errorReason ? `: ${detail.agentState.errorReason}` : ''})`))
+    dock?.setActivity(activityLabelForState(detail.agentState))
     if (!interactive) say(pal.dim('Type a message and press Enter. /help for commands, /exit to quit.'))
     return detail
   }
@@ -685,8 +754,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   await stream.connect({ autoReconnect: interactive })
   // Enter Alt-Screen BEFORE printing the session card & recent turns so they render inside the viewport instead of being hidden on the main screen.
   dock?.start()
-  const detail = await printHeader(agentId, undefined, initialDetail)
-  busy = Boolean(detail.busy)
+  await printHeader(agentId, undefined, initialDetail)
 
   // Keep the markdown / user-band width in sync with the terminal.
   const stdoutEvents = io.stdout as { on?: (event: string, fn: () => void) => unknown; removeListener?: (event: string, fn: () => void) => unknown }
@@ -726,18 +794,27 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     if (frame.type === 'ws/reconnected') {
       renderer.breakLine()
       notify([pal.dim('✓ reconnected to BIU host')], 'err')
-      // Frames may have been missed while offline: re-sync the busy flag and inbox so waiters / the prompt cannot hang.
+      // Frames may have been missed while offline: re-sync agentState and inbox so waiters / the prompt cannot hang.
       void syncInbox()
       void client
         .getAgent(agentId, { turns: 0 })
         .then((fresh) => {
-          busy = Boolean(fresh.busy)
-          if (currentDetail) currentDetail = { ...currentDetail, config: fresh.config ?? currentDetail.config }
+          if (fresh.agentState) applyAgentState(fresh.agentState, { allowEqual: true })
+          else optimisticActive = false
+          if (currentDetail) {
+            currentDetail = {
+              ...currentDetail,
+              config: fresh.config ?? currentDetail.config,
+              agentState: fresh.agentState ?? currentDetail.agentState,
+            }
+          }
           updateFooter()
-          if (!busy) {
+          if (!isActive()) {
             liveTracker = new TurnTracker({ gate: false })
             dock?.setActivity(null)
             releaseWaiters()
+          } else {
+            dock?.setActivity(activityLabelForState(currentAgentState, effectiveState()))
           }
         })
         .catch(() => undefined)
@@ -756,11 +833,12 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       if (inboxFrame.agentId === agentId) setInbox(inboxFrame.inbox)
       return
     }
-    const status = agentStatusFromFrame(frame)
-    if (status && status.agentId === agentId) {
-      busy = status.status !== 'idle'
-      if (busy) dock?.setActivity('Working…')
-      else {
+    const snapshot = agentStateFromFrame(frame)
+    if (snapshot && snapshot.agentId === agentId) {
+      if (!applyAgentState(snapshot)) return
+      if (isAgentStateActive(snapshot.state)) {
+        dock?.setActivity(activityLabelForState(snapshot))
+      } else {
         dock?.setActivity(null)
         releaseWaiters()
       }
@@ -789,7 +867,13 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         continue
       }
       renderUpdate(update)
-      if (update.kind === 'turn_end') liveTracker = new TurnTracker({ gate: false })
+      if (update.kind === 'turn_end') {
+        liveTracker = new TurnTracker({ gate: false })
+        if (optimisticActive) {
+          optimisticActive = false
+          if (!isActive()) dock?.setActivity(null)
+        }
+      }
     }
   })
 
@@ -805,14 +889,15 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     const waiter = { tracker, text: (text || displayTag).trim(), resolve: () => {} }
     outstanding.push(new Promise<void>((resolve) => (waiter.resolve = resolve)))
     waiters.add(waiter)
-    const wasBusy = busy
+    const wasBusy = isActive()
+    const prevOptimistic = optimisticActive
     const entry = { text: text.trim(), rendered: !interactive || sendOptions.echo === false }
     if (!entry.rendered && !wasBusy) {
       renderer.renderUser(displayText || text, 'cli')
       entry.rendered = true
     }
     echoed.push(entry)
-    busy = true
+    optimisticActive = true
     if (dock && !wasBusy) dock.setActivity('Working…')
     try {
       const res = await client.sendMessage(agentId, {
@@ -821,6 +906,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         ...(images.length ? { images } : {}),
       })
       if (res?.error) throw new Error(res.error)
+      if (res?.agentState) applyAgentState(res.agentState)
       if (wasBusy) {
         if (!dock) writeLine(io.stdout, pal.dim('(queued — the agent will pick it up after the current turn)'))
         // The WS `inbox` frame is the source of truth; show the item right away until it arrives.
@@ -834,7 +920,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       waiter.resolve()
       const at = echoed.indexOf(entry)
       if (at >= 0) echoed.splice(at, 1)
-      busy = wasBusy
+      optimisticActive = prevOptimistic
       if (dock && !wasBusy) dock.setActivity(null)
       throw error
     }
@@ -880,7 +966,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   }
 
   function onEscape() {
-    if (busy) {
+    if (isActive()) {
       interrupt()
       return
     }
@@ -893,7 +979,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       dock?.clearLine()
       return
     }
-    if (busy) {
+    if (isActive()) {
       notify([pal.yellow('cancelling… (Ctrl+C again to exit)')])
       armedAt = Date.now()
       interrupt()
@@ -916,8 +1002,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     try {
       // Start from a clean transcript so the new agent's card + recent turns replace the previous one's.
       // (Fetched first inside printHeader would be nicer, but a failed switch must keep the old transcript.)
-      const next = await printHeader(nextId, () => dock?.clearScreen())
-      busy = Boolean(next.busy)
+      await printHeader(nextId, () => dock?.clearScreen())
       lastExpandable = null
     } catch (error) {
       agentId = previous
@@ -1199,15 +1284,23 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           // The dock owns the alt-screen transcript: clear its buffer instead of writing raw escapes around it.
           if (dock) dock.clearScreen()
           else if (io.stdoutIsTTY) io.stdout.write('\x1b[2J\x1b[3J\x1b[H')
-          if (interactive && currentDetail) printBanner({ ...currentDetail, busy })
+          if (interactive && currentDetail) printBanner(currentDetail, effectiveState())
           else say(`${pal.bold('BIU CLI')} ${pal.dim('·')} ${agentId} ${pal.dim(`· ${client.host}`)}`)
           return
         case '/status': {
           const agents = await client.listAgents()
           const current = agents.find((agent) => agent.id === agentId)
+          const state = current?.agentState?.state ?? effectiveState()
+          const engineKind = current?.agentState?.engine?.kind ?? (current?.runtime === 'acp' ? 'acp' : 'native')
+          const engineLabel =
+            engineKind === 'terminal-cli'
+              ? `terminal-cli (${current?.agentState?.engine?.terminal?.cliId ?? 'cli'})`
+              : engineKind === 'acp'
+                ? 'acp'
+                : 'BIU CLI (native)'
           say(`${pal.dim('agent    ')} ${agentId}${current?.title ? ` · ${current.title}` : ''}`)
-          say(`${pal.dim('status   ')} ${(current?.busy ?? busy) ? 'running' : 'idle'}`)
-          say(`${pal.dim('engine   ')} ${current?.runtime === 'acp' ? 'acp' : 'BIU CLI (native)'}`)
+          say(`${pal.dim('status   ')} ${state}`)
+          say(`${pal.dim('engine   ')} ${engineLabel}`)
           if (current?.project?.path) say(`${pal.dim('project  ')} ${current.project.path}`)
           if (typeof current?.eventCount === 'number') say(`${pal.dim('events   ')} ${current.eventCount}`)
           say(`${pal.dim('host     ')} ${client.host}${client.workspaceId ? ` · workspace ${client.workspaceId}` : ''}`)
@@ -1240,7 +1333,11 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         }
         case '/agents': {
           const agents = sortAgentsByRecent(await client.listAgents()).slice(0, 20)
-          const rows = agents.map((agent) => [agent.id === agentId ? `* ${agent.id}` : `  ${agent.id}`, String(agent.title ?? ''), agent.busy ? 'running' : 'idle'])
+          const rows = agents.map((agent) => [
+            agent.id === agentId ? `* ${agent.id}` : `  ${agent.id}`,
+            String(agent.title ?? ''),
+            agent.agentState?.state ?? 'idle',
+          ])
           for (const tableLine of formatTable(rows, ['  ID', 'TITLE', 'STATUS'], pal)) say(tableLine)
           return
         }
@@ -1312,6 +1409,8 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       return task.then(() => undefined)
     })
   }
+  submitImpl = submit
+  for (const earlyLine of earlyLines.splice(0)) submit(earlyLine)
 
   let disposeInterrupt: (() => void) | undefined
   let disposeSignals: (() => void) | undefined

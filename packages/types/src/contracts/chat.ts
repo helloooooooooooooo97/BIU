@@ -14,6 +14,71 @@ const sessionProjectSchema = z.looseObject({
   boundAt: z.number(),
 })
 
+export const agentRuntimeKindSchema = z.enum(['native', 'acp', 'terminal-cli'])
+export const hostAgentStateSchema = z.enum(['idle', 'working', 'waiting', 'error'])
+export const agentWaitingSourceSchema = z.enum(['approval', 'terminal-prompt'])
+
+export const agentTerminalEngineBindingSchema = z.looseObject({
+  cliId: z.string(),
+  terminalSessionId: z.string(),
+  fallbackKind: z.enum(['native', 'acp']),
+})
+
+export const agentEngineSpecSchema = z.looseObject({
+  kind: agentRuntimeKindSchema,
+  provider: z.optional(z.enum(['deepseek', 'openai', 'anthropic'])),
+  model: z.optional(z.string()),
+  acp: z.optional(z.record(z.string(), z.unknown())),
+  terminal: z.optional(agentTerminalEngineBindingSchema),
+})
+
+export const hostAgentStateSnapshotSchema = z.looseObject({
+  agentId: z.string(),
+  revision: z.int().check(z.minimum(0)),
+  state: hostAgentStateSchema,
+  step: z.optional(z.int().check(z.minimum(0))),
+  waitingCount: z.optional(z.int().check(z.minimum(0))),
+  waitingSource: z.optional(agentWaitingSourceSchema),
+  errorReason: z.optional(z.string()),
+  lastTurnEndedAt: z.optional(z.number()),
+  lastTurnEndReason: z.optional(z.string()),
+  lastCompletedRevision: z.optional(z.int().check(z.minimum(0))),
+  engine: agentEngineSpecSchema,
+  updatedAt: z.number(),
+})
+
+export const switchEngineRequestSchema = z.union([
+  z.object({
+    kind: z.literal('native'),
+    provider: z.optional(z.enum(['deepseek', 'openai', 'anthropic'])),
+    model: z.optional(z.string()),
+    setAsDefault: z.optional(z.boolean()),
+  }),
+  z.object({
+    kind: z.literal('acp'),
+    acp: z.looseObject({
+      command: z.string().check(z.minLength(1)),
+      preset: z.optional(z.string()),
+      args: z.optional(z.array(z.string())),
+      env: z.optional(z.record(z.string(), z.string())),
+      model: z.optional(z.string()),
+      configOptions: z.optional(z.record(z.string(), z.string())),
+    }),
+    setAsDefault: z.optional(z.boolean()),
+  }),
+  z.object({
+    kind: z.literal('terminal-cli'),
+    cliId: z.string().check(z.minLength(1)),
+    cwd: z.optional(z.string()),
+    terminalSessionId: z.optional(z.string()),
+    title: z.optional(z.string()),
+    workspaceId: z.optional(z.string()),
+  }),
+  z.object({
+    kind: z.literal('release-terminal'),
+  }),
+])
+
 export const SESSION_CONTRACTS = {
   list: defineApiContract({
     method: 'GET',
@@ -67,8 +132,31 @@ export const SESSION_CONTRACTS = {
     }),
     response: z.looseObject({
       events: z.optional(z.array(z.unknown())),
-      busy: z.optional(z.boolean()),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
       hasMore: z.optional(z.boolean()),
+    }),
+  }),
+
+  switchEngine: defineApiContract({
+    method: 'POST',
+    path: '/api/agents/:id/engine',
+    body: switchEngineRequestSchema,
+    response: z.looseObject({
+      ok: z.literal(true),
+      agentId: z.string(),
+      agentState: hostAgentStateSnapshotSchema,
+      config: z.nullable(z.record(z.string(), z.unknown())),
+      terminalSessionId: z.optional(z.string()),
+      terminalSession: z.optional(
+        z.looseObject({
+          id: z.string(),
+          cliId: z.optional(z.string()),
+          agentId: z.optional(z.string()),
+          title: z.optional(z.string()),
+          cwd: z.optional(z.string()),
+          exited: z.optional(z.boolean()),
+        }),
+      ),
     }),
   }),
 
@@ -192,7 +280,7 @@ export const SESSION_CONTRACTS = {
       error: z.optional(z.string()),
       agentId: z.optional(z.string()),
       text: z.optional(z.string()),
-      busy: z.optional(z.boolean()),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
       queued: z.optional(z.boolean()),
       inbox: z.optional(z.array(z.unknown())),
     }),
@@ -201,7 +289,11 @@ export const SESSION_CONTRACTS = {
   cancel: defineApiContract({
     method: 'POST',
     path: '/api/agents/:id/cancel',
-    response: z.record(z.string(), z.unknown()),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      cancelled: z.optional(z.boolean()),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
+    }),
   }),
 
   getInbox: defineApiContract({
@@ -272,6 +364,7 @@ export const SESSION_CONTRACTS = {
     response: z.looseObject({
       error: z.optional(z.string()),
       goal: z.optional(z.nullable(z.unknown())),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
     }),
   }),
 

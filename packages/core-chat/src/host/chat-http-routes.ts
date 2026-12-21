@@ -11,7 +11,7 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { estimateTokens, extractLastTurnEnd, liftToolImages, type SessionLastTurnEnd } from '@biu/host-sessions'
+import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import {
   buildAcpConfigFromPreset,
   inferAcpPreset,
@@ -31,6 +31,7 @@ import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/hos
 import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
 import {
   formatLiveUiContext,
+  isAgentStateActive,
   isSessionCompactPoint,
   normalizeSessionAcpConfig,
   parseAcpCommandLine,
@@ -39,7 +40,10 @@ import {
   type SessionConfig,
   type SessionRecord,
   type SessionRuntime,
+  type SwitchEngineRequest,
 } from '@biu/types/session'
+import { safeParse } from '@biu/types/api-schema'
+import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { ChatConfigPatch } from './chat-config.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/host-http/binary'
 import {
@@ -48,6 +52,7 @@ import {
   isSessionDeletedAsync,
   liveSessionItemsAsync,
   openSessionHttpPayload,
+  readAgentStateSnapshot,
   type TurnStat,
 } from './chat-runtime.ts'
 import type { ChatMessage } from './chat-types.ts'
@@ -230,13 +235,19 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       route.send(400, { ok: false, models: null, detail: '请提供 ACP 命令（例如 agy acp）' })
       return
     }
+    const acpRuntime =
+      typeof ctx.get === 'function'
+        ? (ctx.get('acpRuntime' as never) as {
+            probeModels?: (acp: SessionAcpConfig, cwd?: string) => Promise<{ availableModels?: unknown[]; configOptions?: unknown[] } | null>
+          } | undefined)
+        : undefined
     const loop =
       typeof ctx.get === 'function'
         ? (ctx.get('agentLoop' as never) as {
             probeAcpModels?: (acp: SessionAcpConfig, cwd?: string) => Promise<{ availableModels?: unknown[]; configOptions?: unknown[] } | null>
           } | undefined)
         : undefined
-    const probeAcpModels = loop?.probeAcpModels?.bind(loop)
+    const probeAcpModels = acpRuntime?.probeModels?.bind(acpRuntime) ?? loop?.probeAcpModels?.bind(loop)
     if (!probeAcpModels) {
       route.send(200, { ok: false, models: null, detail: 'ACP 探测服务暂不可用' })
       return
@@ -353,34 +364,6 @@ function resolveRoutePromptLocale(
   explicit?: string | null,
 ): PromptLocale | null {
   return normalizePromptLocale(explicit) ?? parseOptionalRequestLocale(headers) ?? currentPromptLocale() ?? null
-}
-
-function isSessionBusy(ctx: Context, id: string): boolean {
-  const sessions = ctx.sessions as (typeof ctx.sessions & { isExternalBusy?: (agentId: string) => boolean }) | undefined
-  return Boolean(ctx.agents?.isBusy?.(id)) || Boolean(sessions?.isExternalBusy?.(id))
-}
-
-function resolveSessionLastTurnEnd(
-  ctx: Context,
-  item: { id: string; lastTurnEndedAt?: number; lastTurnEndReason?: string },
-): SessionLastTurnEnd | undefined {
-  const sessions = ctx.sessions as
-    | (typeof ctx.sessions & {
-        getLastTurnEnd?: (agentId: string) => SessionLastTurnEnd | undefined
-        peek?: (agentId: string) => SessionRecord | undefined
-      })
-    | undefined
-  const tracked = sessions?.getLastTurnEnd?.(item.id)
-  if (tracked) return tracked
-  if (typeof item.lastTurnEndedAt === 'number' && Number.isFinite(item.lastTurnEndedAt) && item.lastTurnEndedAt > 0) {
-    const reason =
-      typeof item.lastTurnEndReason === 'string' && item.lastTurnEndReason.trim()
-        ? item.lastTurnEndReason.trim()
-        : undefined
-    return reason ? { endedAt: item.lastTurnEndedAt, reason } : { endedAt: item.lastTurnEndedAt }
-  }
-  const cached = sessions?.peek?.(item.id)
-  return cached ? extractLastTurnEnd(cached.events) : undefined
 }
 
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
@@ -559,7 +542,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           inspector?: SessionConfig['inspector'] | null
         },
       )
-      if (getRuntimeCapabilities().allowLocalDiskState && ('runtime' in patch || 'acp' in patch)) {
+      if (getRuntimeCapabilities().allowLocalDiskState && payload.setAsDefault === true && ('runtime' in patch || 'acp' in patch)) {
         if (record.config?.runtime === 'acp' && record.config?.acp?.command) {
           const cleanedDefault = stripAcpRemoteSessionId(record.config.acp)
           if (cleanedDefault) {
@@ -570,14 +553,78 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         }
       }
       const resolved = chat.resolveEffective(record.id)
+      const agentState = readAgentStateSnapshot(ctx, record.id, { config: record.config })
       route.send(200, {
         id: record.id,
         config: record.config ?? null,
+        agentState,
         defaults: resolved.defaults,
         effective: resolved.effective,
       })
     } catch (error) {
       route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/engine', async (route) => {
+    const record = await requireWritableSession(route.params.id, route)
+    if (!record) return
+    await chat.activateAccount()
+    let raw: unknown
+    try {
+      raw = await route.json()
+    } catch {
+      return route.send(400, { error: 'invalid JSON body' })
+    }
+    const parsed = safeParse(SESSION_CONTRACTS.switchEngine.body!, raw)
+    if (!parsed.ok) {
+      return route.send(400, { error: 'invalid engine switch payload' })
+    }
+    const coordinator =
+      typeof ctx.get === 'function'
+        ? (ctx.get('engineCoordinator' as never) as
+            | {
+                switchEngine: (
+                  agentId: string,
+                  req: SwitchEngineRequest,
+                  opts?: {
+                    workspaceId?: string
+                    accountId?: string
+                    request?: unknown
+                    setDefaultRuntime?: (runtime: SessionRuntime, acp?: SessionAcpConfig) => Promise<void>
+                  },
+                ) => Promise<unknown>
+              }
+            | undefined)
+        : undefined
+    if (!coordinator?.switchEngine) {
+      return route.send(503, { error: 'engine coordinator unavailable' })
+    }
+    const accountId = currentAccountId().trim() || undefined
+    const accountStore = getAccountPort(ctx)?.store
+    const workspaceId =
+      currentRequestWorkspaceId().trim() ||
+      (await accountStore?.activeWorkspaceIdAsync?.())?.trim() ||
+      undefined
+    try {
+      const result = await coordinator.switchEngine(route.params.id, parsed.data as SwitchEngineRequest, {
+        workspaceId,
+        accountId,
+        request: route.req,
+        setDefaultRuntime: async (runtime, acp) => {
+          if (runtime === 'acp' && acp) {
+            const cleaned = stripAcpRemoteSessionId(acp)
+            if (cleaned) await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleaned })
+          } else {
+            await chat.patch?.({ defaultRuntime: 'native' })
+          }
+        },
+      })
+      route.send(200, result)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      const status = msg === 'terminal_desktop_only' || msg === 'acp_desktop_only' ? 403 : 400
+      route.send(status, { error: msg })
     }
   })
 
@@ -637,19 +684,15 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         })
       }
     }
-    const approvalsService =
-      typeof ctx.get === 'function'
-        ? (ctx.get('approvals' as never) as
-            | { pendingCountsByAgent?: () => Record<string, number> }
-            | undefined)
-        : undefined
-    const waitingCounts = approvalsService?.pendingCountsByAgent?.() ?? {}
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
-        const waitingApprovals = waitingCounts[item.id] ?? 0
-        const busy = isSessionBusy(ctx, item.id)
-        const lastTurnEnd = busy ? undefined : resolveSessionLastTurnEnd(ctx, item)
+        const itemWithEnd = item as typeof item & { lastTurnEndedAt?: number; lastTurnEndReason?: string }
+        const agentState = readAgentStateSnapshot(ctx, item.id, {
+          config: item.config,
+          lastTurnEndedAt: itemWithEnd.lastTurnEndedAt,
+          lastTurnEndReason: itemWithEnd.lastTurnEndReason,
+        })
         return {
           id: item.id,
           version: item.version,
@@ -657,10 +700,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           title: item.title,
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
-          busy,
-          ...(lastTurnEnd?.endedAt ? { lastTurnEndedAt: lastTurnEnd.endedAt } : {}),
-          ...(lastTurnEnd?.reason ? { lastTurnEndReason: lastTurnEnd.reason } : {}),
-          ...(waitingApprovals > 0 ? { waitingApprovals } : {}),
+          agentState,
           ...(item.project ? { project: item.project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),
           ...(item.config?.tag ? { tag: item.config.tag } : {}),
@@ -703,10 +743,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const events = compactSessionEvents(delta.events)
       const oldestSeq = events.length > 0 ? events[0]!.seq : null
       const newestSeq = events.length > 0 ? events[events.length - 1]!.seq : delta.latestSeq >= 0 ? delta.latestSeq : null
+      const agentState = readAgentStateSnapshot(ctx, delta.meta.id, { config: delta.meta.config })
       route.send(200, {
         id: delta.meta.id,
         version: delta.meta.version,
-        busy: isSessionBusy(ctx, delta.meta.id),
+        agentState,
         incremental: true,
         afterSeq,
         events,
@@ -727,9 +768,6 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ? 0
           : Math.max(0, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
     const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns)
-    if (result.status === 200 && result.body && typeof result.body === 'object' && 'busy' in result.body) {
-      result.body.busy = Boolean(result.body.busy) || isSessionBusy(ctx, route.params.id)
-    }
     route.send(result.status, result.body)
   })
 
@@ -994,7 +1032,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!record) return
     const db = databaseOf(ctx)
     if (await isSessionDeletedAsync(ctx, id)) return route.send(404, { error: 'unknown session' })
-    ctx.agents.get(id)?.dispose()
+    const existingAgent = ctx.agents.get?.(id)
+    if (existingAgent) {
+      existingAgent.dispose()
+    } else if (ctx.agents.resolveAdapter?.(id)?.capabilities.ownsExternalQueue) {
+      ctx.emit?.('agent/disposed', { agentId: id })
+    }
     if (db?.remove) {
       await db.remove('/agents', { ids: [id] })
       route.send(200, { ok: true, id, trash: true })
@@ -1122,7 +1165,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           agentId,
           text: turn.text ?? '',
           ...(turn.steps !== undefined ? { steps: turn.steps } : {}),
-          busy: false,
+          agentState: readAgentStateSnapshot(ctx, agentId),
           queued: payload.wait !== true,
           inbox: ctx.agents?.listInbox?.(agentId) ?? [],
         })
@@ -1146,28 +1189,31 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       return route.send(200, {
         agentId: agent.agentId,
         queued: true,
+        agentState: readAgentStateSnapshot(ctx, agent.agentId),
         inbox: ctx.agents.listInbox(agent.agentId),
       })
     }
     // steer：回合进行中步间纠偏（不 abort）；空闲 / 句柄不支持时退化为普通 send，避免 steer 搁浅。
-    if (payload.kind === 'steer' && agent.steer && ctx.agents.isBusy(agent.agentId)) {
+    const preState = readAgentStateSnapshot(ctx, agent.agentId)
+    if (payload.kind === 'steer' && agent.steer && isAgentStateActive(preState.state)) {
       runWithPromptLocale(requestLocale, () => agent.steer!(text, sendOpts))
       return route.send(200, {
         agentId: agent.agentId,
         queued: true,
-        busy: ctx.agents.isBusy(agent.agentId),
+        agentState: readAgentStateSnapshot(ctx, agent.agentId),
         inbox: ctx.agents.listInbox(agent.agentId),
       })
     }
     try {
       const turn = await runWithPromptLocale(requestLocale, () => agent.send(text, sendOpts))
-      const busy = ctx.agents.isBusy(agent.agentId)
+      const agentState = readAgentStateSnapshot(ctx, agent.agentId)
+      const active = isAgentStateActive(agentState.state)
       route.send(200, {
         agentId: agent.agentId,
         text: turn.text,
         steps: turn.steps,
-        busy,
-        queued: Boolean(sendOpts.wait === false || busy),
+        agentState,
+        queued: Boolean(sendOpts.wait === false || active),
         inbox: ctx.agents.listInbox(agent.agentId),
       })
     } catch (error) {
@@ -1216,7 +1262,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
     try {
       const result = await ctx.agents.controlGoal(id, action)
-      route.send(200, result)
+      route.send(200, {
+        ...result,
+        agentState: readAgentStateSnapshot(ctx, id),
+      })
     } catch (error) {
       route.send(400, { error: String(error) })
     }
@@ -1228,12 +1277,22 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const dispatch = getAgentDispatchPort(ctx)
     if (dispatch?.isDistributed === true) {
       const cancelled = await dispatch.cancelSessionTurn?.(id)
-      route.send(200, { ok: true, ...(typeof cancelled === 'boolean' ? { cancelled } : {}) })
+      route.send(200, {
+        ok: true,
+        ...(typeof cancelled === 'boolean' ? { cancelled } : {}),
+        agentState: readAgentStateSnapshot(ctx, id),
+      })
       return
     }
-    const agent = await ctx.agents.create(id)
-    agent.cancel()
-    route.send(200, { ok: true })
+    let cancelled = false
+    if (typeof ctx.agents.cancelAgent === 'function') {
+      cancelled = await ctx.agents.cancelAgent(id)
+    } else {
+      const agent = await ctx.agents.create(id)
+      agent.cancel()
+      cancelled = true
+    }
+    route.send(200, { ok: true, cancelled, agentState: readAgentStateSnapshot(ctx, id) })
   })
 
   ctx.http.route('POST', '/api/agents/:id/inbox/flush', async (route) => {

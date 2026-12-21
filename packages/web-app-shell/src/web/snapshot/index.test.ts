@@ -451,13 +451,13 @@ test('WS terminal/session-exit emits biu:terminal-session-exit app event and dis
   window.addEventListener('biu:terminal-session-exit', onAppExit)
 
   const ctx = new Context()
-  const statusCalls: unknown[][] = []
+  const stateCalls: unknown[] = []
   ctx.provide('sessionView' as never)
   ctx.set(
     'sessionView' as never,
     {
-      setAgentStatus: (...args: unknown[]) => {
-        statusCalls.push(args)
+      applyAgentState: (snap: unknown) => {
+        stateCalls.push(snap)
       },
     } as never,
   )
@@ -481,14 +481,22 @@ test('WS terminal/session-exit emits biu:terminal-session-exit app event and dis
     assert.deepEqual(appEvents, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
     assert.deepEqual(busPayloads, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
 
-    // Also verifies optional monotonic status version forwarding on `agent` frames
+    // Also verifies authoritative `agent/state` snapshot forwarding
+    const snapPayload = {
+      agentId: 'ag-9',
+      revision: 42,
+      state: 'working',
+      step: 0,
+      engine: { kind: 'native' },
+      updatedAt: 1000,
+    }
     sockets[0]!.emitMessage(
       JSON.stringify({
-        type: 'agent',
-        payload: { agentId: 'ag-9', status: 'running', step: 0, version: 42 },
+        type: 'agent/state',
+        payload: snapPayload,
       }),
     )
-    assert.deepEqual(statusCalls, [['running', 0, 'ag-9', { version: 42 }]])
+    assert.deepEqual(stateCalls, [snapPayload])
     off()
   } finally {
     window.removeEventListener('biu:terminal-session-exit', onAppExit)

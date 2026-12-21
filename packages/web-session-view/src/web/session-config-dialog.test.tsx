@@ -229,20 +229,32 @@ describe('SessionConfigDialog polling visibility', () => {
           { status: 200 },
         )
       }
-      if (url === '/api/agents/s-acp/config' && init?.method === 'PATCH') {
+      if (url === '/api/agents/s-acp/engine' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
         patchBodies.push(body)
         currentConfig = {
           ...currentConfig,
-          runtime: body.runtime ?? currentConfig.runtime,
+          runtime: body.kind === 'acp' ? 'acp' : 'native',
           ...(body.acp ? { acp: body.acp } : {}),
-          ...(typeof body.acpCommand === 'string'
-            ? { acp: { preset: 'gemini', command: 'gemini', args: ['--acp'] } }
-            : {}),
         }
-        return new Response(JSON.stringify({ id: 's-acp', config: currentConfig, effective: currentConfig }), {
-          status: 200,
-        })
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            agentId: 's-acp',
+            agentState: {
+              agentId: 's-acp',
+              revision: 2,
+              state: 'idle',
+              engine:
+                body.kind === 'acp' && body.acp
+                  ? { kind: 'acp', acp: body.acp }
+                  : { kind: 'native' },
+              updatedAt: Date.now(),
+            },
+            config: currentConfig,
+          }),
+          { status: 200 },
+        )
       }
       if (url === '/api/chat/acp/test' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
@@ -290,8 +302,12 @@ describe('SessionConfigDialog polling visibility', () => {
         await Promise.resolve()
       })
       assert.equal(patchBodies.length, 1)
-      assert.equal(patchBodies[0]?.runtime, 'acp')
-      assert.equal(patchBodies[0]?.acpCommand, 'gemini --acp')
+      assert.equal(patchBodies[0]?.kind, 'acp')
+      assert.deepEqual(patchBodies[0]?.acp, {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+      })
 
       assert.ok(screen.getByTestId('config-acp-preset-gemini'))
       await act(async () => {

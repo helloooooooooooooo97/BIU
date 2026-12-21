@@ -7,6 +7,7 @@ import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { useSlotEntries } from '@biu/web-slots'
 import {
   bindSessionView,
+  isAgentStateActive,
   sessionAppPath,
   useSessionViewValue,
   type SessionViewService,
@@ -48,13 +49,9 @@ export function DockSessionMascot({
   const onChatPage = isChatPagePath(location.pathname)
   const targetAgentId = activeId || agents[0]?.id || ''
   const agentTargetHref = targetAgentId ? sessionAppPath(targetAgentId) : '/'
-  const busy = useSessionViewValue(useSessionView, (state) => {
-    const id = state.agentId
-    if (!id) return false
-    return Boolean(state.busyAgents[id])
-  })
   const agentStates = useSessionViewValue(useSessionView, (state) => state.agentStates)
   const activeStatus = activeId ? agentStates?.[activeId] : undefined
+  const busy = isAgentStateActive(activeStatus)
   if (!onChatPage && overlayOpen) return null
   return (
     <BrandCornerMascot

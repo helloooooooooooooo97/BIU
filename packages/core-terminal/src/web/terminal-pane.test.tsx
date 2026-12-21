@@ -8,18 +8,17 @@ import { emitAppEvent, onAppEvent, type InspectorCaptionEventDetail } from '@biu
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import {
   REVIEW_DWELL_MS,
+  applyHostAgentState,
   clearAgentStatusesForTests,
-  setAgentStatuses,
+  getAgentStatus,
+  getAgentTerminalBinding,
   type AgentActivityState,
+  type AgentStatusMascot,
+  type HostAgentStateSnapshot,
 } from '@biu/web-client/agent-status'
 import type { TerminalCanvasProps } from './terminal-canvas.tsx'
 import { TerminalToolbar } from './terminal-toolbar.tsx'
 import type { Context } from 'cordis'
-import {
-  getTerminalTakeoverForAgent,
-  getTerminalTakeoversSnapshot,
-  resetTerminalTakeovers,
-} from '@biu/web-client/terminal-takeover'
 import { apply as applyTerminalWeb, openTerminalWorkbenchTab } from './index.tsx'
 import {
   peekTerminalPendingCommand,
@@ -27,14 +26,95 @@ import {
   getTerminalPaneMeta,
   getTerminalPaneRuntimeState,
   getTerminalPanesSnapshot,
-  publishTerminalTakeoverForPane,
   reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
   syncAllTerminalPaneCaptions,
   syncTerminalPaneCaption,
   upsertTerminalPaneMeta,
-  waitForPendingTerminalDestroy,
 } from './terminal-store.ts'
+
+const testRevisions = new Map<string, number>()
+
+function nextRev(agentId: string): number {
+  const n = (testRevisions.get(agentId) ?? 0) + 1
+  testRevisions.set(agentId, n)
+  return n
+}
+
+function setAgentStatuses(
+  input:
+    | ReadonlyMap<
+        string,
+        {
+          state: AgentActivityState
+          waitingCount?: number
+          summary?: string
+          title?: string
+          mascot?: AgentStatusMascot
+        }
+      >
+    | Record<
+        string,
+        {
+          state: AgentActivityState
+          waitingCount?: number
+          summary?: string
+          title?: string
+          mascot?: AgentStatusMascot
+        }
+      >,
+): void {
+  const entries = input instanceof Map ? [...input.entries()] : Object.entries(input)
+  for (const [id, entry] of entries) {
+    const existing = getAgentStatus(id)
+    if (
+      existing &&
+      existing.state === entry.state &&
+      (existing.waitingCount ?? 0) === (entry.waitingCount ?? 0) &&
+      (existing.title ?? '') === (entry.title ?? '') &&
+      JSON.stringify(existing.mascot ?? null) === JSON.stringify(entry.mascot ?? null)
+    ) {
+      continue
+    }
+    const rev = nextRev(id)
+    const snap: HostAgentStateSnapshot = {
+      agentId: id,
+      revision: rev,
+      state: entry.state === 'review' ? 'idle' : entry.state,
+      ...(entry.state === 'waiting' ? { waitingCount: entry.waitingCount ?? 1 } : {}),
+      ...(entry.state === 'error' ? { errorReason: entry.summary || 'error' } : {}),
+      ...(entry.state === 'review'
+        ? { lastCompletedRevision: rev, lastTurnEndedAt: rev * 1000, lastTurnEndReason: 'complete' }
+        : {}),
+      engine: existing?.engine ?? { kind: 'native' },
+      updatedAt: rev * 1000,
+    }
+    applyHostAgentState(snap, {
+      ...(entry.title !== undefined ? { title: entry.title } : {}),
+      ...(entry.mascot !== undefined ? { mascot: entry.mascot } : {}),
+    })
+  }
+}
+
+function setTerminalEngine(
+  agentId: string,
+  cliId: string,
+  sessionId = `agent-${agentId}`,
+  state?: HostAgentStateSnapshot['state'],
+): void {
+  const existing = getAgentStatus(agentId)
+  const rev = nextRev(agentId)
+  applyHostAgentState({
+    agentId,
+    revision: rev,
+    state: state ?? existing?.hostState ?? 'idle',
+    engine: {
+      kind: 'terminal-cli',
+      terminal: { cliId, terminalSessionId: sessionId, fallbackKind: 'native' },
+    },
+    updatedAt: rev * 1000,
+  })
+}
 
 const mockSendInputs = vi.hoisted(() => new Map<string, ReturnType<typeof vi.fn>>())
 const mockStateHandlers = vi.hoisted(() => new Map<string, TerminalCanvasProps['onStateChange']>())
@@ -83,13 +163,14 @@ import { TerminalWorkbenchPane } from './terminal-pane.tsx'
 afterEach(() => {
   vi.useRealTimers()
   cleanup()
-  resetTerminalTakeovers()
+  testRevisions.clear()
   clearAgentStatusesForTests()
   mockApiJson.mockClear()
   localStorage.clear()
   mockSendInputs.clear()
   mockStateHandlers.clear()
   mockCanvasProps.clear()
+  vi.unstubAllGlobals()
 })
 
 describe('core-terminal web UI', () => {
@@ -208,6 +289,7 @@ describe('core-terminal web UI', () => {
       mode: 'interactive',
       agentId: 'ag-7',
       title: '测试6',
+      terminalSessionId: 'agent-ag-7',
     })
     const agentMeta = getTerminalPaneMeta(agentPaneId)
     expect(agentMeta?.title).toBe('测试6')
@@ -228,6 +310,7 @@ describe('core-terminal web UI', () => {
       cliId: 'claude-code',
       mode: 'interactive',
       agentId: '  ag-42  ',
+      terminalSessionId: 'agent-ag-42',
     })
     const interactiveMeta = getTerminalPaneMeta(interactivePaneId)
     expect(interactiveMeta?.cliId).toBe('claude-code')
@@ -366,82 +449,60 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
-  test('openTerminalWorkbenchTab persists agentId only for interactive mode and forwards it to TerminalCanvas', () => {
-    const interactivePaneId = openTerminalWorkbenchTab({
-      cliId: 'claude-code',
-      mode: 'interactive',
-      agentId: '  ag-42  ',
-    })
-    const interactiveMeta = getTerminalPaneMeta(interactivePaneId)
-    expect(interactiveMeta?.cliId).toBe('claude-code')
-    expect(interactiveMeta?.agentId).toBe('ag-42')
+  test('external CLI with agentId invokes atomic POST /api/agents/:id/engine; biu CLI and non-agent tabs open directly', async () => {
+    const engineCalls: Array<{ url: string; body: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        if (url.includes('/engine')) {
+          engineCalls.push({ url, body })
+          const agentId = url.split('/api/agents/')[1]?.split('/')[0] ?? 'ag-1'
+          const cliId = String((body as { cliId?: string })?.cliId ?? 'agy')
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              agentId,
+              terminalSessionId: `agent-${agentId}`,
+              terminalSession: { id: `agent-${agentId}`, cliId, agentId, title: 'Agent One' },
+              agentState: {
+                agentId,
+                revision: nextRev(agentId),
+                state: 'idle',
+                engine: {
+                  kind: 'terminal-cli',
+                  terminal: { cliId, terminalSessionId: `agent-${agentId}`, fallbackKind: 'native' },
+                },
+                updatedAt: Date.now(),
+              },
+              config: null,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({}), { status: 200 })
+      }),
+    )
 
-    const persistedRaw = localStorage.getItem('biu.terminal.panes.v1') ?? '[]'
-    const persisted = JSON.parse(persistedRaw) as Array<{ paneId: string; agentId?: string }>
-    expect(persisted.find((item) => item.paneId === interactivePaneId)?.agentId).toBe('ag-42')
-
-    render(<TerminalWorkbenchPane paneId={interactivePaneId} active={true} />)
-    expect(mockCanvasProps.get(interactiveMeta!.sessionId)?.agentId).toBe('ag-42')
-
-    const installPaneId = openTerminalWorkbenchTab({
-      cliId: 'claude-code',
-      mode: 'install',
-      agentId: 'ag-42',
-    })
-    expect(getTerminalPaneMeta(installPaneId)?.agentId).toBeUndefined()
-
-    const shellPaneId = openTerminalWorkbenchTab({
-      mode: 'shell',
-    })
-    expect(getTerminalPaneMeta(shellPaneId)?.agentId).toBeUndefined()
-
-    removeTerminalPaneMeta(interactivePaneId)
-    removeTerminalPaneMeta(installPaneId)
-    removeTerminalPaneMeta(shellPaneId)
-  })
-
-  test('external CLI with agentId publishes takeover immediately; biu CLI and non-agent tabs do not', () => {
     const agyPane = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-1', title: 'Agent One' })
-    const agyMeta = getTerminalPaneMeta(agyPane)!
-    expect(getTerminalTakeoverForAgent('ag-1')).toEqual({
-      agentId: 'ag-1',
-      paneId: agyPane,
-      sessionId: agyMeta.sessionId,
+    expect(agyPane).toBe('terminal::agent-ag-1')
+    await vi.waitFor(() => expect(getAgentTerminalBinding('ag-1')).not.toBeNull())
+    expect(getAgentTerminalBinding('ag-1')).toEqual({
       cliId: 'agy',
-      cliLabel: 'Antigravity CLI',
-      title: 'Agent One',
+      terminalSessionId: 'agent-ag-1',
+      fallbackKind: 'native',
     })
-
-    const claudePane = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive', agentId: 'ag-2' })
-    expect(getTerminalTakeoverForAgent('ag-2')).toMatchObject({ paneId: claudePane, cliLabel: 'Claude Code' })
 
     openTerminalWorkbenchTab({ cliId: 'biu', mode: 'interactive', agentId: 'ag-3', initialCommand: 'biu attach ag-3' })
     openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive' })
     openTerminalWorkbenchTab({ cliId: 'agy', mode: 'install', agentId: 'ag-4' })
-    expect(getTerminalTakeoverForAgent('ag-3')).toBeNull()
-    expect(getTerminalTakeoverForAgent('ag-4')).toBeNull()
-    expect(Array.from(getTerminalTakeoversSnapshot().keys()).sort()).toEqual(['ag-1', 'ag-2'])
+    expect(engineCalls).toHaveLength(1)
+    expect(getAgentTerminalBinding('ag-3')).toBeNull()
+    expect(getAgentTerminalBinding('ag-4')).toBeNull()
   })
 
-  test('TerminalWorkbenchPane keeps takeover while live and clears it on exited/error', () => {
-    const paneId = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-5' })
-    const sessionId = getTerminalPaneMeta(paneId)!.sessionId
-    render(<TerminalWorkbenchPane paneId={paneId} active={true} />)
-    expect(getTerminalTakeoverForAgent('ag-5')?.paneId).toBe(paneId)
-
-    for (const live of ['connected', 'reconnecting', 'connecting'] as const) {
-      act(() => mockStateHandlers.get(sessionId)?.(live))
-      expect(getTerminalTakeoverForAgent('ag-5')?.paneId).toBe(paneId)
-    }
-    act(() => mockStateHandlers.get(sessionId)?.('exited', 0))
-    expect(getTerminalTakeoverForAgent('ag-5')).toBeNull()
-    act(() => mockStateHandlers.get(sessionId)?.('connected'))
-    expect(getTerminalTakeoverForAgent('ag-5')?.paneId).toBe(paneId)
-    act(() => mockStateHandlers.get(sessionId)?.('error'))
-    expect(getTerminalTakeoverForAgent('ag-5')).toBeNull()
-  })
-
-  test('closing a bound external CLI tab detaches view only; closing shell/biu or releasing takeover DELETEs the session', async () => {
+  test('closing a bound external CLI tab detaches view only; closing shell/biu DELETEs session; Host agent/state switch closes stale bound tab', async () => {
     const offApply = (() => {
       let dispose: (() => void) | undefined
       const ctx = {
@@ -457,16 +518,19 @@ describe('core-terminal web UI', () => {
     const offClosed = onAppEvent('biu:workbench-pane-closed', (id) => closedPanes.push(id))
 
     try {
-      // 1) Closing a bound external CLI workbench tab detaches view ONLY (does NOT kill PTY or clear takeover/meta)
-      const paneA = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive', agentId: 'ag-6' })
+      // 1) Closing a bound external CLI workbench tab detaches view ONLY (does NOT kill PTY)
+      setTerminalEngine('ag-6', 'claude-code', 'agent-ag-6')
+      const paneA = openTerminalWorkbenchTab({
+        cliId: 'claude-code',
+        mode: 'interactive',
+        agentId: 'ag-6',
+        terminalSessionId: 'agent-ag-6',
+      })
       expect(paneA).toBe('terminal::agent-ag-6')
-      const sessionA = getTerminalPaneMeta(paneA)!.sessionId
-      expect(sessionA).toBe('agent-ag-6')
-      expect(getTerminalTakeoverForAgent('ag-6')).not.toBeNull()
       emitAppEvent('biu:inspector-pane-closed', paneA)
-      expect(getTerminalTakeoverForAgent('ag-6')).toMatchObject({ paneId: paneA, cliId: 'claude-code' })
+      expect(getAgentTerminalBinding('ag-6')).toMatchObject({ cliId: 'claude-code', terminalSessionId: 'agent-ag-6' })
       expect(getTerminalPaneMeta(paneA)).toMatchObject({ agentId: 'ag-6', cliId: 'claude-code' })
-      expect(mockApiJson).not.toHaveBeenCalledWith(`/api/terminal/sessions/${sessionA}`, { method: 'DELETE' })
+      expect(mockApiJson).not.toHaveBeenCalledWith('/api/terminal/sessions/agent-ag-6', { method: 'DELETE' })
 
       // 1b) Closing an unbound plain shell tab DOES destroy the remote PTY & remove metadata
       const shellPane = openTerminalWorkbenchTab({ mode: 'shell' })
@@ -487,44 +551,46 @@ describe('core-terminal web UI', () => {
       expect(getTerminalPaneMeta(biuPane)).toBeUndefined()
       expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${biuSession}`, { method: 'DELETE' })
 
-      // 2) Release by agentId — takeover stays locked while DELETE (host flushAndUnregister) is in-flight
-      let resolveDeleteB: (() => void) | null = null
-      mockApiJson.mockImplementationOnce(
-        () =>
-          new Promise<Record<string, unknown>>((resolve) => {
-            resolveDeleteB = () => resolve({ ok: true })
-          }),
-      )
-      const paneB = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-7' })
-      const sessionB = getTerminalPaneMeta(paneB)!.sessionId
-      emitAppEvent('biu:release-terminal-takeover', { agentId: 'ag-7' })
-      await vi.waitFor(() =>
-        expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${sessionB}`, { method: 'DELETE' }),
-      )
-      expect(getTerminalTakeoverForAgent('ag-7')).not.toBeNull()
+      // 2) Host agent/state switching away from terminal-cli closes the stale bound pane automatically
+      setTerminalEngine('ag-7', 'agy', 'agent-ag-7')
+      const paneB = openTerminalWorkbenchTab({
+        cliId: 'agy',
+        mode: 'interactive',
+        agentId: 'ag-7',
+        terminalSessionId: 'agent-ag-7',
+      })
+      expect(getTerminalPaneMeta(paneB)).toBeDefined()
+      applyHostAgentState({
+        agentId: 'ag-7',
+        revision: nextRev('ag-7'),
+        state: 'idle',
+        engine: { kind: 'native' },
+        updatedAt: Date.now(),
+      })
       expect(getTerminalPaneMeta(paneB)).toBeUndefined()
       expect(closedPanes).toContain(paneB)
-      resolveDeleteB!()
-      await vi.waitFor(() => expect(getTerminalTakeoverForAgent('ag-7')).toBeNull())
 
-      // 3) Release by explicit paneId — even if DELETE fails, finally still clears takeover
-      let rejectDeleteC: ((err: Error) => void) | null = null
-      mockApiJson.mockImplementationOnce(
-        () =>
-          new Promise<Record<string, unknown>>((_resolve, reject) => {
-            rejectDeleteC = reject
-          }),
-      )
-      const paneC = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-8' })
-      const sessionC = getTerminalPaneMeta(paneC)!.sessionId
-      emitAppEvent('biu:release-terminal-takeover', { agentId: 'ag-8', paneId: paneC })
-      await vi.waitFor(() =>
-        expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${sessionC}`, { method: 'DELETE' }),
-      )
-      expect(getTerminalTakeoverForAgent('ag-8')).not.toBeNull()
-      rejectDeleteC!(new Error('network error'))
-      await vi.waitFor(() => expect(getTerminalTakeoverForAgent('ag-8')).toBeNull())
-      expect(closedPanes).toContain(paneC)
+      // 3) Host agent/state migrating to a DIFFERENT terminalSessionId also closes the superseded bound pane
+      setTerminalEngine('ag-8', 'agy', 'legacy-rand-88')
+      const legacyPane = openTerminalWorkbenchTab({
+        cliId: 'agy',
+        mode: 'interactive',
+        agentId: 'ag-8',
+        terminalSessionId: 'legacy-rand-88',
+      })
+      expect(getTerminalPaneMeta(legacyPane)).toBeDefined()
+      applyHostAgentState({
+        agentId: 'ag-8',
+        revision: nextRev('ag-8'),
+        state: 'idle',
+        engine: {
+          kind: 'terminal-cli',
+          terminal: { cliId: 'claude-code', terminalSessionId: 'agent-ag-8', fallbackKind: 'native' },
+        },
+        updatedAt: Date.now(),
+      })
+      expect(getTerminalPaneMeta(legacyPane)).toBeUndefined()
+      expect(closedPanes).toContain(legacyPane)
 
       // Clean up detached paneA
       removeTerminalPaneMeta(paneA)
@@ -556,7 +622,14 @@ describe('core-terminal web UI', () => {
       setAgentStatuses({
         'ag-9': { state: 'working', title: 'Nine Agent', summary: '运行中' },
       })
-      const paneId = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-9', title: 'Nine' })
+      setTerminalEngine('ag-9', 'agy', 'agent-ag-9')
+      const paneId = openTerminalWorkbenchTab({
+        cliId: 'agy',
+        mode: 'interactive',
+        agentId: 'ag-9',
+        title: 'Nine',
+        terminalSessionId: 'agent-ag-9',
+      })
       // Simulate closing (detaching) the tab while CLI keeps running
       emitAppEvent('biu:inspector-pane-closed', paneId)
       tabEvents.length = 0
@@ -573,8 +646,8 @@ describe('core-terminal web UI', () => {
         agentId: 'ag-9',
         agentStatus: 'working',
       })
-      // takeover untouched by focusing
-      expect(getTerminalTakeoverForAgent('ag-9')?.paneId).toBe(paneId)
+      // Host terminal binding untouched by focusing
+      expect(getAgentTerminalBinding('ag-9')?.terminalSessionId).toBe('agent-ag-9')
 
       // non-terminal pane ids are ignored
       emitAppEvent('biu:focus-terminal-tab', { paneId: 'database:/pages' })
@@ -589,38 +662,48 @@ describe('core-terminal web UI', () => {
     }
   })
 
-  test('openTerminalWorkbenchTab enforces deterministic single-instance terminal::agent-<agentId> and handles CLI switch cleanly', () => {
-    const pane1 = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-det-1' })
+  test('openTerminalWorkbenchTab reuses deterministic terminal::agent-<agentId> and bumps launchSeq when switching provisioned CLIs', () => {
+    setTerminalEngine('ag-det-1', 'agy', 'agent-ag-det-1')
+    const pane1 = openTerminalWorkbenchTab({
+      cliId: 'agy',
+      mode: 'interactive',
+      agentId: 'ag-det-1',
+      terminalSessionId: 'agent-ag-det-1',
+    })
     expect(pane1).toBe('terminal::agent-ag-det-1')
     expect(getTerminalPaneMeta(pane1)?.sessionId).toBe('agent-ag-det-1')
-    expect(peekTerminalPendingCommand(pane1)).toBe('agy')
-
-    // Consume pendingCommand as if PTY already started
-    expect(consumeTerminalPendingCommand(pane1, 'agy')).toBe('agy')
-    expect(peekTerminalPendingCommand(pane1)).toBeUndefined()
-
-    // Re-opening SAME (agentId, cliId) focuses existing pane WITHOUT overwriting pendingCommand or deleting PTY
-    const pane2 = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-det-1' })
-    expect(pane2).toBe('terminal::agent-ag-det-1')
-    expect(peekTerminalPendingCommand(pane2)).toBeUndefined()
-    expect(mockApiJson).not.toHaveBeenCalled()
-
-    // Switching to a DIFFERENT cliId on the same Agent destroys old PTY, bumps launchSeq, and reuses terminal::agent-<agentId>
     const seqBefore = getTerminalPaneMeta(pane1)?.launchSeq ?? 0
     expect(seqBefore).toBeGreaterThan(0)
-    const pane3 = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive', agentId: 'ag-det-1' })
+
+    // Re-opening SAME (agentId, cliId) focuses existing pane without bumping launchSeq
+    const pane2 = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-det-1' })
+    expect(pane2).toBe('terminal::agent-ag-det-1')
+    expect(getTerminalPaneMeta(pane2)?.launchSeq).toBe(seqBefore)
+    expect(mockApiJson).not.toHaveBeenCalled()
+
+    // Switching to a DIFFERENT provisioned cliId bumps launchSeq and updates cliId on terminal::agent-<agentId>
+    setTerminalEngine('ag-det-1', 'claude-code', 'agent-ag-det-1')
+    const pane3 = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: 'ag-det-1',
+      terminalSessionId: 'agent-ag-det-1',
+    })
     expect(pane3).toBe('terminal::agent-ag-det-1')
-    expect(mockApiJson).toHaveBeenCalledWith('/api/terminal/sessions/agent-ag-det-1', { method: 'DELETE' })
     expect(getTerminalPaneMeta(pane3)?.cliId).toBe('claude-code')
     const seqAfterSwitch = getTerminalPaneMeta(pane3)?.launchSeq ?? 0
     expect(seqAfterSwitch).toBeGreaterThan(seqBefore)
-    expect(peekTerminalPendingCommand(pane3)).toBe('claude')
-    expect(getTerminalTakeoverForAgent('ag-det-1')?.cliId).toBe('claude-code')
+    expect(getAgentTerminalBinding('ag-det-1')?.cliId).toBe('claude-code')
 
-    // Releasing (removing meta) and immediately re-opening the same deterministic paneId still produces a strictly higher launchSeq
+    // Releasing (removing meta) and re-opening produces a strictly higher launchSeq
     removeTerminalPaneMeta(pane3)
-    resetTerminalTakeovers()
-    const pane4 = openTerminalWorkbenchTab({ cliId: 'codex', mode: 'interactive', agentId: 'ag-det-1' })
+    setTerminalEngine('ag-det-1', 'codex', 'agent-ag-det-1')
+    const pane4 = openTerminalWorkbenchTab({
+      cliId: 'codex',
+      mode: 'interactive',
+      agentId: 'ag-det-1',
+      terminalSessionId: 'agent-ag-det-1',
+    })
     expect(pane4).toBe('terminal::agent-ag-det-1')
     expect(getTerminalPaneMeta(pane4)?.launchSeq ?? 0).toBeGreaterThan(seqAfterSwitch)
 
@@ -665,7 +748,7 @@ describe('core-terminal web UI', () => {
         label: '冷启动智能体',
         agentId: 'ag-cold',
         agentStatus: 'waiting',
-        statusSummary: '待确认',
+        statusSummary: 'Waiting for approval',
       })
 
       // Mounting TerminalWorkbenchPane also derives agentId and forwards it to TerminalCanvas
@@ -731,6 +814,7 @@ describe('core-terminal web UI', () => {
       agentId: 'ag-bind-1',
       title: 'Stale Title',
       cwd: '/Users/dev/repo',
+      terminalSessionId: 'agent-ag-bind-1',
     })
     const sessionId = getTerminalPaneMeta(paneId)!.sessionId
 
@@ -771,7 +855,6 @@ describe('core-terminal web UI', () => {
       })
     })
     expect(getTerminalPaneMeta(paneId)?.title).toBe('性能优化专家')
-    expect(getTerminalTakeoverForAgent('ag-bind-1')?.title).toBe('性能优化专家')
     expect(captions.at(-1)).toMatchObject({
       id: paneId,
       label: '性能优化专家',
@@ -825,12 +908,12 @@ describe('core-terminal web UI', () => {
       mockStateHandlers.get('bound-states')?.('connected')
     })
 
-    const states: Array<{ state: AgentActivityState; summary?: string }> = [
+    const states: Array<{ state: AgentActivityState; summary?: string; expectedSummary?: string }> = [
       { state: 'idle' },
-      { state: 'working', summary: '运行中' },
-      { state: 'waiting', summary: '待确认' },
-      { state: 'review', summary: '刚完成' },
-      { state: 'error', summary: '出错了' },
+      { state: 'working', expectedSummary: 'Working' },
+      { state: 'waiting', expectedSummary: 'Waiting for approval' },
+      { state: 'review', expectedSummary: 'Ready for review' },
+      { state: 'error', summary: '出错了', expectedSummary: 'Stopped (出错了)' },
     ]
 
     for (const item of states) {
@@ -854,8 +937,8 @@ describe('core-terminal web UI', () => {
         agentMascot: mascot,
         subtitle: '/Users/dev/app',
       })
-      if (item.summary) {
-        expect(latest?.statusSummary).toBe(item.summary)
+      if (item.expectedSummary) {
+        expect(latest?.statusSummary).toBe(item.expectedSummary)
       }
       expect('statusDot' in (latest ?? {})).toBe(false)
     }
@@ -876,22 +959,26 @@ describe('core-terminal web UI', () => {
     expect(captions.at(-1)?.agentStatus).toBe('review')
     expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
 
-    // Non-zero exit code overrides boundAgentStatus to 'error'
+    // Non-zero exit code / local connection error do NOT synthesize client-side error;
+    // Host `agent/state` is the single authoritative source of bound agent error status.
     act(() => {
       mockStateHandlers.get('bound-states')?.('exited', 137)
     })
-    expect(captions.at(-1)?.agentStatus).toBe('error')
+    expect(captions.at(-1)?.agentStatus).toBe('review')
     expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
 
-    // Connection error also overrides boundAgentStatus to 'error'
     act(() => {
-      mockStateHandlers.get('bound-states')?.('connected')
-    })
-    expect(captions.at(-1)?.agentStatus).toBe('review')
-    act(() => {
-      mockStateHandlers.get('bound-states')?.('error')
+      setAgentStatuses({
+        'ag-states': {
+          state: 'error',
+          title: 'Agent Five',
+          mascot,
+          summary: 'exit 137',
+        },
+      })
     })
     expect(captions.at(-1)?.agentStatus).toBe('error')
+    expect(captions.at(-1)?.statusSummary).toBe('Stopped (exit 137)')
     expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
 
     removeTerminalPaneMeta(paneId)
@@ -1159,7 +1246,7 @@ describe('core-terminal web UI', () => {
       agentId: 'ag-bg-1',
       agentStatus: 'working',
       agentMascot: { shape: 'gem', color: 'sky', eye: 2 },
-      statusSummary: '运行中',
+      statusSummary: 'Working',
     })
 
     // 3. Reconciling from GET /api/terminal/sessions recovers host-known panes & restores takeover locks
@@ -1214,11 +1301,9 @@ describe('core-terminal web UI', () => {
       icon: 'acp:claude-code',
       agentId: 'ag-host-2',
     })
-    // Live external CLI restores takeover lock; exited session does NOT lock Web composer
-    expect(getTerminalTakeoverForAgent('ag-host-2')?.paneId).toBe('terminal::agent-ag-host-2')
-    expect(getTerminalTakeoverForAgent('ag-bg-1')).toBeNull()
 
-    // 4. Re-opening terminal for an already-open bound (agentId, cliId) focuses & reuses the deterministic tab
+    // 4. Re-opening terminal for an already-bound (agentId, cliId) focuses & reuses the deterministic tab
+    setTerminalEngine('ag-host-2', 'claude-code', 'agent-ag-host-2')
     emitAppEvent('biu:inspector-opened', { opened: ['terminal::agent-ag-host-2'] })
     const reusedPane = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive', agentId: 'ag-host-2' })
     expect(reusedPane).toBe('terminal::agent-ag-host-2')
@@ -1230,8 +1315,7 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
-  test('re-opening agy for an agent with a legacy random-ID live takeover focuses the legacy pane instead of spawning an empty bare-shell deterministic pane', () => {
-    // Simulate a legacy pre-deterministic live agy session hydrated from biu-pty-daemon
+  test('re-opening agy for an agent with a legacy random-ID live Host binding focuses the legacy pane instead of spawning a new pane', () => {
     const legacyPaneId = 'terminal::mxvu7djbuwbrr3'
     upsertTerminalPaneMeta(legacyPaneId, {
       title: 'AI 修复专员',
@@ -1240,7 +1324,7 @@ describe('core-terminal web UI', () => {
       cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
       agentId: 'vpgmfebj9k1b',
     })
-    publishTerminalTakeoverForPane(legacyPaneId)
+    setTerminalEngine('vpgmfebj9k1b', 'agy', 'mxvu7djbuwbrr3')
 
     const activatedTabs: string[] = []
     const offTab = onAppEvent('biu:workbench-tab', (detail) => {
@@ -1258,7 +1342,6 @@ describe('core-terminal web UI', () => {
 
     expect(returnedPane).toBe(legacyPaneId)
     expect(activatedTabs.at(-1)).toBe(legacyPaneId)
-    // Must NOT create a bare empty deterministic pane without cliId/pendingCommand
     expect(getTerminalPaneMeta('terminal::agent-vpgmfebj9k1b')).toBeUndefined()
 
     offTab()
@@ -1311,7 +1394,7 @@ describe('core-terminal web UI', () => {
     }
   })
 
-  test('detached external CLI takeover unlocks immediately on biu:terminal-session-exit and updates runtime state + caption', () => {
+  test('biu:terminal-session-exit updates plain shell runtime state and Host agent/state drives bound agent error status', () => {
     const cleanups: Array<() => void> = []
     const fakeCtx = {
       slots: {
@@ -1330,32 +1413,31 @@ describe('core-terminal web UI', () => {
 
     try {
       applyTerminalWeb(fakeCtx)
-      // Open external CLI for agent, then detach (close tab) so pane is unmounted
+      setTerminalEngine('ag-detached', 'agy', 'agent-ag-detached')
       const paneId = openTerminalWorkbenchTab({
         cliId: 'agy',
         mode: 'interactive',
         agentId: 'ag-detached',
         title: 'Detached CLI',
+        terminalSessionId: 'agent-ag-detached',
       })
       emitAppEvent('biu:inspector-pane-closed', paneId)
-      expect(getTerminalTakeoverForAgent('ag-detached')?.paneId).toBe(paneId)
 
-      // Exit of a DIFFERENT sessionId must NOT clear the active takeover
-      emitAppEvent('biu:terminal-session-exit', {
-        sessionId: 'old-unrelated-session',
-        agentId: 'ag-detached',
-        exitCode: 0,
-      })
-      expect(getTerminalTakeoverForAgent('ag-detached')?.paneId).toBe(paneId)
-
-      // Host broadcasts terminal/session-exit for the detached CLI with non-zero exitCode ->
-      // takeover lock is cleared immediately AND runtime state/caption reflect exit!
+      // Host emits terminal/session-exit + authoritative agent/state with error & cleared binding
       emitAppEvent('biu:terminal-session-exit', {
         sessionId: 'agent-ag-detached',
         agentId: 'ag-detached',
         exitCode: 137,
       })
-      expect(getTerminalTakeoverForAgent('ag-detached')).toBeNull()
+      applyHostAgentState({
+        agentId: 'ag-detached',
+        revision: nextRev('ag-detached'),
+        state: 'error',
+        errorReason: 'exit_137',
+        engine: { kind: 'native' },
+        updatedAt: Date.now(),
+      })
+      expect(getAgentTerminalBinding('ag-detached')).toBeNull()
       expect(getTerminalPaneRuntimeState(paneId)).toEqual({ connState: 'exited', exitCode: 137 })
       expect(captions.get(paneId)?.agentStatus).toBe('error')
     } finally {
@@ -1365,27 +1447,26 @@ describe('core-terminal web UI', () => {
     }
   })
 
-  test('resetWorkspaceClientCaches clears terminal paneStore, runtimeStateByPane, openedTerminalPaneIds, and takeoverStore', () => {
+  test('resetWorkspaceClientCaches clears terminal paneStore, runtimeStateByPane, and agent-status store', () => {
+    setTerminalEngine('ag-ws-1', 'claude-code', 'agent-ag-ws-1')
     const paneId = openTerminalWorkbenchTab({
       cliId: 'claude-code',
       mode: 'interactive',
       agentId: 'ag-ws-1',
       title: 'Workspace 1 CLI',
+      terminalSessionId: 'agent-ag-ws-1',
     })
-    emitAppEvent('biu:terminal-session-exit', { sessionId: 'unrelated' })
     expect(getTerminalPanesSnapshot().has(paneId)).toBe(true)
-    expect(getTerminalTakeoverForAgent('ag-ws-1')?.paneId).toBe(paneId)
+    expect(getAgentTerminalBinding('ag-ws-1')?.terminalSessionId).toBe('agent-ag-ws-1')
 
-    // Switch workspace -> all terminal stores & takeover locks must be wiped cleanly
     resetWorkspaceClientCaches()
     expect(getTerminalPanesSnapshot().size).toBe(0)
     expect(getTerminalPaneMeta(paneId)).toBeUndefined()
     expect(getTerminalPaneRuntimeState(paneId)).toBeUndefined()
-    expect(getTerminalTakeoverForAgent('ag-ws-1')).toBeNull()
-    expect(getTerminalTakeoversSnapshot().size).toBe(0)
+    expect(getAgentTerminalBinding('ag-ws-1')).toBeNull()
   })
 
-  test('switching CLIs from a legacy random-ID session awaits old DELETE before focusing the new deterministic CLI tab', async () => {
+  test('switching CLIs from a legacy random-ID binding awaits POST /api/agents/:id/engine before focusing the new CLI tab', async () => {
     const legacySessionId = 'legacyrand99'
     const legacyPaneId = `terminal::${legacySessionId}`
     const agentId = 'ag-legacy-switch'
@@ -1398,19 +1479,42 @@ describe('core-terminal web UI', () => {
       cliId: 'agy',
       agentId,
     })
-    publishTerminalTakeoverForPane(legacyPaneId)
+    setTerminalEngine(agentId, 'agy', legacySessionId)
 
-    let resolveDelete!: () => void
-    const deleteGate = new Promise<void>((resolve) => {
-      resolveDelete = resolve
+    let resolveSwitch!: () => void
+    const switchGate = new Promise<void>((resolve) => {
+      resolveSwitch = resolve
     })
-    mockApiJson.mockImplementation(async (path: string, init?: { method?: string }) => {
-      if (path === `/api/terminal/sessions/${legacySessionId}` && init?.method === 'DELETE') {
-        await deleteGate
-        return { ok: true }
-      }
-      return {}
-    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes(`/api/agents/${agentId}/engine`)) {
+          await switchGate
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              agentId,
+              terminalSessionId: newSessionId,
+              terminalSession: { id: newSessionId, cliId: 'claude-code', agentId, title: 'Legacy Agent' },
+              agentState: {
+                agentId,
+                revision: nextRev(agentId),
+                state: 'idle',
+                engine: {
+                  kind: 'terminal-cli',
+                  terminal: { cliId: 'claude-code', terminalSessionId: newSessionId, fallbackKind: 'native' },
+                },
+                updatedAt: Date.now(),
+              },
+              config: null,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({}), { status: 200 })
+      }),
+    )
 
     const activatedTabs: string[] = []
     const offTab = onAppEvent('biu:workbench-tab', (detail) => {
@@ -1427,24 +1531,17 @@ describe('core-terminal web UI', () => {
       })
       expect(returnedPane).toBe(newPaneId)
 
-      // Before old DELETE resolves, new tab must NOT have been opened/focused yet
+      // Before Host atomic engine switch finishes, new tab must NOT have been focused yet
       await Promise.resolve()
       expect(activatedTabs).toEqual([])
 
-      // Pending destroy gate is ALSO registered under the new deterministic sessionId
-      let waitDone = false
-      const waitPromise = waitForPendingTerminalDestroy(newSessionId).then(() => {
-        waitDone = true
+      resolveSwitch()
+      await vi.waitFor(() => expect(activatedTabs).toEqual([newPaneId]))
+      expect(getAgentTerminalBinding(agentId)).toEqual({
+        cliId: 'claude-code',
+        terminalSessionId: newSessionId,
+        fallbackKind: 'native',
       })
-      await Promise.resolve()
-      expect(waitDone).toBe(false)
-
-      // Once old legacy DELETE finishes flushing, both wait gate and new tab focus resolve!
-      resolveDelete()
-      await waitPromise
-      await new Promise((r) => setTimeout(r, 0))
-      expect(waitDone).toBe(true)
-      expect(activatedTabs).toEqual([newPaneId])
     } finally {
       offTab()
       removeTerminalPaneMeta(legacyPaneId)

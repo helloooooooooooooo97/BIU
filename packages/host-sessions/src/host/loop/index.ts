@@ -5,8 +5,7 @@ import { bindObservability, getBlobPort, getChatPort, getObservabilityPort } fro
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { currentAccountId, currentActorContext, dataHome, runWithActorContext } from '@biu/host-runtime/data-paths'
-import { dataPath } from '@biu/host-storage/data-dir'
+import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
 import { formatLiveUiContext, isSessionCompactPoint, MAX_SESSION_STEPS_CEILING, type SessionEventBody } from '@biu/types/session'
 import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
 import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
@@ -22,7 +21,17 @@ import {
   shouldAutoCompact,
 } from './auto-compact.ts'
 import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
-import { AcpAgentRunner, AcpSessionPool, listAcpPresetsWithAvailability } from '../acp/index.ts'
+import { AcpRuntimeService } from '../acp/runtime.ts'
+
+function reportLoopWorking(ctx: Context, agentId: string, working: boolean, step?: number): void {
+  const stateSvc =
+    typeof ctx.get === 'function'
+      ? (ctx.get('agentState' as never) as
+          | { reportWorking?: (id: string, busy: boolean, opts?: { step?: number }) => void }
+          | undefined)
+      : undefined
+  stateSvc?.reportWorking?.(agentId, working, typeof step === 'number' ? { step } : undefined)
+}
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
@@ -386,12 +395,12 @@ export class AgentLoop implements SteerableAgentRunner {
     req = this.ctx.waterfall('agent/pre-step', req, () => req)
     if (req.reject) {
       await session.append(this.agentId, { type: 'turn/end', turn, reason: req.reject })
-      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+      reportLoopWorking(this.ctx, this.agentId, false)
       return { text: req.reject, steps: [] }
     }
     if (!req.messages.length) {
       await session.append(this.agentId, { type: 'turn/end', turn, reason: 'empty' })
-      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+      reportLoopWorking(this.ctx, this.agentId, false)
       return { text: '（空回合）', steps: [] }
     }
 
@@ -435,7 +444,7 @@ export class AgentLoop implements SteerableAgentRunner {
     const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
     const initialStepStarted = !this.signal.aborted && (!Number.isFinite(maxSteps) || maxSteps > 0)
     if (initialStepStarted) {
-      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'running', step: 0 })
+      reportLoopWorking(this.ctx, this.agentId, true, 0)
     }
     await this.appendMany(session, [
       ...req.messages.map((item, idx) => ({
@@ -646,10 +655,10 @@ export class AgentLoop implements SteerableAgentRunner {
               { type: 'assistant/message', text },
               { type: 'turn/end', turn, reason: 'max-steps' },
             ])
-            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
+            reportLoopWorking(this.ctx, this.agentId, false)
             return { text, steps, halt: true }
           }
-          this.ctx.emit('agent/status', { agentId: this.agentId, status: 'running', step })
+          reportLoopWorking(this.ctx, this.agentId, true, step)
           await session.append(this.agentId, { type: 'step/start', turn, step })
           if (this.signal.aborted) {
             await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
@@ -706,7 +715,7 @@ export class AgentLoop implements SteerableAgentRunner {
           if (recovered.kind === 'cancel') {
             await drainPendingChunks()
             await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
-            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+            reportLoopWorking(this.ctx, this.agentId, false)
             throw new Error('cancelled')
           }
           if (recovered.kind === 'fail') {
@@ -717,7 +726,7 @@ export class AgentLoop implements SteerableAgentRunner {
               { type: 'step/end', turn, step },
               { type: 'turn/end', turn, reason: 'llm-error' },
             ])
-            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+            reportLoopWorking(this.ctx, this.agentId, false)
             return { text, steps, halt: true }
           }
           reply = recovered.reply
@@ -740,7 +749,7 @@ export class AgentLoop implements SteerableAgentRunner {
             { type: 'turn/end', turn, reason: 'complete' },
           ])
           this.ctx.emit('agent/finished', { agentId: this.agentId, text: final })
-          this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
+          reportLoopWorking(this.ctx, this.agentId, false)
           void Promise.resolve(session.autoRenameOnFirstReply?.(this.agentId, promptLocale)).catch(() => undefined)
           return { text: final, steps }
         }
@@ -853,7 +862,7 @@ export class AgentLoop implements SteerableAgentRunner {
           steps.push(...outcomes.map(({ name, ok, detail }) => ({ name, ok, detail })))
           if (outcomes.some((item) => item.cancelled) || this.signal.aborted) {
             await enqueueAppend({ type: 'turn/end', turn, reason: 'cancelled' })
-            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+            reportLoopWorking(this.ctx, this.agentId, false)
             throw new Error('cancelled')
           }
         }
@@ -915,7 +924,7 @@ export class AgentLoop implements SteerableAgentRunner {
               { type: 'turn/end', turn, reason: 'tool-loop-detected' },
             ])
             this.ctx.emit('agent/finished', { agentId: this.agentId, text: notice })
-            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
+            reportLoopWorking(this.ctx, this.agentId, false)
             return { text: notice, steps, halt: true }
           }
         } else {
@@ -940,76 +949,49 @@ export class AgentLoop implements SteerableAgentRunner {
 export class AgentLoopService extends Service {
   private factory: AgentLoopFactory
   private activeLoops = 0
-  private readonly acpPool: AcpSessionPool
   readonly config: AgentLoopPluginConfig
 
   constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
     super(ctx, 'agentLoop')
     this.config = config
-    const cacheFilePath = getRuntimeCapabilities().allowLocalDiskState
-      ? dataPath(dataHome(), 'acp-model-catalogs.json')
-      : undefined
-    this.acpPool = new AcpSessionPool({ cacheFilePath })
+    if (!ctx.get('acpRuntime' as never)) {
+      new AcpRuntimeService(ctx)
+    }
     this.factory = (llmConfig, agentId, signal) => this.defaultCreate(llmConfig, agentId, signal)
 
-    ctx.effect(() => {
-      let warmupTimer: ReturnType<typeof setTimeout> | null = null
-      let disposed = false
-      // 桌面端启动后静默预热已安装的原生 ACP CLI（不拉起 npx），提前落盘模型目录缓存
-      if (cacheFilePath && !process.env.VITEST) {
-        warmupTimer = setTimeout(() => {
-          void (async () => {
-            try {
-              const presets = await listAcpPresetsWithAvailability()
-              for (const preset of presets) {
-                if (disposed) return
-                if (!preset.installedNative || preset.viaNpx) continue
-                const cfg = { preset: preset.id, command: preset.command, args: preset.args }
-                if (this.acpPool.getModels('__acp_warmup__', cfg)) continue
-                await this.acpPool.probeModels(cfg).catch(() => null)
-              }
-            } catch {
-              /* 预热失败静默忽略，按需探测仍可正常工作 */
-            }
-          })()
-        }, 1_500)
-        warmupTimer.unref?.()
-      }
-      return () => {
-        disposed = true
-        if (warmupTimer) clearTimeout(warmupTimer)
-        this.acpPool.disposeAll()
-      }
-    }, 'agentLoop.acp-pool')
-
     bindObservability(ctx, 'agentLoop.observability', (obs) =>
-      obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops, acpProcesses: this.acpPool.size() })),
+      obs.registerGauge('agentLoop', () => ({
+        activeLoops: this.activeLoops,
+        acpProcesses: this.getAcpRuntime()?.poolSize() ?? 0,
+      })),
     )
   }
 
-  /** 关闭某条代理复用的常驻 ACP CLI 进程（改配置 / 释放代理 / 删代理时调用）。 */
+  private getAcpRuntime(): AcpRuntimeService | undefined {
+    return typeof this.ctx.get === 'function'
+      ? (this.ctx.get('acpRuntime' as never) as AcpRuntimeService | undefined)
+      : undefined
+  }
+
+  /** Delegate to AcpRuntimeService. */
   disposeAcpSession(agentId: string): boolean {
-    return this.acpPool.dispose(agentId)
+    return this.getAcpRuntime()?.disposeSession(agentId) ?? false
   }
 
-  /** 读取当前活跃 ACP 会话（或同 CLI 共享缓存）上报的子模型列表（用于输入框快捷切换）。 */
   getAcpModels(agentId: string, fallbackAcp?: import('@biu/types/session').SessionAcpConfig) {
-    return this.acpPool.getModels(agentId, fallbackAcp)
+    return this.getAcpRuntime()?.getModels(agentId, fallbackAcp)
   }
 
-  /** 探测并缓存指定 ACP CLI 的子模型列表。 */
   probeAcpModels(acp: import('@biu/types/session').SessionAcpConfig, cwd?: string) {
-    return this.acpPool.probeModels(acp, cwd)
+    return this.getAcpRuntime()?.probeModels(acp, cwd) ?? Promise.resolve(null)
   }
 
-  /** 尝试在活跃 ACP 进程上原地切换子模型（不重启 CLI）。 */
   setAcpModel(agentId: string, modelId: string): Promise<boolean> {
-    return this.acpPool.setModel(agentId, modelId)
+    return this.getAcpRuntime()?.setModel(agentId, modelId) ?? Promise.resolve(false)
   }
 
-  /** 尝试在活跃 ACP 进程上原地更新动态配置项（如 model / thought_level / mode）。 */
   setAcpConfigOption(agentId: string, configId: string, value: string): Promise<boolean> {
-    return this.acpPool.setConfigOption(agentId, configId, value)
+    return this.getAcpRuntime()?.setConfigOption(agentId, configId, value) ?? Promise.resolve(false)
   }
 
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
@@ -1034,10 +1016,11 @@ export class AgentLoopService extends Service {
   private defaultCreate(config: LlmConfig, agentId: string, signal: AbortSignal): SteerableAgentRunner {
     return {
       run: async (claimed, opts) => {
+        const acpRuntime = this.getAcpRuntime()
         const sessionConfig =
           this.ctx.sessions.peek(agentId)?.config ?? (await this.ctx.sessions.get(agentId))?.config
-        if (sessionConfig?.runtime === 'acp' && sessionConfig.acp?.command?.trim()) {
-          return new AcpAgentRunner(this.ctx, this.acpPool, agentId, signal).run(claimed)
+        if (sessionConfig?.runtime === 'acp' && sessionConfig.acp?.command?.trim() && acpRuntime) {
+          return acpRuntime.createRunner(agentId, signal).run(claimed)
         }
         const llm = config.apiKey
           ? this.ctx.llm.forConfig(config)

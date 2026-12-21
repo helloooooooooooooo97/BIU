@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { agentPickerItems, compactPrompt, modelPickerItems, resolveActiveModelSummary, slashCompleter } from './commands/agent.ts'
-import { TurnTracker } from './events.ts'
+import { BiuClient, EventStream } from './client.ts'
+import { agentStateFromFrame, isAgentStateActive, TurnTracker, type HostAgentStateSnapshot } from './events.ts'
 import { run } from './index.ts'
 import { palette } from './io.ts'
+import { runLiveTurn } from './session.ts'
 import { TerminalDock } from './tui/dock.ts'
 import { createTestIO, startMockHost, type MockHost, type MockHostOptions } from './test-utils/mock-host.ts'
 
@@ -47,15 +49,89 @@ describe('TurnTracker', () => {
   })
 })
 
-describe('biu agents', () => {
-  it('lists agents sorted by recent activity', async () => {
+describe('agentStateFromFrame and isAgentStateActive', () => {
+  it('parses valid agent/state frames and rejects legacy or malformed frames', () => {
+    const snap: HostAgentStateSnapshot = {
+      agentId: 'a1',
+      revision: 3,
+      state: 'waiting',
+      waitingCount: 1,
+      waitingSource: 'approval',
+      engine: { kind: 'native', provider: 'deepseek', model: 'deepseek-chat' },
+      updatedAt: 1234,
+    }
+    expect(agentStateFromFrame({ type: 'agent/state', payload: snap })).toEqual(snap)
+    expect(agentStateFromFrame({ type: 'agent', payload: { agentId: 'a1', status: 'running' } })).toBeNull()
+    expect(agentStateFromFrame({ type: 'agent/state', payload: { agentId: 'a1', state: 'working' } })).toBeNull()
+    expect(agentStateFromFrame({ type: 'agent/state', payload: { agentId: 'a1', revision: 1, state: 'bogus' } })).toBeNull()
+    expect(isAgentStateActive('working')).toBe(true)
+    expect(isAgentStateActive('waiting')).toBe(true)
+    expect(isAgentStateActive('idle')).toBe(false)
+    expect(isAgentStateActive('error')).toBe(false)
+    expect(isAgentStateActive(undefined)).toBe(false)
+  })
+})
+
+describe('runLiveTurn (agent/state monotonic revision gating)', () => {
+  it('drops stale lower-revision idle frames, keeps waiting active, and finishes from error grace fallback', async () => {
+    await setup({
+      script: (_agentId, text) => [
+        { state: 'working', revision: 10 },
+        { event: { type: 'user/message', text, kind: 'wake' } },
+        { event: { type: 'turn/start', turn: 1 } },
+        // Stale lower-revision idle frame must be ignored
+        { state: 'idle', revision: 5 },
+        { delayMs: 60 },
+        // Higher-revision waiting frame keeps the turn active
+        { state: 'waiting', waitingCount: 1, waitingSource: 'approval', revision: 11 },
+        { event: { type: 'assistant/chunk', text: 'partial' } },
+        { delayMs: 60 },
+        // Higher-revision error frame without turn/end triggers grace fallback with errorReason
+        { state: 'error', errorReason: 'rate-limit', revision: 12 },
+      ],
+    })
+    const client = new BiuClient({ host: host.url })
+    const stream = new EventStream(client)
+    await stream.connect()
+    try {
+      const result = await runLiveTurn({ client, stream, agentId: 'agent-old', text: 'go', idleGraceMs: 25 })
+      expect(result.text).toBe('partial')
+      expect(result.reason).toBe('rate-limit')
+    } finally {
+      stream.close()
+    }
+  })
+
+  it('calls POST /api/agents/:id/engine via client.switchAgentEngine', async () => {
     await setup()
+    const client = new BiuClient({ host: host.url })
+    const res = await client.switchAgentEngine('agent-old', {
+      kind: 'acp',
+      acp: { preset: 'claude', command: 'claude' },
+    })
+    expect(res.ok).toBe(true)
+    expect(res.agentId).toBe('agent-old')
+    expect(res.agentState.engine.kind).toBe('acp')
+    expect(host.find('POST', '/api/agents/agent-old/engine')[0]!.body).toEqual({
+      kind: 'acp',
+      acp: { preset: 'claude', command: 'claude' },
+    })
+  })
+})
+
+describe('biu agents', () => {
+  it('lists agents sorted by recent activity and displays agentState states accurately', async () => {
+    await setup()
+    host.makeAgentState('agent-recent', 'waiting', { waitingCount: 1, waitingSource: 'approval' })
+    host.makeAgentState('agent-old', 'error', { errorReason: 'timeout' })
     const res = await cli(['agents'])
     expect(res.code).toBe(0)
     const lines = res.out.trim().split('\n')
     expect(lines[0]).toMatch(/ID\s+TITLE\s+STATUS\s+ENGINE/)
     expect(lines[1]).toContain('agent-recent')
+    expect(lines[1]).toContain('waiting')
     expect(lines[2]).toContain('agent-old')
+    expect(lines[2]).toContain('error')
     const json = await cli(['agents', '--json'])
     expect(JSON.parse(json.out).map((agent: { id: string }) => agent.id)).toEqual(['agent-recent', 'agent-old'])
   })
@@ -287,6 +363,32 @@ describe('biu attach (scripted slash commands)', () => {
     session.end()
     expect(await session.done).toBe(0)
   })
+
+  it('tracks live agent/state frames with monotonic revision gating in attach', async () => {
+    await setup()
+    // Return listAgents without agentState so /status falls back to live WS-tracked state
+    host.route('GET /api/agents', () => ({ body: { sessions: [{ id: 'agent-old', title: 'Old agent' }] } }))
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    await until(() => host.sockets.size > 0)
+    host.emitAgentState('agent-old', 'waiting', { revision: 5, waitingCount: 1, waitingSource: 'approval' })
+    // Stale lower-revision idle frame must be dropped
+    host.broadcast({
+      type: 'agent/state',
+      payload: { agentId: 'agent-old', revision: 2, state: 'idle', engine: { kind: 'native' }, updatedAt: Date.now() },
+      ts: Date.now(),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    session.type('/status\n')
+    await until(() => /status\s+waiting/.test(session.io.out()))
+    // Newer revision error frame updates state
+    host.emitAgentState('agent-old', 'error', { revision: 6, errorReason: 'boom' })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    session.type('/status\n')
+    await until(() => /status\s+error/.test(session.io.out()))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
 })
 
 describe('slash completion and picker rows', () => {
@@ -302,7 +404,20 @@ describe('slash completion and picker rows', () => {
     const rows = agentPickerItems(
       [
         { id: 'a-old', title: 'Old', updatedAt: 1_000 },
-        { id: 'a-new', title: 'Busy one', busy: true, lastMessageAt: 9_000_000, runtime: 'acp', acp: { preset: 'claude' } },
+        {
+          id: 'a-new',
+          title: 'Busy one',
+          agentState: {
+            agentId: 'a-new',
+            revision: 2,
+            state: 'working',
+            engine: { kind: 'acp', acp: { preset: 'claude' } },
+            updatedAt: 9_000_000,
+          },
+          lastMessageAt: 9_000_000,
+          runtime: 'acp',
+          acp: { preset: 'claude' },
+        },
       ],
       'a-old',
       palette({ stdoutIsTTY: false, env: {} }),
@@ -526,13 +641,14 @@ describe('biu attach (interactive terminal)', () => {
 })
 
 describe('biu doctor', () => {
-  it('reports a healthy local host', async () => {
+  it('reports a healthy local host and counts active agents from agentState', async () => {
     await setup()
+    host.makeAgentState('agent-recent', 'waiting', { waitingCount: 1 })
     const res = await cli(['doctor'])
     expect(res.code).toBe(0)
     expect(res.out).toContain('✓ host')
     expect(res.out).toContain('! auth') // local host, no token
-    expect(res.out).toContain('✓ agents     2 agent(s) visible')
+    expect(res.out).toContain('✓ agents     2 agent(s) visible, 1 running')
     expect(res.out).toContain('✓ stream     /ws connected (workspace ws-1)')
   })
 
@@ -698,7 +814,14 @@ describe('biu attach (interactive dock: inbox & interrupt)', () => {
       sends += 1
       if (sends === 1) return undefined // default behaviour: plays the scripted turn
       state.items = [{ id: 'q1', kind: 'wake', text: 'second thing' }]
-      return { body: { agentId: 'agent-old', busy: true, queued: true, inbox: [{ id: 'q1', kind: 'wake', text: 'second thing' }] } }
+      return {
+        body: {
+          agentId: 'agent-old',
+          agentState: host.makeAgentState('agent-old', 'working'),
+          queued: true,
+          inbox: [{ id: 'q1', kind: 'wake', text: 'second thing' }],
+        },
+      }
     })
     const session = openTtySession(['attach', 'agent-old'])
     await until(() => session.out().includes('Esc interrupt'))

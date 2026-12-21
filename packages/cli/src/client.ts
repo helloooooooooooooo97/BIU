@@ -1,5 +1,6 @@
 import WebSocket from 'ws'
 import type { ResolvedConfig } from './config.ts'
+import type { HostAgentStateSnapshot } from './events.ts'
 
 export class BiuHttpError extends Error {
   readonly status: number
@@ -67,7 +68,7 @@ export interface DbListOptions {
 export interface AgentSummary {
   id: string
   title?: string
-  busy?: boolean
+  agentState?: HostAgentStateSnapshot
   updatedAt?: number
   lastMessageAt?: number
   eventCount?: number
@@ -75,6 +76,46 @@ export interface AgentSummary {
   pinned?: boolean
   project?: { name?: string; path?: string }
   [key: string]: unknown
+}
+
+export type SwitchEngineRequest =
+  | {
+      kind: 'native'
+      provider?: 'deepseek' | 'openai' | 'anthropic'
+      model?: string
+      setAsDefault?: boolean
+    }
+  | {
+      kind: 'acp'
+      acp: Record<string, unknown>
+      setAsDefault?: boolean
+    }
+  | {
+      kind: 'terminal-cli'
+      cliId: string
+      cwd?: string
+      terminalSessionId?: string
+      title?: string
+      workspaceId?: string
+    }
+  | {
+      kind: 'release-terminal'
+    }
+
+export interface SwitchEngineResponse {
+  ok: true
+  agentId: string
+  agentState: HostAgentStateSnapshot
+  config: Record<string, unknown> | null
+  terminalSessionId?: string
+  terminalSession?: {
+    id: string
+    cliId?: string
+    agentId?: string
+    title?: string
+    cwd?: string
+    exited?: boolean
+  }
 }
 
 export interface InboxItem {
@@ -325,7 +366,7 @@ export class BiuClient {
     return this.get<{
       id?: string
       events?: Array<Record<string, unknown>>
-      busy?: boolean
+      agentState?: HostAgentStateSnapshot
       config?: Record<string, unknown>
       project?: { name?: string; path?: string }
       [key: string]: unknown
@@ -340,7 +381,7 @@ export class BiuClient {
     return this.post<{
       agentId?: string
       text?: string
-      busy?: boolean
+      agentState?: HostAgentStateSnapshot
       queued?: boolean
       error?: string
       inbox?: unknown[]
@@ -349,7 +390,11 @@ export class BiuClient {
   }
 
   cancelAgent(id: string) {
-    return this.post<{ ok?: boolean }>(`/api/agents/${encodeURIComponent(id)}/cancel`, {})
+    return this.post<{ ok?: boolean; agentState?: HostAgentStateSnapshot }>(`/api/agents/${encodeURIComponent(id)}/cancel`, {})
+  }
+
+  switchAgentEngine(id: string, req: SwitchEngineRequest, signal?: AbortSignal) {
+    return this.post<SwitchEngineResponse>(`/api/agents/${encodeURIComponent(id)}/engine`, req, signal)
   }
 
   /** `GET /api/agents/:id/inbox` — queued wake / inject items waiting for the agent. */

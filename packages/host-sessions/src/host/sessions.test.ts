@@ -1153,27 +1153,27 @@ test('SessionsService.cache evicts idle heavy sessions under byte budget', async
   }
 })
 
-test('SessionsService.patchConfig and delete access agentLoop via ctx.get without inject error', async () => {
+test('SessionsService.patchConfig and delete emit session/config-changed & session/deleted handled by AcpRuntimeService without ctx.get(agentLoop)', async () => {
+  const { AcpRuntimeService } = await import('./acp/runtime.ts')
   const ctx = new Context()
   const disposed: string[] = []
   const modelUpdates: Array<[string, string]> = []
   const optionUpdates: Array<[string, string, string]> = []
-  ctx.provide('agentLoop' as never)
-  ctx.set('agentLoop' as never, {
-    disposeAcpSession: (id: string) => {
-      disposed.push(id)
-    },
-    setAcpModel: async (id: string, model: string) => {
-      modelUpdates.push([id, model])
-      return true
-    },
-    setAcpConfigOption: async (id: string, configId: string, value: string) => {
-      optionUpdates.push([id, configId, value])
-      return true
-    },
-  } as never)
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
+  const acpRuntime = new AcpRuntimeService(ctx)
+  acpRuntime.disposeSession = (id: string) => {
+    disposed.push(id)
+    return true
+  }
+  acpRuntime.setModel = async (id: string, model: string) => {
+    modelUpdates.push([id, model])
+    return true
+  }
+  acpRuntime.setConfigOption = async (id: string, configId: string, value: string) => {
+    optionUpdates.push([id, configId, value])
+    return true
+  }
 
   const record = await ctx.sessions.create('acp-switch')
   // 1. native -> codex ACP
@@ -1181,7 +1181,9 @@ test('SessionsService.patchConfig and delete access agentLoop via ctx.get withou
     runtime: 'acp',
     acp: { preset: 'codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp'] },
   })
-  // 2. same ACP engine, change sub-model + configOption -> hot sync without throwing
+  // 2. same ACP engine, change sub-model + configOption AFTER cache eviction -> hot sync still sees true prev!
+  ctx.sessions.invalidateCache(record.id)
+  assert.equal(ctx.sessions.peek(record.id), undefined)
   await ctx.sessions.patchConfig(record.id, {
     runtime: 'acp',
     acp: {
@@ -1194,18 +1196,21 @@ test('SessionsService.patchConfig and delete access agentLoop via ctx.get withou
   })
   assert.deepEqual(modelUpdates, [[record.id, 'gpt-5.4']])
   assert.deepEqual(optionUpdates, [[record.id, 'thought_level', 'high']])
-  // 3. codex ACP -> claude-code ACP -> disposes old ACP process without throwing
+  // 3. codex ACP -> claude-code ACP AFTER cache eviction -> still disposes old ACP process!
+  ctx.sessions.invalidateCache(record.id)
+  assert.equal(ctx.sessions.peek(record.id), undefined)
   await ctx.sessions.patchConfig(record.id, {
     runtime: 'acp',
     acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] },
   })
-  // 4. claude-code ACP -> native -> disposes ACP process without throwing
+  // 4. claude-code ACP -> native -> disposes ACP process
   const backToNative = await ctx.sessions.patchConfig(record.id, { runtime: 'native' })
   assert.equal(backToNative.config?.runtime, undefined)
-  // 5. delete -> disposes ACP process without throwing
+  // 5. delete -> disposes ACP process via session/deleted
   const deleted = await ctx.sessions.delete(record.id)
   assert.equal(deleted, true)
   assert.deepEqual(disposed, [record.id, record.id, record.id])
+  await ctx.fiber.dispose()
 })
 
 test('getLastTurnEnd tracks latest turn/end across append, cache eviction, turn/start, and persisted reload', async () => {
@@ -1241,16 +1246,14 @@ test('getLastTurnEnd tracks latest turn/end across append, cache eviction, turn/
     reason: 'rate_limit',
   })
 
-  // External busy provider masks lastTurnEnd while active
-  let extBusy = true
-  const unregister = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === rec.id)
+  // Active terminal runtime in AgentStateService masks lastTurnEnd while working
+  ctx.agentState.reportTerminalState(rec.id, { working: true })
   assert.equal(ctx.sessions.getLastTurnEnd(rec.id), undefined)
-  extBusy = false
+  ctx.agentState.reportTerminalState(rec.id, { working: false })
   assert.deepEqual(ctx.sessions.getLastTurnEnd(rec.id), {
     endedAt: end2.ts,
     reason: 'rate_limit',
   })
-  unregister()
 
   // Fresh context loading persisted record hydrates lastTurnEnd from events tail
   const ctx2 = new Context()

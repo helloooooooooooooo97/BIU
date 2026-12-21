@@ -1,6 +1,10 @@
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
-import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
-import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
+import {
+  getAgentStatusesSnapshot,
+  isAgentStateActive,
+  subscribeAgentStatuses,
+  switchAgentEngine,
+} from '@biu/web-client/agent-status'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from 'react'
@@ -62,7 +66,7 @@ import {
   type PendingImage,
   type ToolCatalogItem,
 } from './composer-helpers.ts'
-import { useComposerAcp } from './use-composer-acp.ts'
+import { terminalCliDisplayLabel, useComposerAcp } from './use-composer-acp.ts'
 import { useComposerModel } from './use-composer-model.ts'
 import { COMPOSER_SLASH_PLUGIN_KEY, useComposerSlash } from './use-composer-slash.ts'
 import { useComposerTimers } from './use-composer-timers.ts'
@@ -111,9 +115,14 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const sessionSource = sessionView ?? useSessionView
-  const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inbox = useSessionViewValue(sessionSource, (state) => state.inbox)
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
+  const pending = Boolean(agentId && isAgentStateActive(agentStatuses.get(agentId)?.state))
   const activeSession = useSessionViewValue(
     sessionSource,
     (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
@@ -174,25 +183,35 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [modelOpen, setModelOpen] = useState(() => !embed && consumeComposerModelMenuOpen())
   const [configOpen, setConfigOpen] = useState(false)
   const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false)
+  const [releasingTakeover, setReleasingTakeover] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
   const { pending, inbox, agentId, goal } = target
-  const terminalTakeovers = useSyncExternalStore(
-    subscribeTerminalTakeovers,
-    getTerminalTakeoversSnapshot,
-    getTerminalTakeoversSnapshot,
-  )
   const agentStatuses = useSyncExternalStore(
     subscribeAgentStatuses,
     getAgentStatusesSnapshot,
     getAgentStatusesSnapshot,
   )
-  const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
-  const takeoverAgentRunning = Boolean(
-    pending || (terminalTakeover ? agentStatuses.get(terminalTakeover.agentId)?.state === 'working' : false),
-  )
+  const agentSnap = agentId ? agentStatuses.get(agentId) ?? null : null
+  const terminalBinding =
+    agentSnap?.engine.kind === 'terminal-cli' && agentSnap.engine.terminal?.terminalSessionId
+      ? agentSnap.engine.terminal
+      : null
+  const terminalTakeover = terminalBinding && agentId
+    ? {
+        agentId,
+        paneId: `terminal::${terminalBinding.terminalSessionId}`,
+        sessionId: terminalBinding.terminalSessionId,
+        cliId: terminalBinding.cliId,
+        cliLabel: terminalCliDisplayLabel(terminalBinding.cliId),
+      }
+    : null
+  const takeoverAgentRunning = Boolean(pending || isAgentStateActive(agentSnap?.state))
 
   useEffect(() => {
-    if (!terminalTakeover) setReleaseConfirmOpen(false)
+    if (!terminalTakeover) {
+      setReleaseConfirmOpen(false)
+      setReleasingTakeover(false)
+    }
   }, [terminalTakeover, agentId])
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
@@ -787,18 +806,29 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     approvalMode={approvalMode}
                     onSelect={(option) => {
                       setModelOpen(false)
-                      void (async () => {
-                        if (isAcp) await switchToNative()
+                      return (async () => {
+                        if (agentId && (isAcp || terminalBinding)) {
+                          await switchAgentEngine(agentId, {
+                            kind: 'native',
+                            provider:
+                              option.provider === 'deepseek' ||
+                              option.provider === 'openai' ||
+                              option.provider === 'anthropic'
+                                ? option.provider
+                                : undefined,
+                            model: option.model,
+                          }).catch(() => undefined)
+                        }
                         await selectModel(option)
                       })()
                     }}
                     onSelectAcp={(preset) => {
                       setModelOpen(false)
-                      void selectAcpPreset(preset)
+                      return selectAcpPreset(preset)
                     }}
                     onSelectNative={() => {
                       setModelOpen(false)
-                      void switchToNative()
+                      return switchToNative()
                     }}
                     onSelectAcpModel={(modelId) => {
                       setModelOpen(false)
@@ -815,10 +845,30 @@ const ChatComposerCore = memo(function ChatComposerCore({
                       setModelOpen(false)
                       const resolvedAgentId =
                         mode === 'interactive' ? (targetAgentId ?? agentId)?.trim() || undefined : undefined
+                      const cwd = activeSession?.project?.path?.trim() || undefined
+                      if (mode === 'interactive' && resolvedAgentId && cliId && cliId !== 'biu') {
+                        return switchAgentEngine(resolvedAgentId, {
+                          kind: 'terminal-cli',
+                          cliId,
+                          ...(cwd ? { cwd } : {}),
+                          ...(title ? { title } : {}),
+                        })
+                          .then((res) => {
+                            emitAppEvent('biu:open-terminal-tab', {
+                              cliId,
+                              mode,
+                              cwd,
+                              title,
+                              agentId: resolvedAgentId,
+                              ...(res.terminalSessionId ? { terminalSessionId: res.terminalSessionId } : {}),
+                            })
+                          })
+                          .catch(() => undefined)
+                      }
                       emitAppEvent('biu:open-terminal-tab', {
                         cliId,
                         mode,
-                        cwd: activeSession?.project?.path?.trim() || undefined,
+                        cwd,
                         title,
                         initialCommand,
                         ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
@@ -845,6 +895,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
         <ConfirmDialog
           testId="composer-takeover-release-confirm"
           danger
+          confirmDisabled={releasingTakeover}
           title={t('composer.takeoverReleaseConfirmTitle')}
           message={
             takeoverAgentRunning
@@ -852,13 +903,20 @@ const ChatComposerCore = memo(function ChatComposerCore({
               : t('composer.takeoverReleaseConfirmMessage', { cli: terminalTakeover.cliLabel })
           }
           confirmLabel={t('composer.takeoverReleaseConfirmAction')}
-          onCancel={() => setReleaseConfirmOpen(false)}
-          onConfirm={() => {
+          onCancel={() => {
+            if (releasingTakeover) return
             setReleaseConfirmOpen(false)
-            emitAppEvent('biu:release-terminal-takeover', {
-              agentId: terminalTakeover.agentId,
-              paneId: terminalTakeover.paneId,
-            })
+          }}
+          onConfirm={() => {
+            if (releasingTakeover) return
+            const targetId = terminalTakeover.agentId
+            setReleasingTakeover(true)
+            void switchAgentEngine(targetId, { kind: 'release-terminal' })
+              .catch(() => undefined)
+              .finally(() => {
+                setReleasingTakeover(false)
+                setReleaseConfirmOpen(false)
+              })
           }}
         />
       ) : null}

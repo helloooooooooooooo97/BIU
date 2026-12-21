@@ -1,7 +1,8 @@
 import type { AgentSummary, BiuClient, EventStream } from './client.ts'
 import {
-  agentStatusFromFrame,
+  agentStateFromFrame,
   firstLine,
+  isAgentStateActive,
   sessionEventFromFrame,
   summarizeToolArgs,
   TurnTracker,
@@ -53,6 +54,7 @@ export function runLiveTurn(options: LiveTurnOptions): Promise<LiveTurnResult> {
   return new Promise<LiveTurnResult>((resolve, reject) => {
     let finished = false
     let idleTimer: ReturnType<typeof setTimeout> | null = null
+    let prevRevision: number | null = null
     const finish = (error?: Error) => {
       if (finished) return
       finished = true
@@ -70,12 +72,18 @@ export function runLiveTurn(options: LiveTurnOptions): Promise<LiveTurnResult> {
         finish(new Error('lost /ws connection to BIU host while waiting for the turn to finish'))
         return
       }
-      const status = agentStatusFromFrame(frame)
-      if (status && status.agentId === agentId) {
-        if (status.status === 'idle' && tracker.started && !tracker.done) {
+      const snapshot = agentStateFromFrame(frame)
+      if (snapshot && snapshot.agentId === agentId) {
+        if (prevRevision !== null && snapshot.revision <= prevRevision) return
+        prevRevision = snapshot.revision
+        if (!isAgentStateActive(snapshot.state) && tracker.started && !tracker.done) {
           if (idleTimer) clearTimeout(idleTimer)
-          idleTimer = setTimeout(() => emit(tracker.finishFromIdle()), options.idleGraceMs ?? 400)
-        } else if (status.status !== 'idle' && idleTimer) {
+          const fallbackReason =
+            snapshot.state === 'error'
+              ? snapshot.errorReason || snapshot.lastTurnEndReason || 'error'
+              : snapshot.lastTurnEndReason || 'complete'
+          idleTimer = setTimeout(() => emit(tracker.finishFromIdle(fallbackReason)), options.idleGraceMs ?? 400)
+        } else if (isAgentStateActive(snapshot.state) && idleTimer) {
           clearTimeout(idleTimer)
           idleTimer = null
         }

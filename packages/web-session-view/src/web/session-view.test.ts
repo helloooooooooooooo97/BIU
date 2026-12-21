@@ -1,14 +1,35 @@
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import {
+  clearAgentStatusesForTests,
+  getAgentStatus,
+  isAgentBusy,
+  type HostAgentStateSnapshot,
+} from '@biu/web-client/agent-status'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import * as sessionView from './index.ts'
 import { SessionViewService, resetSessionsListGet, type SessionListItem } from './index.ts'
 
 afterEach(() => {
+  clearAgentStatusesForTests()
   resetWorkspaceClientCaches()
   resetSessionsListGet()
 })
+
+function hostState(
+  agentId: string,
+  overrides: Partial<HostAgentStateSnapshot> = {},
+): HostAgentStateSnapshot {
+  return {
+    agentId,
+    revision: 1,
+    state: 'idle',
+    engine: { kind: 'native' },
+    updatedAt: 1000,
+    ...overrides,
+  }
+}
 
 function mockFetch(handlers: Record<string, (init?: RequestInit) => unknown>) {
   const calls: Array<{ url: string; init?: RequestInit }> = []
@@ -262,36 +283,48 @@ test('setSessionTitle empty sends null title', async () => {
   assert.match(String(patch!.init?.body), /"title":null/)
 })
 
-test('send inject posts kind without clearing running state', async () => {
+test('send inject posts kind without clearing active host agentState', async () => {
   const calls = mockFetch({
     '/api/agents': () => ({ sessions: [] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ agentId: 's1', queued: true }),
+    '/api/agents/s1/messages': () => ({
+      agentId: 's1',
+      queued: true,
+      agentState: hostState('s1', { revision: 2, state: 'working', step: 1 }),
+    }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
+  view.applyAgentState(hostState('s1', { revision: 1, state: 'working', step: 1 }))
   await view.send('nudge', 'inject')
   const injectCall = calls.find((call) => call.url.includes('/messages'))
   assert.ok(injectCall)
   assert.match(String(injectCall!.init?.body), /"kind":"inject"/)
-  assert.equal(view.get().agentStatus, 'running')
-  assert.equal(view.get().pending, true)
+  assert.equal(view.get().agentStates.s1, 'working')
+  assert.equal(isAgentBusy('s1'), true)
 })
 
-test('send wake keeps running after HTTP so WS agent/status owns idle', async () => {
+test('send wake applies returned agentState and transitions cleanly on Host agent/state', async () => {
   const calls = mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', eventCount: 1, updatedAt: 1 }] }),
+    '/api/agents': () => ({
+      sessions: [{ id: 's1', title: 'a', eventCount: 1, updatedAt: 1, agentState: hostState('s1', { revision: 1 }) }],
+    }),
     '/api/agents/s1?turns=': () => ({
       id: 's1',
       events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
       hasMore: false,
       totalTurns: 0,
+      agentState: hostState('s1', { revision: 1 }),
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ agentId: 's1', text: 'ok', queued: true }),
+    '/api/agents/s1/messages': () => ({
+      agentId: 's1',
+      text: 'ok',
+      queued: true,
+      agentState: hostState('s1', { revision: 2, state: 'working', step: 0 }),
+    }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
@@ -301,152 +334,26 @@ test('send wake keeps running after HTTP so WS agent/status owns idle', async ()
   const post = calls.find((call) => call.url.includes('/messages'))
   assert.ok(post)
   assert.match(String(post!.init?.body), /"wait":false/)
-  assert.equal(view.get().agentStatus, 'running')
-  assert.equal(view.get().pending, true)
-  assert.equal(view.get().busyAgents.s1, true)
-  view.setAgentStatus('idle')
-  assert.equal(view.get().agentStatus, 'idle')
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().agentStates.s1, 'working')
+  assert.equal(isAgentBusy('s1'), true)
+
+  view.applyAgentState(hostState('s1', { revision: 3, state: 'idle', lastCompletedRevision: 3, lastTurnEndedAt: 2000 }))
+  assert.equal(view.get().agentStates.s1, undefined)
+  assert.equal(isAgentBusy('s1'), false)
 })
 
-test('turn/end clears current busy promptly (no stale breathing state)', async () => {
-  // 列表已不再 busy(false)，但因当前会话 pending 存在，旧 syncBusyFromSessions 的
-  // pending 保护会卡死不删 → 侧栏持续呼吸态。turn/end 是回合结束的权威信号，应立即清 busy。
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().pending, true)
-  // 回合结束：WS 推来 turn/end
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
-  // 兜底轮询不再被 pending 卡死
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-})
-
-test('stale agent/status running after turn/end does not restart breathing', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  view.setAgentStatus('running', 2)
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-})
-
-test('list not-busy clears current breathing after the send hold expires', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  assert.equal(view.get().busyAgents.s1, true)
-  ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-})
-
-test('stale agent/status running after turn/end does not restart breathing', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  view.setAgentStatus('running', 2)
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-})
-
-test('list not-busy clears current breathing after the send hold expires', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  assert.equal(view.get().busyAgents.s1, true)
-  ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-})
-
-test('worker session busy cleared once list reports not busy', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 'worker-9', title: 'w', busy: false, eventCount: 1, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 0, 'worker-9')
-  assert.equal(view.get().busyAgents['worker-9'], true)
-  assert.equal(view.get().pending, false)
-  // worker 非当前会话，无 pending 保护，列表不 busy 即可兜底清掉
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-})
-
-test('stale list busy:true after turn/end does not restore breathing', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: true, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, true)
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
-})
-
-test('stale list busy:true after worker turn/end does not restore breathing', async () => {
+test('strict monotonic revision gating drops stale agent/state frames and out-of-order session list snapshots', async () => {
+  let listRev = 2
   mockFetch({
     '/api/agents': () => ({
       sessions: [
-        { id: 'live-1', title: 'live', busy: false, eventCount: 1, updatedAt: 1 },
-        { id: 'worker-9', title: 'w', busy: true, eventCount: 2, updatedAt: 2 },
+        {
+          id: 's1',
+          title: 'a',
+          eventCount: 2,
+          updatedAt: 1,
+          agentState: hostState('s1', { revision: listRev, state: 'working' }),
+        },
       ],
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
@@ -454,119 +361,95 @@ test('stale list busy:true after worker turn/end does not restore breathing', as
   const ctx = new Context()
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
-  view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 0, 'worker-9')
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents['worker-9'], true)
-  assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, true)
-  view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-  assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, false)
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-  assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, false)
+  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+
+  view.applyAgentState(hostState('s1', { revision: 5, state: 'idle' }))
+  assert.equal(view.get().agentStates.s1, undefined)
+
+  // Stale WS frame (rev 4 <= 5) is ignored
+  view.applyAgentState(hostState('s1', { revision: 4, state: 'working' }))
+  assert.equal(view.get().agentStates.s1, undefined)
+
+  // Stale GET /api/agents list (rev 2 <= 5) does not restore working
+  await view.refreshSessions({ refresh: true })
+  assert.equal(view.get().agentStates.s1, undefined)
+
+  // Higher revision (rev 6 > 5) transitions to working cleanly
+  listRev = 6
+  await view.refreshSessions({ refresh: true })
+  assert.equal(view.get().agentStates.s1, 'working')
 })
 
-test('controlGoal pause clears busy so the session is not left running', async () => {
+test('controlGoal pause applies returned agentState and updates goal cleanly', async () => {
   mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: true, eventCount: 1, updatedAt: 1 }] }),
+    '/api/agents': () => ({
+      sessions: [
+        {
+          id: 's1',
+          title: 'a',
+          eventCount: 1,
+          updatedAt: 1,
+          agentState: hostState('s1', { revision: 1, state: 'working' }),
+        },
+      ],
+    }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
     '/api/agents/s1/goal': () => ({
       goal: { id: 'g1', objective: 'ship', status: 'paused', turns: 1 },
+      agentState: hostState('s1', { revision: 2, state: 'idle' }),
     }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
-  await view.refreshSessions()
-  assert.equal(view.get().busyAgents.s1, true)
+  await view.refreshSessions({ refresh: true })
+  assert.equal(view.get().agentStates.s1, 'working')
   await view.controlGoal('pause')
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
-  assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
+  assert.equal(view.get().agentStates.s1, undefined)
+  assert.equal(isAgentBusy('s1'), false)
+  assert.equal(view.get().sessions.find((item) => item.id === 's1')?.goal?.status, 'paused')
 })
 
-test('stale agent/status running after worker turn/end does not restore breathing', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 'live-1', title: 'live', busy: false, eventCount: 1, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 0, 'worker-9')
-  view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  view.setAgentStatus('running', 1, 'worker-9')
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-})
-
-test('locallyIdle clears once server confirms busy:false or on socket reconnect so subsequent turns become working', async () => {
-  let workerBusy = false
+test('send applies immediate idle agentState when server finishes synchronously (e.g. /goal slash command)', async () => {
   mockFetch({
     '/api/agents': () => ({
-      sessions: [
-        { id: 'live-1', title: 'live', busy: false, eventCount: 1, updatedAt: 1 },
-        { id: 'worker-9', title: 'w', busy: workerBusy, eventCount: 2, updatedAt: 2 },
-      ],
+      sessions: [{ id: 's1', title: 'a', eventCount: 1, updatedAt: 1, agentState: hostState('s1', { revision: 1 }) }],
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-
-  // Turn 1 ends -> worker-9 is locallyIdle
-  view.setAgentStatus('running', 0, 'worker-9')
-  view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-
-  // Server confirms worker-9 is not busy -> clears locallyIdle
-  await view.refreshSessions({ refresh: true })
-
-  // Turn 2 starts -> agent/status running and list busy:true are accepted
-  workerBusy = true
-  view.setAgentStatus('running', 0, 'worker-9')
-  assert.equal(view.get().busyAgents['worker-9'], true)
-
-  // Turn 2 ends, then WS disconnects while Turn 3 starts on server -> reconnect clears locallyIdle and recovers busy:true
-  view.ingest('worker-9', { type: 'turn/end', turn: 2, reason: 'complete', seq: 3, ts: 3 })
-  assert.equal(view.get().busyAgents['worker-9'], undefined)
-  view.onSocketReconnect()
-  await new Promise((r) => setTimeout(r, 20))
-  assert.equal(view.get().busyAgents['worker-9'], true)
-})
-
-test('send clears optimistic breathing immediately when server responds busy:false (e.g. slash command)', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ agentId: 's1', text: '目标已暂停', busy: false, queued: false }),
+    '/api/agents/s1/messages': () => ({
+      agentId: 's1',
+      text: '目标已暂停',
+      queued: false,
+      agentState: hostState('s1', { revision: 2, state: 'idle' }),
+    }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   await view.send('/goal pause')
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
+  assert.equal(view.get().agentStates.s1, undefined)
+  assert.equal(isAgentBusy('s1'), false)
 })
 
-test('revalidate and onSocketReconnect clear stale breathing when WS missed turn/end and idle', async () => {
+test('onSocketReconnect resets revision floor, prunes vanished agents, and reconciles restarted Host snapshots', async () => {
   mockFetch({
     '/api/agents': () => ({
       sessions: [
-        { id: 's1', title: 'a', busy: false, eventCount: 3, updatedAt: 3 },
+        {
+          id: 's1',
+          title: 'a',
+          eventCount: 3,
+          updatedAt: 3,
+          // Restarted Host starts back at revision 1!
+          agentState: hostState('s1', { revision: 1, state: 'idle' }),
+        },
       ],
     }),
     '/api/agents/s1?turns=': () => ({
       id: 's1',
-      busy: false,
+      agentState: hostState('s1', { revision: 1, state: 'idle' }),
       events: [
         { type: 'session/open', version: 1, seq: 0, ts: 1 },
         { type: 'turn/start', turn: 1, seq: 1, ts: 2 },
@@ -581,44 +464,19 @@ test('revalidate and onSocketReconnect clear stale breathing when WS missed turn
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1, 's1')
-  view.setAgentStatus('running', 0, 'ghost-deleted')
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().busyAgents['ghost-deleted'], true)
-  // 模拟乐观保护期已过，且 WS 漏掉了 turn/end 与 idle，随后 WS 重连触发同步
-  ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
+  view.applyAgentState(hostState('s1', { revision: 42, state: 'working' }))
+  view.applyAgentState(hostState('ghost-deleted', { revision: 5, state: 'working' }))
+  assert.equal(view.get().agentStates.s1, 'working')
+  assert.equal(view.get().agentStates['ghost-deleted'], 'working')
+
   view.onSocketReconnect()
   await new Promise((r) => setTimeout(r, 30))
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().busyAgents['ghost-deleted'], undefined)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
+  assert.equal(view.get().agentStates.s1, undefined)
+  assert.equal(view.get().agentStates['ghost-deleted'], undefined)
+  assert.equal(getAgentStatus('ghost-deleted'), null)
 })
 
-test('background worker running status does not extend busyHoldUntil for current idle session', async () => {
-  mockFetch({
-    '/api/agents': () => ({
-      sessions: [
-        { id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 },
-        { id: 'worker-9', title: 'w', busy: true, eventCount: 1, updatedAt: 2 },
-      ],
-    }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1, 's1')
-  ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
-  // 后台 worker 上报 running 不应帮当前会话续期 busyHoldUntil
-  view.setAgentStatus('running', 0, 'worker-9')
-  await view.refreshSessions({ refresh: true })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().busyAgents['worker-9'], true)
-})
-
-test('404 leaveMissingSession clears stale busy state for vanished session', async () => {
+test('404 leaveMissingSession removes vanished session from agent-status store', async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.includes('/api/agents/gone-1')) {
@@ -633,15 +491,14 @@ test('404 leaveMissingSession clears stale busy state for vanished session', asy
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('gone-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1, 'gone-1')
-  assert.equal(view.get().busyAgents['gone-1'], true)
+  view.applyAgentState(hostState('gone-1', { revision: 2, state: 'working' }))
+  assert.equal(view.get().agentStates['gone-1'], 'working')
   await view.load('gone-1', { view: 'chat', wait: true })
-  assert.equal(view.get().busyAgents['gone-1'], undefined)
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().agentStatus, 'idle')
+  assert.equal(view.get().agentStates['gone-1'], undefined)
+  assert.equal(getAgentStatus('gone-1'), null)
 })
 
-test('setAgentStatus with other agentId only updates busyAgents', async () => {
+test('applyAgentState for background worker updates only that worker without affecting active agent', async () => {
   mockFetch({
     '/api/agents': () => ({ sessions: [] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
@@ -651,12 +508,11 @@ test('setAgentStatus with other agentId only updates busyAgents', async () => {
   const view = ctx.sessionView as SessionViewService
   view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   assert.equal(view.get().agentId, 'live-1')
-  view.setAgentStatus('running', 0, 'worker-2')
-  assert.equal(view.get().agentStatus, 'idle')
-  assert.equal(view.get().pending, false)
-  assert.equal(view.get().busyAgents['worker-2'], true)
-  view.setAgentStatus('idle', undefined, 'worker-2')
-  assert.equal(view.get().busyAgents['worker-2'], undefined)
+  view.applyAgentState(hostState('worker-2', { revision: 1, state: 'working' }))
+  assert.equal(view.get().agentStates['live-1'], undefined)
+  assert.equal(view.get().agentStates['worker-2'], 'working')
+  view.applyAgentState(hostState('worker-2', { revision: 2, state: 'idle' }))
+  assert.equal(view.get().agentStates['worker-2'], undefined)
 })
 
 test('inspectCall switches to trajectory with focus', async () => {
@@ -1579,7 +1435,7 @@ test('busy send appears in the wake inbox before messages HTTP returns', async (
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.setAgentStatus('running', 1)
+  view.applyAgentState(hostState('s1', { revision: 1, state: 'working', step: 1 }))
   void view.send('排队这句话')
   await Promise.resolve()
   assert.equal(view.get().inbox.some((item) => item.kind === 'wake' && item.text === '排队这句话'), true)
@@ -2326,10 +2182,10 @@ test('image-only optimistic message ("（图片）") is replaced when server sen
   )
 })
 
-test('patchSessionRuntimeOptimistic updates session runtime and acp immediately in memory', async () => {
+test('applyAgentState updates session runtime and acp immediately in memory from Host engine snapshot', async () => {
   mockFetch({
     '/api/agents': () => ({
-      sessions: [{ id: 's-opt', title: 'opt', busy: false, eventCount: 0, updatedAt: 1 }],
+      sessions: [{ id: 's-opt', title: 'opt', eventCount: 0, updatedAt: 1, agentState: hostState('s-opt', { revision: 1 }) }],
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
   })
@@ -2338,11 +2194,23 @@ test('patchSessionRuntimeOptimistic updates session runtime and acp immediately 
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
 
-  view.patchSessionRuntimeOptimistic('s-opt', 'acp', { preset: 'agy', command: 'agy', args: ['acp'] })
+  view.applyAgentState(
+    hostState('s-opt', {
+      revision: 2,
+      state: 'idle',
+      engine: { kind: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'] } },
+    }),
+  )
   assert.equal(view.get().sessions[0]?.runtime, 'acp')
   assert.equal(view.get().sessions[0]?.acp?.preset, 'agy')
 
-  view.patchSessionRuntimeOptimistic('s-opt', 'native', null)
+  view.applyAgentState(
+    hostState('s-opt', {
+      revision: 3,
+      state: 'idle',
+      engine: { kind: 'native' },
+    }),
+  )
   assert.equal(view.get().sessions[0]?.runtime, 'native')
   assert.equal(view.get().sessions[0]?.acp, undefined)
 })
@@ -2458,7 +2326,7 @@ test('afterSeq incremental sync upgrades dirtySeq reasoning chunks without dupli
       if (stage === 'initial') {
         return {
           id: 's-inc-think',
-          busy: true,
+          agentState: hostState('s-inc-think', { revision: 1, state: 'working' }),
           events: [
             { type: 'session/open', version: 1, seq: 0, ts: 1 },
             { type: 'turn/start', turn: 1, seq: 1, ts: 10 },
@@ -2470,7 +2338,7 @@ test('afterSeq incremental sync upgrades dirtySeq reasoning chunks without dupli
       if (stage === 'reconnect_grown') {
         return {
           id: 's-inc-think',
-          busy: false,
+          agentState: hostState('s-inc-think', { revision: 2, state: 'idle' }),
           incremental: true,
           afterSeq: 3,
           events: [
@@ -2483,7 +2351,7 @@ test('afterSeq incremental sync upgrades dirtySeq reasoning chunks without dupli
       }
       return {
         id: 's-inc-think',
-        busy: false,
+        agentState: hostState('s-inc-think', { revision: 2, state: 'idle' }),
         incremental: true,
         afterSeq: 7,
         events: [],
@@ -2562,11 +2430,10 @@ test('flushPendingStreamEvents replaces negative reasoning chunk when authoritat
   assert.equal(reply?.kind === 'reply' && reply.parts[0]?.kind === 'think' && reply.parts[0].text, '先想')
 })
 
-test('Turn 2 agent/status:running from external CLI / another tab / /goal is never dropped after Turn 1 turn/end, while stale mid-turn replays and older versions remain suppressed', async () => {
-  let serverBusy = false
+test('back-to-back Host agent/state revisions transition cleanly between working, error, and idle while rejecting stale revisions', async () => {
   mockFetch({
     '/api/agents': () => ({
-      sessions: [{ id: 's1', title: 'Main', busy: serverBusy, eventCount: 3, updatedAt: 10 }],
+      sessions: [{ id: 's1', title: 'Main', eventCount: 3, updatedAt: 10, agentState: hostState('s1', { revision: 1 }) }],
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
   })
@@ -2574,49 +2441,35 @@ test('Turn 2 agent/status:running from external CLI / another tab / /goal is nev
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
 
-  // Turn 1 runs and completes -> state.events now contains `turn/end`
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.ingest('s1', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 3 })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
+  view.applyAgentState(hostState('s1', { revision: 2, state: 'working', step: 0 }))
+  assert.equal(view.get().agentStates.s1, 'working')
+  assert.equal(isAgentBusy('s1'), true)
 
-  // Stale mid-turn step replay (`step: 2`) immediately after Turn 1's turn/end stays suppressed
-  view.setAgentStatus('running', 2, 's1')
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
+  // Turn 1 ends in error -> error
+  view.applyAgentState(
+    hostState('s1', {
+      revision: 3,
+      state: 'error',
+      errorReason: 'rate_limit',
+      lastCompletedRevision: 3,
+      lastTurnEndedAt: 4,
+      lastTurnEndReason: 'rate_limit',
+    }),
+  )
+  assert.equal(view.get().agentStates.s1, 'error')
 
-  // Case 1: Back-to-back Turn 2 from external CLI / `/goal` / another tab arrives BEFORE refreshSessions
-  // with `step: 0` (new turn start) and BEFORE `turn/start`: must transition cleanly to `working`!
-  view.setAgentStatus('running', 0, 's1')
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().pending, true)
-  assert.equal(view.get().agentStatus, 'running')
+  // Turn 2 starts -> immediately clears error and enters working
+  view.applyAgentState(hostState('s1', { revision: 4, state: 'working', step: 0 }))
+  assert.equal(view.get().agentStates.s1, 'working')
+  assert.equal(isAgentBusy('s1'), true)
 
-  // Turn 2 ends in error, then server confirms idle (clears locallyIdle)
-  view.ingest('s1', { type: 'turn/end', turn: 2, reason: 'rate_limit', seq: 3, ts: 4 })
-  assert.equal(view.get().errorAgents.s1, 'rate_limit')
-  serverBusy = false
-  await view.refreshSessions({ refresh: true })
+  // Stale revision (3 <= 4) is dropped
+  view.applyAgentState(hostState('s1', { revision: 3, state: 'error', errorReason: 'rate_limit' }))
+  assert.equal(view.get().agentStates.s1, 'working')
 
-  // Case 2: Turn 3 triggered from another tab / cross-agent send arrives AFTER server confirmed idle,
-  // with `step: 1` (or `step: undefined`) while state.events STILL contains Turn 1 & Turn 2 `turn/end`!
-  // Previously dropped by broken `currentEnded` check; must now transition to `working` and clear error!
-  view.setAgentStatus('running', 1, 's1')
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().pending, true)
-  assert.equal(view.get().agentStatus, 'running')
-  assert.equal(view.get().errorAgents.s1, undefined)
-
-  // Case 3: Monotonic status version prevents stale out-of-order replays
-  view.setAgentStatus('idle', undefined, 's1', { version: 10 })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  assert.equal(view.get().pending, false)
-  // Older version (9 <= 10) must be ignored even with step=0
-  view.setAgentStatus('running', 0, 's1', { version: 9 })
-  assert.equal(view.get().busyAgents.s1, undefined)
-  // Newer version (11 > 10) transitions to working cleanly
-  view.setAgentStatus('running', 0, 's1', { version: 11 })
-  assert.equal(view.get().busyAgents.s1, true)
-  assert.equal(view.get().pending, true)
+  // Newer idle revision (5 > 4) clears working
+  view.applyAgentState(hostState('s1', { revision: 5, state: 'idle' }))
+  assert.equal(view.get().agentStates.s1, undefined)
+  assert.equal(isAgentBusy('s1'), false)
 })

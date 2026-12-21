@@ -10,6 +10,7 @@ import {
 } from '@biu/public-mascot'
 import {
   getAgentStatusesSnapshot,
+  isAgentStateActive,
   subscribeAgentStatuses,
 } from '@biu/web-client/agent-status'
 import { emitAppEvent } from '@biu/web-client/app-events'
@@ -77,7 +78,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   activeView = '',
   expandedSessions,
   onToggleExpand,
-  busyAgents,
   agentStates,
   statusSummaries,
   dancing,
@@ -94,7 +94,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   activeView?: AgentSubView
   expandedSessions?: Record<string, boolean>
   onToggleExpand?: (id: string) => void
-  busyAgents: Record<string, true>
   agentStates?: Record<string, AgentActivityState>
   statusSummaries?: Readonly<Record<string, string>>
   dancing: boolean
@@ -187,7 +186,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               iconRail={iconRail}
               status={agentStates?.[item.id]}
               statusSummary={statusSummaries?.[item.id]}
-              busy={Boolean(busyAgents[item.id])}
+              busy={isAgentStateActive(agentStates?.[item.id])}
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
@@ -234,20 +233,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   const sessionSource = sessionView ?? useSessionView
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  // 用签名订阅，避免 busyAgents 对象引用抖动导致整栏重渲
-  const busySignature = useSessionViewValue(sessionSource, (state) =>
-    Object.keys(state.busyAgents)
-      .sort()
-      .join(','),
-  )
-  const busyAgents = useMemo(() => {
-    const map: Record<string, true> = {}
-    if (!busySignature) return map
-    for (const id of busySignature.split(',')) {
-      if (id) map[id] = true
-    }
-    return map
-  }, [busySignature])
   const hasAgentStates = useSessionViewValue(sessionSource, (state) => state.agentStates != null)
   const agentStatesSignature = useSessionViewValue(sessionSource, (state) => {
     const map = state.agentStates
@@ -284,9 +269,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         .join(',')
   const fallbackAgentStates = useMemo<Record<string, AgentActivityState>>(() => {
     const map: Record<string, AgentActivityState> = {}
-    for (const id of Object.keys(busyAgents)) {
-      map[id] = 'working'
-    }
     if (fallbackAgentStatesSignature) {
       for (const pair of fallbackAgentStatesSignature.split(',')) {
         const idx = pair.lastIndexOf(':')
@@ -297,7 +279,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       }
     }
     return map
-  }, [busyAgents, fallbackAgentStatesSignature])
+  }, [fallbackAgentStatesSignature])
   const agentStates = hasAgentStates ? sessionAgentStates : fallbackAgentStates
   const statusSummariesSignature = Array.from(agentStatusSnapshots.entries())
     .filter(([id, snap]) => {
@@ -324,14 +306,14 @@ export const ChatSidebar = memo(function ChatSidebar({
     let review = 0
     let working = 0
     for (const item of sessions) {
-      const st = resolveMascotStatus(agentStates[item.id], Boolean(busyAgents[item.id]))
+      const st = resolveMascotStatus(agentStates[item.id], false)
       if (st === 'waiting') waiting += 1
       else if (st === 'error') error += 1
       else if (st === 'review') review += 1
       else if (st === 'working') working += 1
     }
     return { waiting, error, review, working }
-  }, [agentStates, busyAgents, sessions])
+  }, [agentStates, sessions])
   const attentionCount = statusCounts.waiting + statusCounts.error + statusCounts.review
   const [statusQuickFilter, setStatusQuickFilter] = useState<'all' | 'attention' | 'working'>('all')
   const activeQuickFilter: 'all' | 'attention' | 'working' =
@@ -352,16 +334,16 @@ export const ChatSidebar = memo(function ChatSidebar({
   })
   const filteredSessions = useMemo(() => {
     if (!locale) return []
-    const base = filterSessionsByPrefs(sessions, busyAgents, agentPrefs)
+    const base = filterSessionsByPrefs(sessions, agentStates, agentPrefs)
     if (activeQuickFilter === 'all') return base
     return base.filter((item) => {
-      const st = resolveMascotStatus(agentStates[item.id], Boolean(busyAgents[item.id]))
+      const st = resolveMascotStatus(agentStates[item.id], false)
       if (activeQuickFilter === 'attention') {
         return st === 'waiting' || st === 'error' || st === 'review'
       }
       return st === 'working'
     })
-  }, [activeQuickFilter, agentPrefs, agentStates, busyAgents, locale, sessions])
+  }, [activeQuickFilter, agentPrefs, agentStates, locale, sessions])
   const sections = useMemo(
     () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
     [agentPrefs, filteredSessions, locale],
@@ -494,7 +476,6 @@ export const ChatSidebar = memo(function ChatSidebar({
       activeView={activeAgentView}
       expandedSessions={expandedSessions}
       onToggleExpand={popover ? undefined : toggleSessionExpand}
-      busyAgents={busyAgents}
       agentStates={agentStates}
       statusSummaries={statusSummaries}
       dancing={dancing}
@@ -530,7 +511,6 @@ export const ChatSidebar = memo(function ChatSidebar({
               sessions={railSessions}
               rowKey="rail"
               highlightId={highlightId}
-              busyAgents={busyAgents}
               agentStates={agentStates}
               statusSummaries={statusSummaries}
               dancing={dancing}

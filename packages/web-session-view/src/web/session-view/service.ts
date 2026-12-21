@@ -1,20 +1,23 @@
-import { resetAgentStatuses, setAgentStatuses } from '@biu/web-client/agent-status'
+import {
+  AGENT_REVIEWED_STORAGE_KEY,
+  REVIEW_DWELL_MS,
+  agentStatesEqual,
+  applyHostAgentState,
+  deriveAgentStatesRecord,
+  getAgentStatus,
+  hydrateHostAgentStates,
+  markAgentReviewed,
+  reconcileReviewedAgentsFromStorage,
+  removeAgentStatus,
+  resetAgentStateRevisions,
+  resetAgentStatuses,
+  setActiveAgentForReview,
+  subscribeAgentStatuses,
+} from '@biu/web-client/agent-status'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { Service, type Context } from 'cordis'
-import type { SessionInspectorBind } from '@biu/types/session'
-import {
-  AGENT_REVIEWED_AT_STORAGE_KEY,
-  REVIEW_DWELL_MS,
-  agentStatesEqual,
-  buildAgentStatusMap,
-  deriveAgentStatesRecord,
-  filterUnreviewedAgents,
-  hydrateActivityFromSessions,
-  isAgentReviewSuppressed,
-  readAgentReviewedAt,
-  writeAgentReviewedAt,
-} from '../agent-activity-state.ts'
+import type { HostAgentStateSnapshot, SessionInspectorBind } from '@biu/types/session'
 import { ensureSessionViewLocales } from '../locales/index.ts'
 import {
   projectNodes,
@@ -36,11 +39,11 @@ import {
   type InboxKind,
   type InboxQueueItem,
   type SessionCacheEntry,
+  type SessionListItem,
   type SessionViewState,
   type UsageTrend,
 } from '../session-state-helpers.ts'
 import { SessionRealtimeController, bindSessionFsdbRefresh } from '../session-ws-sync.ts'
-import { resetAgentBusyMap, syncAgentBusyMap } from '../agent-busy-store.ts'
 import { SessionMessagingController } from './messaging-controller.ts'
 import { SessionMutationsController } from './session-mutations.ts'
 import { SessionThreadLoader } from './thread-loader.ts'
@@ -48,6 +51,42 @@ import { SessionNavigationController } from './thread-navigation.ts'
 import { SessionTrajectoryController } from './trajectory-controller.ts'
 
 ensureSessionViewLocales()
+
+function syncSessionEngineFromSnapshot(
+  sessions: SessionListItem[],
+  snapshot: HostAgentStateSnapshot,
+): SessionListItem[] | undefined {
+  let changed = false
+  const next = sessions.map((item) => {
+    if (item.id !== snapshot.agentId) return item
+    const nextRuntime =
+      snapshot.engine.kind === 'acp'
+        ? ('acp' as const)
+        : snapshot.engine.kind === 'terminal-cli'
+          ? snapshot.engine.terminal?.fallbackKind ?? item.runtime ?? 'native'
+          : ('native' as const)
+    const nextAcp = snapshot.engine.acp
+    const prevRev = item.agentState?.revision ?? -1
+    if (
+      prevRev === snapshot.revision &&
+      item.agentState?.state === snapshot.state &&
+      item.runtime === nextRuntime &&
+      JSON.stringify(item.acp ?? null) === JSON.stringify(nextAcp ?? null)
+    ) {
+      return item
+    }
+    changed = true
+    const updated: SessionListItem = {
+      ...item,
+      agentState: snapshot,
+      runtime: nextRuntime,
+    }
+    if (nextAcp) updated.acp = nextAcp
+    else delete updated.acp
+    return updated
+  })
+  return changed ? next : undefined
+}
 
 export class SessionViewService extends Service {
   private value: SessionViewState = EMPTY_SESSION_VIEW_STATE
@@ -62,24 +101,7 @@ export class SessionViewService extends Service {
   private readonly messaging: SessionMessagingController
   private reviewDwellTimer: ReturnType<typeof setTimeout> | null = null
   private reviewDwellAgentId: string | null = null
-  private pendingTurnEndTs = new Map<string, number>()
-  private refreshingSessionsDepth = 0
   private disposed = false
-  private lastSyncedStatusInputs: {
-    busyAgents: SessionViewState['busyAgents']
-    waitingAgents: SessionViewState['waitingAgents']
-    errorAgents: SessionViewState['errorAgents']
-    reviewAgents: SessionViewState['reviewAgents']
-    sessions: SessionViewState['sessions']
-  } | null = null
-
-  private get busyHoldUntil() {
-    return this.realtime.busyHoldUntil
-  }
-
-  private set busyHoldUntil(value: number) {
-    this.realtime.busyHoldUntil = value
-  }
 
   constructor(ctx: Context) {
     super(ctx, 'sessionView')
@@ -110,9 +132,7 @@ export class SessionViewService extends Service {
       buildNodes: (events) => this.buildNodes(events),
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
       setHoldPreviousThread: (hold) => this.realtime.setHoldPreviousThread(hold),
-      busyFlagsFor: (agentId) => this.realtime.busyFlagsFor(agentId),
-      reconcileBusyFromDetail: (agentId, body, events) =>
-        this.realtime.reconcileBusyFromDetail(agentId, body, events),
+      applyAgentState: (snapshot) => this.applyAgentState(snapshot),
       wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
       bumpTrajectoryGen: () => this.trajectory.bumpGen(),
       ensureTrajectory: () => this.trajectory.ensureTrajectory(),
@@ -124,7 +144,7 @@ export class SessionViewService extends Service {
       ...stateHost,
       buildNodes: (events) => this.buildNodes(events),
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
-      clearBusyHold: () => this.realtime.clearBusyHold(),
+      clearTransientTimers: () => this.realtime.clearTransientTimers(),
       isThreadHydrated: (agentId) => this.threadLoader.isThreadHydrated(agentId),
       unmarkThreadHydrated: (agentId) => this.threadLoader.unmarkThreadHydrated(agentId),
       getInflightRevalidate: (agentId) => this.threadLoader.getInflightRevalidate(agentId),
@@ -138,14 +158,20 @@ export class SessionViewService extends Service {
       scheduleReviewDwell: (agentId) => this.scheduleReviewDwell(agentId),
       dropAgentActivity: (agentId) => {
         if (this.reviewDwellAgentId === agentId) this.clearReviewDwell()
-        this.mutations.dropAgentWaiting(agentId)
+        removeAgentStatus(agentId)
       },
     })
 
     this.mutations = new SessionMutationsController({
       ...stateHost,
-      forgetStaleListBusy: (sessions) => this.realtime.forgetStaleListBusy(sessions),
-      syncBusyFromSessions: (sessions) => this.realtime.syncBusyFromSessions(sessions),
+      owner: this,
+      hydrateAgentStates: (items, opts) => {
+        hydrateHostAgentStates(items, {
+          activeAgentId: this.value.agentId,
+          pruneMissing: opts?.pruneMissing,
+          owner: this,
+        })
+      },
       leaveMissingSession: (agentId) => this.navigation.leaveMissingSession(agentId),
       load: (agentId, options) => this.threadLoader.load(agentId, options),
       dropCache: (agentId) => this.threadLoader.dropCache(agentId),
@@ -156,21 +182,23 @@ export class SessionViewService extends Service {
       ...stateHost,
       liveView: this,
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
-      markBusyHold: () => this.realtime.markBusyHold(),
-      markLocalRun: (agentId) => this.realtime.markLocalRun(agentId),
-      markLocalIdle: (agentId) => this.realtime.markLocalIdle(agentId),
       paintOutgoingUser: (agentId, content, pics) =>
         this.realtime.paintOutgoingUser(agentId, content, pics),
-      setAgentStatus: (status, step, agentId) => this.setAgentStatus(status, step, agentId),
+      applyAgentState: (snapshot) => this.applyAgentState(snapshot),
       ensureSession: () => this.mutations.ensureSession(),
       load: (agentId, options) => this.threadLoader.load(agentId, options),
     })
+
+    const offStatuses = subscribeAgentStatuses(() => {
+      if (this.disposed) return
+      this.syncFromAgentStatusStore()
+    })
+    this.ctx.effect(() => offStatuses)
 
     const start = () => {
       void this.refreshSessions()
       void this.refreshApprovals()
     }
-    // 官网未登录时这两个接口都会 401。等进入工作台再拉。
     if (typeof window === 'undefined' || hasAccountToken()) {
       start()
     } else {
@@ -182,44 +210,33 @@ export class SessionViewService extends Service {
       this.ctx.effect(() => off)
     }
 
-    syncAgentBusyMap(this.value.busyAgents, this)
-    this.syncAgentStatusStore()
-
     this.ctx.effect(() => () => {
       this.disposed = true
       this.clearReviewDwell()
       this.realtime.dispose()
-      resetAgentBusyMap(this)
       resetAgentStatuses(this)
     })
 
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.clearReviewDwell()
-      this.pendingTurnEndTs.clear()
       this.threadLoader.resetWorkspace()
       this.realtime.resetWorkspace()
       this.mutations.resetWorkspace()
       this.trajectory.bumpGen()
+      setActiveAgentForReview(null)
       this.value = {
         ...this.value,
         agentId: null,
         sessions: [],
         approvals: [],
-        busyAgents: {},
-        waitingAgents: {},
-        errorAgents: {},
-        reviewAgents: {},
         agentStates: {},
-        pending: false,
-        agentStatus: 'idle',
+        agentStep: undefined,
         inbox: [],
         project: undefined,
         error: undefined,
         ...emptyThreadResetPatch(),
         ...pendingInspectorPatch(),
       }
-      this.lastSyncedStatusInputs = null
-      resetAgentBusyMap(this)
       resetAgentStatuses(this)
       for (const fn of [...this.listeners]) {
         try {
@@ -253,8 +270,8 @@ export class SessionViewService extends Service {
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       const onStorage = (event: StorageEvent) => {
-        if (event.key !== null && event.key !== AGENT_REVIEWED_AT_STORAGE_KEY) return
-        this.reconcileReviewedAgents()
+        if (event.key !== null && event.key !== AGENT_REVIEWED_STORAGE_KEY) return
+        reconcileReviewedAgentsFromStorage()
       }
       window.addEventListener('storage', onStorage)
       this.ctx.effect(() => () => window.removeEventListener('storage', onStorage))
@@ -265,6 +282,10 @@ export class SessionViewService extends Service {
         | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
         | undefined
       if (typeof snap?.onMessage !== 'function') return
+      const offAgentState = snap.onMessage('agent/state', (payload) => {
+        if (!payload || typeof payload !== 'object') return
+        this.applyAgentState(payload as HostAgentStateSnapshot)
+      })
       const offApproval = snap.onMessage('approval', (payload) => this.handleApprovalRequestPayload(payload))
       const offApprovalReq = snap.onMessage('approval/request', (payload) =>
         this.handleApprovalRequestPayload(payload),
@@ -272,14 +293,11 @@ export class SessionViewService extends Service {
       const offApprovalResolved = snap.onMessage('approval/resolved', (payload) =>
         this.handleApprovalResolvedPayload(payload),
       )
-      const offAgentApprovals = snap.onMessage('agent/approvals', (payload) =>
-        this.handleAgentApprovalsPayload(payload),
-      )
       return () => {
+        offAgentState()
         offApproval()
         offApprovalReq()
         offApprovalResolved()
-        offAgentApprovals()
       }
     })
 
@@ -302,61 +320,16 @@ export class SessionViewService extends Service {
     return typeof document === 'undefined' || document.visibilityState === 'visible'
   }
 
-  private reviewMapsEqual(a: Record<string, number>, b: Record<string, number>): boolean {
-    if (a === b) return true
-    const keysA = Object.keys(a)
-    const keysB = Object.keys(b)
-    if (keysA.length !== keysB.length) return false
-    for (const key of keysA) {
-      if (a[key] !== b[key]) return false
-    }
-    return true
-  }
-
-  private reconcileReviewedAgents() {
-    if (this.disposed) return
-    const state = this.value
-    const filteredReviews = filterUnreviewedAgents(state.reviewAgents, readAgentReviewedAt)
-    let nextErrors = state.errorAgents
-    let errorsChanged = false
-    for (const id of Object.keys(state.errorAgents)) {
-      const endedAt = state.sessions.find((s) => s.id === id)?.lastTurnEndedAt
-      if (
-        typeof endedAt === 'number' &&
-        endedAt > 0 &&
-        isAgentReviewSuppressed(id, endedAt, readAgentReviewedAt(id))
-      ) {
-        if (!errorsChanged) {
-          nextErrors = { ...state.errorAgents }
-          errorsChanged = true
-        }
-        delete nextErrors[id]
-      }
-    }
-    const patch: Partial<SessionViewState> = {}
-    if (filteredReviews !== state.reviewAgents) patch.reviewAgents = filteredReviews
-    if (errorsChanged) patch.errorAgents = nextErrors
-    if (Object.keys(patch).length > 0) {
-      this.replace(patch)
-    }
-  }
-
   private scheduleReviewDwell(agentId: string) {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id || this.disposed) return
-    const pendingReviewTs = this.value.reviewAgents[id]
-    if (
-      typeof pendingReviewTs === 'number' &&
-      isAgentReviewSuppressed(id, pendingReviewTs, readAgentReviewedAt(id))
-    ) {
-      this.reconcileReviewedAgents()
-    }
     if (!this.isDocumentVisible()) {
       this.clearReviewDwell()
       return
     }
-    // Auto-clear dwell applies ONLY to `'review'` — NEVER auto-clear `'error'` after 500ms without user interaction.
-    if (!this.value.reviewAgents[id] || this.value.errorAgents[id]) {
+    const snap = getAgentStatus(id)
+    // Auto-clear dwell applies ONLY to `'review'` — NEVER auto-clear `'error'` after 500ms.
+    if (snap?.state !== 'review') {
       if (this.reviewDwellAgentId && this.reviewDwellAgentId !== id) {
         this.clearReviewDwell()
       }
@@ -372,9 +345,29 @@ export class SessionViewService extends Service {
       if (this.disposed || !pendingId) return
       if (!this.isDocumentVisible()) return
       if (this.value.agentId !== pendingId) return
-      if (!this.value.reviewAgents[pendingId] || this.value.errorAgents[pendingId]) return
+      if (getAgentStatus(pendingId)?.state !== 'review') return
       this.markAgentReviewed(pendingId, { includeError: false })
     }, REVIEW_DWELL_MS)
+  }
+
+  private syncFromAgentStatusStore() {
+    const prev = this.value
+    const nextStates = deriveAgentStatesRecord()
+    const activeSnap = prev.agentId ? getAgentStatus(prev.agentId) : null
+    const nextStep = activeSnap?.step
+    const statesChanged = !agentStatesEqual(prev.agentStates, nextStates)
+    const stepChanged = prev.agentStep !== nextStep
+    if (!statesChanged && !stepChanged) return
+    const next: SessionViewState = {
+      ...prev,
+      ...(statesChanged ? { agentStates: nextStates } : {}),
+      ...(stepChanged ? { agentStep: nextStep } : {}),
+    }
+    this.value = next
+    if (next.agentId && next.agentStates[next.agentId] === 'review') {
+      this.scheduleReviewDwell(next.agentId)
+    }
+    this.notifyListeners()
   }
 
   private handleApprovalRequestPayload(payload: unknown) {
@@ -398,58 +391,9 @@ export class SessionViewService extends Service {
     if (!payload || typeof payload !== 'object') return
     const item = payload as { id?: unknown; agentId?: unknown; count?: unknown }
     const id = typeof item.id === 'string' ? item.id : ''
-    const agentId = typeof item.agentId === 'string' && item.agentId.trim() ? item.agentId.trim() : undefined
-    const count = typeof item.count === 'number' && Number.isFinite(item.count) ? item.count : undefined
     if (id) {
-      this.resolveApproval(id, {
-        ...(agentId ? { agentId } : {}),
-        ...(count !== undefined ? { count } : {}),
-      })
-      return
+      this.removeApproval(id)
     }
-    if (agentId && count !== undefined) {
-      this.setAgentWaitingApprovals(agentId, count)
-    }
-  }
-
-  private handleAgentApprovalsPayload(payload: unknown) {
-    if (!payload || typeof payload !== 'object') return
-    const item = payload as { agentId?: unknown; count?: unknown }
-    if (typeof item.agentId !== 'string' || !item.agentId.trim()) return
-    if (typeof item.count !== 'number' || !Number.isFinite(item.count)) return
-    this.setAgentWaitingApprovals(item.agentId, item.count)
-  }
-
-  private syncAgentStatusStore() {
-    const state = this.value
-    const prev = this.lastSyncedStatusInputs
-    if (
-      prev &&
-      prev.busyAgents === state.busyAgents &&
-      prev.waitingAgents === state.waitingAgents &&
-      prev.errorAgents === state.errorAgents &&
-      prev.reviewAgents === state.reviewAgents &&
-      prev.sessions === state.sessions
-    ) {
-      return
-    }
-    this.lastSyncedStatusInputs = {
-      busyAgents: state.busyAgents,
-      waitingAgents: state.waitingAgents,
-      errorAgents: state.errorAgents,
-      reviewAgents: state.reviewAgents,
-      sessions: state.sessions,
-    }
-    setAgentStatuses(
-      buildAgentStatusMap({
-        busyAgents: state.busyAgents,
-        waitingAgents: state.waitingAgents,
-        errorAgents: state.errorAgents,
-        reviewAgents: state.reviewAgents,
-        sessions: state.sessions,
-      }),
-      this,
-    )
   }
 
   private buildNodes(events: SessionEvent[]) {
@@ -457,8 +401,6 @@ export class SessionViewService extends Service {
   }
 
   private notifyListeners() {
-    syncAgentBusyMap(this.value.busyAgents, this)
-    this.syncAgentStatusStore()
     for (const fn of [...this.listeners]) {
       try {
         fn()
@@ -470,62 +412,16 @@ export class SessionViewService extends Service {
 
   private replace(patch: Partial<SessionViewState>) {
     const prev = this.value
-    let normalizedPatch = patch
-    if (this.refreshingSessionsDepth > 0 && patch.sessions) {
-      const hydrated = hydrateActivityFromSessions({
-        sessions: patch.sessions,
-        activeAgentId: patch.agentId !== undefined ? patch.agentId : prev.agentId,
-        busyAgents: patch.busyAgents ?? prev.busyAgents,
-        errorAgents: patch.errorAgents ?? prev.errorAgents,
-        reviewAgents: patch.reviewAgents ?? prev.reviewAgents,
-        getReviewedAt: readAgentReviewedAt,
-      })
-      if (hydrated.errorAgents || hydrated.reviewAgents) {
-        normalizedPatch = {
-          ...normalizedPatch,
-          ...(hydrated.errorAgents ? { errorAgents: hydrated.errorAgents } : {}),
-          ...(hydrated.reviewAgents ? { reviewAgents: hydrated.reviewAgents } : {}),
-        }
-      }
-    }
-    if (normalizedPatch.reviewAgents) {
-      let candidate = normalizedPatch.reviewAgents
-      if (this.pendingTurnEndTs.size > 0) {
-        let cloned: Record<string, number> | null = null
-        for (const [id, eventTs] of this.pendingTurnEndTs) {
-          if (candidate[id] !== undefined && candidate[id] !== prev.reviewAgents[id]) {
-            if (!cloned) cloned = { ...candidate }
-            cloned[id] = eventTs
-          }
-        }
-        if (cloned) candidate = cloned
-      }
-      const filtered = filterUnreviewedAgents(candidate, readAgentReviewedAt)
-      const resolvedReviewAgents = this.reviewMapsEqual(prev.reviewAgents, filtered)
-        ? prev.reviewAgents
-        : filtered
-      if (resolvedReviewAgents !== normalizedPatch.reviewAgents) {
-        normalizedPatch = { ...normalizedPatch, reviewAgents: resolvedReviewAgents }
-      }
-    }
-    let next: SessionViewState = { ...prev, ...normalizedPatch }
-    if (
-      next.busyAgents !== prev.busyAgents ||
-      next.waitingAgents !== prev.waitingAgents ||
-      next.errorAgents !== prev.errorAgents ||
-      next.reviewAgents !== prev.reviewAgents
-    ) {
-      const derived = deriveAgentStatesRecord(next)
-      if (!agentStatesEqual(prev.agentStates, derived)) {
-        next = { ...next, agentStates: derived }
-      }
-    }
+    const next: SessionViewState = { ...prev, ...patch }
     this.value = next
     if (prev.agentId !== next.agentId) {
+      setActiveAgentForReview(next.agentId)
+      const activeSnap = next.agentId ? getAgentStatus(next.agentId) : null
+      if (next.agentStep !== activeSnap?.step) {
+        this.value = { ...this.value, agentStep: activeSnap?.step }
+      }
       if (next.agentId) this.scheduleReviewDwell(next.agentId)
       else this.clearReviewDwell()
-    } else if (next.agentId && next.reviewAgents[next.agentId] && !prev.reviewAgents[next.agentId]) {
-      this.scheduleReviewDwell(next.agentId)
     }
     this.notifyListeners()
   }
@@ -539,6 +435,26 @@ export class SessionViewService extends Service {
 
   flushPendingStreamEvents = () => {
     this.realtime.flushChunkFrame()
+  }
+
+  /**
+   * Apply a Host-authoritative `HostAgentStateSnapshot` (from WS `agent/state` or HTTP response).
+   * Enforces strict `revision > prev.revision` gating via `@biu/web-client/agent-status`.
+   */
+  applyAgentState(snapshot?: HostAgentStateSnapshot | null) {
+    if (this.disposed || !snapshot || typeof snapshot !== 'object') return
+    const listed = this.value.sessions.find((item) => item.id === snapshot.agentId)
+    const accepted = applyHostAgentState(snapshot, {
+      title: listed?.title,
+      mascot: listed?.mascot,
+      activeAgentId: this.value.agentId,
+      owner: this,
+    })
+    if (!accepted) return
+    const nextSessions = syncSessionEngineFromSnapshot(this.value.sessions, snapshot)
+    if (nextSessions) {
+      this.replace({ sessions: nextSessions })
+    }
   }
 
   setView(view: ConversationView) {
@@ -565,37 +481,12 @@ export class SessionViewService extends Service {
   }
 
   onSocketReconnect() {
-    this.realtime.clearLocallyIdle()
+    resetAgentStateRevisions()
     this.navigation.onSocketReconnect()
   }
 
   ingest(agentId: string, rawEvent: SessionEvent) {
-    const hasTurnEndTs =
-      rawEvent &&
-      typeof rawEvent === 'object' &&
-      rawEvent.type === 'turn/end' &&
-      typeof rawEvent.ts === 'number' &&
-      Number.isFinite(rawEvent.ts) &&
-      rawEvent.ts > 0
-    if (hasTurnEndTs) {
-      this.pendingTurnEndTs.set(agentId, rawEvent.ts)
-    }
-    try {
-      this.realtime.ingest(agentId, rawEvent)
-    } finally {
-      if (hasTurnEndTs) {
-        this.pendingTurnEndTs.delete(agentId)
-      }
-    }
-  }
-
-  setAgentStatus(
-    status: 'idle' | 'running',
-    step?: number,
-    agentId?: string,
-    opts?: { version?: number },
-  ) {
-    this.realtime.setAgentStatus(status, step, agentId, opts)
+    this.realtime.ingest(agentId, rawEvent)
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -606,55 +497,19 @@ export class SessionViewService extends Service {
     this.mutations.removeApproval(id)
   }
 
-  resolveApproval(id: string, opts?: { agentId?: string; count?: number }) {
-    this.mutations.removeApproval(id, opts)
-  }
-
-  setAgentWaitingApprovals(agentId: string, count: number) {
-    this.mutations.setAgentWaitingApprovals(agentId, count)
+  resolveApproval(id: string) {
+    this.mutations.removeApproval(id)
   }
 
   markAgentReviewed(agentId: string, opts?: { includeError?: boolean }) {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id) return
-    const includeError = opts?.includeError !== false
     if (this.reviewDwellAgentId === id) this.clearReviewDwell()
-    const currentReviewTs = this.value.reviewAgents[id] ?? 0
-    const sessionEndedAt = this.value.sessions.find((item) => item.id === id)?.lastTurnEndedAt ?? 0
-    writeAgentReviewedAt(id, Math.max(Date.now(), currentReviewTs, sessionEndedAt))
-    const state = this.value
-    const hasReview = Boolean(state.reviewAgents[id])
-    const hasError = includeError && Boolean(state.errorAgents[id])
-    if (!hasReview && !hasError) return
-    const patch: Partial<SessionViewState> = {}
-    if (hasReview) {
-      const reviewAgents = { ...state.reviewAgents }
-      delete reviewAgents[id]
-      patch.reviewAgents = reviewAgents
-    }
-    if (hasError) {
-      const errorAgents = { ...state.errorAgents }
-      delete errorAgents[id]
-      patch.errorAgents = errorAgents
-    }
-    this.replace(patch)
+    markAgentReviewed(id, opts)
   }
 
   async refreshSessions(opts?: { refresh?: boolean }) {
-    this.refreshingSessionsDepth += 1
-    try {
-      await this.mutations.refreshSessions(opts)
-    } finally {
-      this.refreshingSessionsDepth -= 1
-    }
-  }
-
-  patchSessionRuntimeOptimistic(
-    agentId: string,
-    runtime: import('@biu/types/session').SessionRuntime,
-    acp?: import('@biu/types/session').SessionAcpConfig | null,
-  ) {
-    this.mutations.patchSessionRuntimeOptimistic(agentId, runtime, acp)
+    await this.mutations.refreshSessions(opts)
   }
 
   refreshApprovals() {

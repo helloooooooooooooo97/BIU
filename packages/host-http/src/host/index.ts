@@ -703,7 +703,7 @@ export class HttpService extends Service {
       this.server = server
       const detachWs = this.wsHub.attach(server)
       ctx.on('agent/event', (payload) => this.enqueueSessionEvent(payload))
-      ctx.on('agent/status', (payload) => this.broadcast('agent', payload))
+      ctx.on('agent/state', (payload) => this.broadcast('agent/state', payload))
       ctx.on('agent/inbox', (payload) => this.broadcast('inbox', payload))
       ctx.on(HUB_CHANGE, () => {
         this.router.markRoutesDirty()

@@ -8,8 +8,16 @@ import '@biu/host-http'
 import { getAccountPort, getCloudBridgePort, getMcpPort } from '@biu/host-runtime/ports'
 import { currentAccountId, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { buildTerminalAgentHandoff, findAcpRemoteSessionForCli } from '@biu/host-sessions/acp'
-import type { SessionConfig, SessionEvent } from '@biu/types/session'
+import { buildTerminalAgentHandoff, findAcpRemoteSessionForCli } from '@biu/host-sessions/handoff'
+import type { AgentRuntimeAdapter, RuntimeCapabilities } from '@biu/types/agent-loop'
+import {
+  isAgentStateActive,
+  type AgentTerminalEngineBinding,
+  type HostAgentStateSnapshot,
+  type SessionConfig,
+  type SessionEvent,
+  type SessionRuntime,
+} from '@biu/types/session'
 import {
   findTerminalCliLauncher,
   normalizeTerminalCliId,
@@ -98,19 +106,79 @@ export interface CoreTerminalHostConfig extends PersistentTerminalPoolOptions {
   resolveAgentResume?: (input: TerminalAgentResumeInput) => Promise<TerminalAgentResumeResult | null>
 }
 
+export const TERMINAL_CLI_RUNTIME_CAPABILITIES: RuntimeCapabilities = {
+  supportsMidTurnSteer: false,
+  supportsGoalAutoContinue: false,
+  supportsCloudDistributed: false,
+  supportsPrePostStepHooks: false,
+  supportsLiveUiContext: false,
+  ownsExternalQueue: true,
+}
+
 interface AgentsLookupService {
-  registerExternalCliBridge?: (bridge: {
-    isTakenOver(agentId: string): boolean
-    deliver(input: ExternalCliTurnDelivery): Promise<{ text: string; steps: unknown[] }>
+  registerRuntimeAdapter?: (adapter: AgentRuntimeAdapter) => () => void
+}
+
+interface AgentStateLookupService {
+  reportTerminalState?: (
+    agentId: string,
+    report: {
+      working?: boolean
+      waiting?: boolean
+      step?: number
+      exitCode?: number
+      clearBinding?: boolean
+      scope?: { accountId?: string; workspaceId?: string }
+    },
+  ) => void
+  setTerminalBinding?: (
+    agentId: string,
+    binding: AgentTerminalEngineBinding | null,
+    scope?: { accountId?: string; workspaceId?: string },
+  ) => void
+}
+
+interface EngineCoordinatorLookupService {
+  registerTerminalProvisioner?: (provisioner: {
+    provision(input: {
+      agentId: string
+      cliId: string
+      cwd?: string
+      terminalSessionId?: string
+      title?: string
+      workspaceId?: string
+      accountId?: string
+      request?: unknown
+    }): Promise<{
+      id: string
+      cliId?: string
+      agentId?: string
+      title?: string
+      cwd?: string
+      exited?: boolean
+    }>
+    getBoundSession(agentId: string): {
+      id: string
+      cliId?: string
+      agentId?: string
+      title?: string
+      cwd?: string
+      exited?: boolean
+    } | null
   }) => () => void
 }
 
 interface SessionsLookupService {
   get?: (id: string) => Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | undefined>
+  peek?: (id: string) => { config?: SessionConfig } | undefined
+  peekSummary?: (id: string) => { config?: SessionConfig } | null | undefined
   append?: (id: string, event: CliSyncSessionEventInput) => Promise<{ seq?: number } | void>
   patchConfig?: (id: string, patch: Partial<SessionConfig>) => Promise<unknown>
   inWorkspaceAsync?: (id: string) => Promise<boolean>
-  registerExternalBusyProvider?: (provider: (agentId: string) => boolean) => () => void
+}
+
+interface AcpRuntimeLookupService {
+  disposeSession?: (agentId: string) => boolean | void
 }
 
 interface AgentLoopLookupService {
@@ -292,6 +360,13 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
   const disposeActiveAcpSession = (agentId: string): void => {
     try {
+      const acpRuntime = (ctx as unknown as { get?: (name: string) => unknown }).get?.('acpRuntime') as
+        | AcpRuntimeLookupService
+        | undefined
+      if (acpRuntime?.disposeSession) {
+        acpRuntime.disposeSession(agentId)
+        return
+      }
       const agentLoop = (ctx as unknown as { get?: (name: string) => unknown }).get?.('agentLoop') as
         | AgentLoopLookupService
         | undefined
@@ -375,6 +450,20 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const lookupSessions = (): SessionsLookupService | undefined =>
     (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessions') as SessionsLookupService | undefined
 
+  const lookupAgentState = (): AgentStateLookupService | undefined =>
+    (ctx as unknown as { get?: (name: string) => unknown }).get?.('agentState') as AgentStateLookupService | undefined
+
+  const lookupEngineCoordinator = (): EngineCoordinatorLookupService | undefined =>
+    (ctx as unknown as { get?: (name: string) => unknown }).get?.('engineCoordinator') as
+      | EngineCoordinatorLookupService
+      | undefined
+
+  const resolveFallbackKind = (agentId: string): SessionRuntime => {
+    const sessions = lookupSessions()
+    const cfg = sessions?.peek?.(agentId)?.config ?? sessions?.peekSummary?.(agentId)?.config
+    return cfg?.runtime === 'acp' ? 'acp' : 'native'
+  }
+
   const runInScope = <T>(scope: { accountId?: string; workspaceId?: string }, fn: () => Promise<T>): Promise<T> =>
     runWithAccount(scope.accountId ?? '', () => runWithRequestWorkspace(scope.workspaceId ?? '', fn))
 
@@ -398,33 +487,48 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     },
     emitAgentStatus(agentId, status, scope, step) {
       try {
-        runWithAccount(scope.accountId ?? '', () =>
-          runWithRequestWorkspace(scope.workspaceId ?? '', () => {
-            ;(ctx as unknown as { emit?: (event: string, payload: unknown) => void }).emit?.('agent/status', {
-              agentId,
-              status,
-              ...(typeof step === 'number' ? { step } : {}),
-            })
-          }),
-        )
+        messageBridge.onAgentStatus(agentId, status)
+        lookupAgentState()?.reportTerminalState?.(agentId, {
+          working: status === 'running',
+          ...(status === 'running' ? { ...(typeof step === 'number' ? { step } : {}) } : { waiting: false }),
+          scope,
+        })
       } catch {
-        /* best-effort status broadcast */
+        /* best-effort status report */
       }
     },
   }
-  const sessionScopeById = new Map<string, { agentId?: string; workspaceId?: string; accountId?: string }>()
+  const sessionScopeById = new Map<string, { agentId?: string; cliId?: string; workspaceId?: string; accountId?: string }>()
   const syncHomeDir = config?.cliSyncOptions?.homeDir ?? homedir()
   const pool = new PersistentTerminalPool({
     ...config,
     onSessionExit: (sessionId, info) => {
-      messageBridge.unbindByTerminal(sessionId, 'external CLI process exited')
       const scope = sessionScopeById.get(sessionId)
+      const agentId = info?.agentId ?? scope?.agentId
+      const effectiveCliId = (info as { cliId?: string } | undefined)?.cliId ?? scope?.cliId
+      const wasBound = Boolean(
+        agentId && messageBridge.getBinding(agentId)?.terminalSessionId === sessionId,
+      )
+      messageBridge.unbindByTerminal(sessionId, 'external CLI process exited')
       sessionScopeById.delete(sessionId)
       void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
-      const agentId = info?.agentId ?? scope?.agentId
       const exitCode = info?.exitCode
       const workspaceId = info?.workspaceId ?? scope?.workspaceId
       const accountId = info?.accountId ?? scope?.accountId
+      if (agentId && (wasBound || isExternalCliId(effectiveCliId))) {
+        const stateSvc = lookupAgentState()
+        const stateScope = {
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(accountId ? { accountId } : {}),
+        }
+        stateSvc?.reportTerminalState?.(agentId, {
+          working: false,
+          waiting: false,
+          clearBinding: true,
+          ...(typeof exitCode === 'number' ? { exitCode } : {}),
+          scope: stateScope,
+        })
+      }
       const exitPayload: { sessionId: string; agentId?: string; exitCode?: number } = {
         sessionId,
         ...(agentId ? { agentId } : {}),
@@ -443,6 +547,26 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     },
     onPtySignal: (signal) => {
       syncManager.reportPtySignal(signal)
+      const scope = sessionScopeById.get(signal.sessionId)
+      const agentId = scope?.agentId?.trim()
+      if (agentId && messageBridge.getBinding(agentId)?.terminalSessionId === signal.sessionId) {
+        const stateScope = {
+          ...(scope?.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+          ...(scope?.accountId ? { accountId: scope.accountId } : {}),
+        }
+        if (signal.state === 'waiting') {
+          lookupAgentState()?.reportTerminalState?.(agentId, { waiting: true, scope: stateScope })
+        } else if (signal.state === 'working') {
+          lookupAgentState()?.reportTerminalState?.(agentId, { working: true, waiting: false, scope: stateScope })
+        } else if (signal.state === 'idle') {
+          const stillBusy = syncManager.isAgentBusy(agentId)
+          lookupAgentState()?.reportTerminalState?.(agentId, {
+            waiting: false,
+            ...(!stillBusy ? { working: false } : {}),
+            scope: stateScope,
+          })
+        }
+      }
       config?.onPtySignal?.(signal)
     },
   })
@@ -468,7 +592,6 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     isAgentBusy: (agentId) => syncManager.isAgentBusy(agentId),
     ...config?.cliBridgeOptions,
   })
-  const externalBusyProvider = (agentId: string): boolean => syncManager.isAgentBusy(agentId)
 
   const lookupAgents = (): AgentsLookupService | undefined =>
     (ctx as unknown as { get?: (name: string) => unknown }).get?.('agents') as AgentsLookupService | undefined
@@ -505,6 +628,18 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     if (!cleanAgentId || !effectiveCliId || !isExternalCliId(effectiveCliId)) return
     if (!session.exited) {
       messageBridge.bind(cleanAgentId, session.id, effectiveCliId)
+      lookupAgentState()?.setTerminalBinding?.(
+        cleanAgentId,
+        {
+          cliId: effectiveCliId,
+          terminalSessionId: session.id,
+          fallbackKind: resolveFallbackKind(cleanAgentId),
+        },
+        {
+          ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
+          ...(extras.accountId ? { accountId: extras.accountId } : {}),
+        },
+      )
     }
     try {
       syncManager.registerTerminal({
@@ -543,6 +678,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         const meta = syncMeta[session.id] ?? {}
         sessionScopeById.set(session.id, {
           ...(session.agentId ? { agentId: session.agentId } : {}),
+          ...(session.cliId ? { cliId: session.cliId } : {}),
           ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
           ...(meta.accountId ? { accountId: meta.accountId } : {}),
         })
@@ -587,25 +723,222 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     }
   }
 
+  const releaseExternalTerminalsForAgent = async (
+    agentId: string,
+    opts?: { flush?: boolean; reason?: string },
+  ): Promise<void> => {
+    const cleanAgentId = agentId?.trim()
+    if (!cleanAgentId) return
+    const reason = opts?.reason ?? 'external CLI released'
+    const initialBoundId = messageBridge.getBinding(cleanAgentId)?.terminalSessionId
+    messageBridge.unbindByAgent(cleanAgentId, reason)
+    await runSerializedForAgent(cleanAgentId, async () => {
+      if (disposed) return
+      const terminalIds = new Set<string>()
+      if (initialBoundId) terminalIds.add(initialBoundId)
+      const reboundId = messageBridge.getBinding(cleanAgentId)?.terminalSessionId
+      if (reboundId) {
+        terminalIds.add(reboundId)
+        messageBridge.unbindByAgent(cleanAgentId, reason)
+      }
+      const liveList = await pool.list().catch(() => [])
+      for (const session of liveList) {
+        if (session.agentId?.trim() === cleanAgentId && isExternalCliId(session.cliId)) {
+          terminalIds.add(session.id)
+        }
+      }
+      for (const terminalSessionId of terminalIds) {
+        if (disposed) return
+        messageBridge.unbindByTerminal(terminalSessionId, reason)
+        await syncManager.flushAndUnregister(terminalSessionId).catch(() => undefined)
+        sessionScopeById.delete(terminalSessionId)
+        await pool.destroy(terminalSessionId).catch(() => undefined)
+      }
+      lookupAgentState()?.setTerminalBinding?.(cleanAgentId, null)
+    })
+  }
+
+  const terminalRuntimeAdapter: AgentRuntimeAdapter = {
+    kind: 'terminal-cli',
+    capabilities: TERMINAL_CLI_RUNTIME_CAPABILITIES,
+    owns: (agentId) => messageBridge.isTakenOver(agentId),
+    dispatch: (agentId, input) =>
+      messageBridge.deliver({
+        agentId,
+        text: input.text,
+        wait: input.wait,
+        ...(input.sender ? { sender: input.sender } : {}),
+        ...(input.images ? { images: input.images } : {}),
+      }),
+    steer: (agentId, input) => {
+      void messageBridge
+        .deliver({
+          agentId,
+          text: input.text,
+          wait: false,
+          ...(input.sender ? { sender: input.sender } : {}),
+          ...(input.images ? { images: input.images } : {}),
+        })
+        .catch(() => undefined)
+    },
+    cancel: (agentId) => messageBridge.cancel(agentId),
+    release: (agentId, opts) => releaseExternalTerminalsForAgent(agentId, opts),
+  }
+
+  const spawnOrReuseExternalTerminal = async (
+    body: CreateTerminalSessionRequest,
+    request: IncomingMessage,
+  ) => {
+    const cleanAgentId = body.agentId?.trim()
+    const requestedCliId = body.cliId?.trim()
+    const isExternalAgent = Boolean(cleanAgentId && isExternalCliId(requestedCliId))
+    return runSerializedForAgent(isExternalAgent ? cleanAgentId : undefined, async () => {
+      if (isExternalAgent && cleanAgentId) {
+        const liveList = await pool.list()
+        const normalizedReqCli = normalizeTerminalCliId(requestedCliId)
+        const liveForAgent = liveList.filter(
+          (s) => !s.exited && s.agentId?.trim() === cleanAgentId && isExternalCliId(s.cliId),
+        )
+        const sameEngine = liveForAgent.find((s) => normalizeTerminalCliId(s.cliId) === normalizedReqCli)
+        if (sameEngine) {
+          const reused = (await pool.createOrGet({ ...body, id: sameEngine.id })).session
+          const effectiveCliId = reused.cliId ?? requestedCliId!
+          messageBridge.bind(cleanAgentId, reused.id, effectiveCliId)
+          lookupAgentState()?.setTerminalBinding?.(cleanAgentId, {
+            cliId: effectiveCliId,
+            terminalSessionId: reused.id,
+            fallbackKind: resolveFallbackKind(cleanAgentId),
+          })
+          return reused
+        }
+        for (const conflicting of liveForAgent) {
+          messageBridge.unbindByTerminal(conflicting.id, 'replaced by another external CLI')
+          await syncManager.flushAndUnregister(conflicting.id).catch(() => undefined)
+          sessionScopeById.delete(conflicting.id)
+          await pool.destroy(conflicting.id).catch(() => undefined)
+        }
+      }
+
+      const workspaceId = extractWorkspaceId(request, body.workspaceId)
+      const extras = await resolveSpawnExtras(request, workspaceId, body.agentId, body.cliId, body.theme)
+      const { session: createdSession, created } = await pool.createOrGet(body, extras)
+      sessionScopeById.set(createdSession.id, {
+        ...(createdSession.agentId
+          ? { agentId: createdSession.agentId }
+          : body.agentId
+            ? { agentId: body.agentId }
+            : {}),
+        ...(createdSession.cliId
+          ? { cliId: createdSession.cliId }
+          : body.cliId
+            ? { cliId: body.cliId }
+            : {}),
+        ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
+        ...(extras.accountId ? { accountId: extras.accountId } : {}),
+      })
+      if (created) {
+        registerCliSync(createdSession, body.agentId ?? createdSession.agentId, body.cliId ?? createdSession.cliId, extras)
+      } else if (!createdSession.exited && cleanAgentId && isExternalCliId(body.cliId ?? createdSession.cliId)) {
+        const effectiveCliId = (body.cliId ?? createdSession.cliId)!
+        messageBridge.bind(cleanAgentId, createdSession.id, effectiveCliId)
+        lookupAgentState()?.setTerminalBinding?.(
+          cleanAgentId,
+          {
+            cliId: effectiveCliId,
+            terminalSessionId: createdSession.id,
+            fallbackKind: resolveFallbackKind(cleanAgentId),
+          },
+          {
+            ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
+            ...(extras.accountId ? { accountId: extras.accountId } : {}),
+          },
+        )
+      }
+      return createdSession
+    })
+  }
+
+  const terminalProvisioner = {
+    async provision(input: {
+      agentId: string
+      cliId: string
+      cwd?: string
+      terminalSessionId?: string
+      title?: string
+      workspaceId?: string
+      accountId?: string
+      request?: unknown
+    }) {
+      const fakeReq = (input.request as IncomingMessage | undefined) ?? ({ headers: {} } as IncomingMessage)
+      const launcher = findTerminalCliLauncher(input.cliId)
+      const initialCommand = launcher
+        ? launcher.fallbackRunCommand
+          ? resolveInteractiveCliCommand(
+              launcher,
+              config?.commandExists
+                ? config.commandExists(launcher.runCommand.split(/\s+/)[0] ?? '', {
+                    ...(process.env as Record<string, string>),
+                    ...config.extraEnv,
+                  })
+                : isExecutableOnPath(launcher.runCommand, config?.extraEnv?.PATH ?? process.env.PATH),
+            )
+          : launcher.runCommand
+        : undefined
+      const session = await spawnOrReuseExternalTerminal(
+        {
+          id: input.terminalSessionId?.trim() || `agent-${input.agentId}`,
+          agentId: input.agentId,
+          cliId: input.cliId,
+          ...(input.cwd ? { cwd: input.cwd } : {}),
+          ...(input.title ? { title: input.title } : {}),
+          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+          ...(initialCommand ? { initialCommand } : {}),
+        },
+        fakeReq,
+      )
+      return {
+        id: session.id,
+        cliId: session.cliId,
+        agentId: session.agentId,
+        title: session.title,
+        cwd: session.cwd,
+        exited: session.exited,
+      }
+    },
+    getBoundSession(agentId: string) {
+      const binding = messageBridge.getBinding(agentId)
+      if (!binding) return null
+      return {
+        id: binding.terminalSessionId,
+        cliId: binding.cliId,
+        agentId: binding.agentId,
+        exited: false,
+      }
+    },
+  }
+
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['sessions' as never], (inner) => {
-      const sessions = (inner as unknown as { sessions?: SessionsLookupService }).sessions
+    ctx.inject(['sessions' as never], () => {
       // Gate daemon reattachment on `sessions` readiness so startup never drops transcript events.
       void reattachDaemonSessions()
-      const unregister = sessions?.registerExternalBusyProvider?.(externalBusyProvider)
+    })
+    ctx.inject(['agents' as never], (inner) => {
+      const agents = (inner as unknown as { agents?: AgentsLookupService }).agents
+      const unregister = agents?.registerRuntimeAdapter?.(terminalRuntimeAdapter)
       if (!unregister) return
       if (typeof inner.effect === 'function') {
-        inner.effect(() => unregister, 'core-terminal.external-busy')
+        inner.effect(() => unregister, 'core-terminal.runtime-adapter')
       } else {
         return unregister
       }
     })
-    ctx.inject(['agents' as never], (inner) => {
-      const agents = (inner as unknown as { agents?: AgentsLookupService }).agents
-      const unregister = agents?.registerExternalCliBridge?.(messageBridge)
+    ctx.inject(['engineCoordinator' as never], (inner) => {
+      const coordinator = (inner as unknown as { engineCoordinator?: EngineCoordinatorLookupService })
+        .engineCoordinator
+      const unregister = coordinator?.registerTerminalProvisioner?.(terminalProvisioner)
       if (!unregister) return
       if (typeof inner.effect === 'function') {
-        inner.effect(() => unregister, 'core-terminal.external-cli-bridge')
+        inner.effect(() => unregister, 'core-terminal.engine-provisioner')
       } else {
         return unregister
       }
@@ -616,30 +949,48 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     if (typeof ctx.inject !== 'function') {
       void reattachDaemonSessions()
     }
-    const unregisterFallback =
+    const unregisterAdapterFallback =
       typeof ctx.inject !== 'function'
-        ? lookupSessions()?.registerExternalBusyProvider?.(externalBusyProvider)
+        ? lookupAgents()?.registerRuntimeAdapter?.(terminalRuntimeAdapter)
         : undefined
-    const unregisterBridgeFallback =
+    const unregisterProvisionerFallback =
       typeof ctx.inject !== 'function'
-        ? lookupAgents()?.registerExternalCliBridge?.(messageBridge)
+        ? lookupEngineCoordinator()?.registerTerminalProvisioner?.(terminalProvisioner)
         : undefined
     const offAgentEvent = ctx.on?.('agent/event', (payload: { agentId?: string; event?: { type?: string; text?: string } }) => {
       if (payload?.agentId && payload?.event) {
         messageBridge.onAgentEvent(payload.agentId, payload.event)
       }
     })
-    const offAgentStatus = ctx.on?.('agent/status', (payload: { agentId?: string; status?: 'idle' | 'running' }) => {
-      if (payload?.agentId && (payload.status === 'idle' || payload.status === 'running')) {
-        messageBridge.onAgentStatus(payload.agentId, payload.status)
+    const offAgentState = ctx.on?.('agent/state', (payload: HostAgentStateSnapshot) => {
+      if (payload?.agentId) {
+        messageBridge.onAgentStatus(payload.agentId, isAgentStateActive(payload.state) ? 'running' : 'idle')
       }
+    })
+    const offAgentDisposed = ctx.on?.('agent/disposed', (payload: { agentId?: string }) => {
+      if (disposed || !isDesktopAllowed()) return
+      const cleanAgentId = payload?.agentId?.trim()
+      if (!cleanAgentId) return
+      void releaseExternalTerminalsForAgent(cleanAgentId, { flush: true, reason: 'agent disposed' }).catch(
+        () => undefined,
+      )
+    })
+    const offSessionDeleted = ctx.on?.('session/deleted', (payload: { agentId?: string }) => {
+      if (disposed || !isDesktopAllowed()) return
+      const cleanAgentId = payload?.agentId?.trim()
+      if (!cleanAgentId) return
+      void releaseExternalTerminalsForAgent(cleanAgentId, { flush: true, reason: 'session deleted' }).catch(
+        () => undefined,
+      )
     })
     return () => {
       disposed = true
       offAgentEvent?.()
-      offAgentStatus?.()
-      unregisterFallback?.()
-      unregisterBridgeFallback?.()
+      offAgentState?.()
+      offAgentDisposed?.()
+      offSessionDeleted?.()
+      unregisterAdapterFallback?.()
+      unregisterProvisionerFallback?.()
       messageBridge.disposeAll()
       sessionScopeById.clear()
       pool.cleanupOnHostStop()
@@ -693,54 +1044,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         body = {}
       }
       try {
-        const cleanAgentId = body.agentId?.trim()
-        const requestedCliId = body.cliId?.trim()
-        const isExternalAgent = Boolean(cleanAgentId && isExternalCliId(requestedCliId))
-
-        const session = await runSerializedForAgent(isExternalAgent ? cleanAgentId : undefined, async () => {
-          // Host-authoritative 1:1 binding for external CLI terminals:
-          // - Same (agentId, cliId) already alive (even under a different id) -> reuse it instead of spawning a second CLI.
-          // - Different external CLI alive for the same agentId -> flush & replace it cleanly so two CLIs never race.
-          if (isExternalAgent && cleanAgentId) {
-            const liveList = await pool.list()
-            const normalizedReqCli = normalizeTerminalCliId(requestedCliId)
-            const liveForAgent = liveList.filter(
-              (s) => !s.exited && s.agentId?.trim() === cleanAgentId && isExternalCliId(s.cliId),
-            )
-            const sameEngine = liveForAgent.find(
-              (s) => normalizeTerminalCliId(s.cliId) === normalizedReqCli,
-            )
-            if (sameEngine) {
-              const reused = (await pool.createOrGet({ ...body, id: sameEngine.id })).session
-              messageBridge.bind(cleanAgentId, reused.id, reused.cliId ?? requestedCliId!)
-              return reused
-            }
-            for (const conflicting of liveForAgent) {
-              messageBridge.unbindByTerminal(conflicting.id, 'replaced by another external CLI')
-              await syncManager.flushAndUnregister(conflicting.id).catch(() => undefined)
-              await pool.destroy(conflicting.id).catch(() => undefined)
-            }
-          }
-
-          const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-          const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId, body.theme)
-          const { session: createdSession, created } = await pool.createOrGet(body, extras)
-          sessionScopeById.set(createdSession.id, {
-            ...(createdSession.agentId
-              ? { agentId: createdSession.agentId }
-              : body.agentId
-                ? { agentId: body.agentId }
-                : {}),
-            ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
-            ...(extras.accountId ? { accountId: extras.accountId } : {}),
-          })
-          if (created) {
-            registerCliSync(createdSession, body.agentId ?? createdSession.agentId, body.cliId ?? createdSession.cliId, extras)
-          } else if (!createdSession.exited && cleanAgentId && isExternalCliId(body.cliId ?? createdSession.cliId)) {
-            messageBridge.bind(cleanAgentId, createdSession.id, (body.cliId ?? createdSession.cliId)!)
-          }
-          return createdSession
-        })
+        const session = await spawnOrReuseExternalTerminal(body, rc.req)
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -804,6 +1108,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       } catch {
         body = {}
       }
+      let previouslyBoundAgentId: string | undefined
       try {
         const existing = await pool.get(id)
         if (!existing) {
@@ -813,6 +1118,11 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
         const effectiveCliId = body.cliId !== undefined ? body.cliId : existing.cliId
         const effectiveAgentId = body.agentId !== undefined ? body.agentId : existing.agentId
+        const prevScope = sessionScopeById.get(id)
+        const prevAgent = existing.agentId?.trim() || prevScope?.agentId?.trim()
+        if (prevAgent && messageBridge.getBinding(prevAgent)?.terminalSessionId === id) {
+          previouslyBoundAgentId = prevAgent
+        }
         // The previous CLI process is gone after restart: flush its final turns first so the
         // resume lookup below sees the freshest remoteSessionId, then re-register.
         messageBridge.unbindByTerminal(id, 'external CLI terminal restarted')
@@ -841,17 +1151,26 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
             : body
         const restarted = await pool.restart(id, restartBody, extras)
         if (!restarted) {
+          sessionScopeById.delete(id)
+          if (previouslyBoundAgentId) {
+            lookupAgentState()?.setTerminalBinding?.(previouslyBoundAgentId, null)
+          }
           rc.send(404, { error: 'terminal_not_found' })
           return
         }
         sessionScopeById.set(restarted.id, {
           ...(restarted.agentId ? { agentId: restarted.agentId } : effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+          ...(restarted.cliId ? { cliId: restarted.cliId } : effectiveCliId ? { cliId: effectiveCliId } : {}),
           ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
           ...(extras.accountId ? { accountId: extras.accountId } : {}),
         })
         registerCliSync(restarted, effectiveAgentId, effectiveCliId, extras)
         rc.send(200, { session: restarted })
       } catch (err) {
+        sessionScopeById.delete(id)
+        if (previouslyBoundAgentId) {
+          lookupAgentState()?.setTerminalBinding?.(previouslyBoundAgentId, null)
+        }
         rc.send(500, {
           error: 'terminal_restart_failed',
           message: err instanceof Error ? err.message : String(err),
@@ -875,10 +1194,21 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         return
       }
       // Closing a tab must never lose the final CLI turns: flush the sidecar sync before killing the PTY.
+      const scope = sessionScopeById.get(id)
+      const boundAgentId =
+        scope?.agentId && messageBridge.getBinding(scope.agentId)?.terminalSessionId === id
+          ? scope.agentId
+          : undefined
       messageBridge.unbindByTerminal(id, 'external CLI terminal destroyed')
       await syncManager.flushAndUnregister(id).catch(() => undefined)
       sessionScopeById.delete(id)
       const removed = await pool.destroy(id)
+      if (boundAgentId) {
+        lookupAgentState()?.setTerminalBinding?.(boundAgentId, null, {
+          ...(scope?.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+          ...(scope?.accountId ? { accountId: scope.accountId } : {}),
+        })
+      }
       rc.send(200, { ok: true, removed })
     },
     routeOpts,

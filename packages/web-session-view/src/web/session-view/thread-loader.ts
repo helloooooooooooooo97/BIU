@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/web-client/api-client'
+import { isAgentStateActive } from '@biu/web-client/agent-status'
 import type { SessionGoal, SessionInspectorBind } from '@biu/types/session'
 import { compactSessionEvents } from '../session-project.ts'
 import { getSessionTurns, invalidateSessionTurnsCache } from '../sessions-list.ts'
@@ -17,9 +18,7 @@ import {
 import type { SessionThreadLoaderHost } from './types.ts'
 
 export class SessionThreadLoader {
-  /** 已通过 GET /api/agents/:id 完成首轮拉取的会话（含 0 轮空会话），避免 nodes=[] 时重复触发 load + inbox 轮询 */
   private hydratedThreads = new Set<string>()
-  /** 当前正在拉取正文的会话 Promise，供并发 ensureSessionThread / applyRoute 复用同一飞中请求 */
   private inflightRevalidate = new Map<string, Promise<void>>()
   private loadGen = 0
 
@@ -80,7 +79,6 @@ export class SessionThreadLoader {
       view,
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
-      ...this.host.busyFlagsFor(agentId),
       loadingOlder: false,
       trajectoryHasMore: false,
       trajectoryLoading: false,
@@ -102,7 +100,6 @@ export class SessionThreadLoader {
     const needSwap = this.host.getState().agentId !== agentId
     const listedProject = this.host.getState().sessions.find((item) => item.id === agentId)?.project
 
-    // 路由切换（含空会话 / 冷启动）：立刻换壳，网络只后台校对，绝不 await
     if (!wait) {
       if (cacheReady && cached) {
         this.touchCache(agentId)
@@ -123,7 +120,6 @@ export class SessionThreadLoader {
       }
     }
 
-    // wait：发送后等同会话刷新，必须等网络；切会话时也先换目标再 await
     this.loadGen += 1
     if (needSwap) {
       this.host.bumpTrajectoryGen()
@@ -148,7 +144,6 @@ export class SessionThreadLoader {
     return task
   }
 
-  /** 静默拉取并套用；若当前会话已有已落盘事件则发 afterSeq 增量追赶，服务端返回全量时自动回退。 */
   private async runRevalidate(agentId: string, view: ConversationView) {
     const gen = this.loadGen
     try {
@@ -174,6 +169,9 @@ export class SessionThreadLoader {
       }
       const body = got.body
       if (gen !== this.loadGen || this.host.getState().agentId !== agentId) return
+      if (body.agentState) {
+        this.host.applyAgentState(body.agentState)
+      }
       const wasHydrated = this.hydratedThreads.has(agentId)
       this.hydratedThreads.add(agentId)
       const rawEvents = Array.isArray(body.events) ? body.events : []
@@ -191,7 +189,12 @@ export class SessionThreadLoader {
           ? mergeIncrementalSessionEvents(current.events, deltaEvents)
           : current.events
         let prunedStaleTransient = false
-        if (!deltaEvents.length && body.busy === false && !turnInProgress(events)) {
+        if (
+          !deltaEvents.length &&
+          body.agentState &&
+          !isAgentStateActive(body.agentState.state) &&
+          !turnInProgress(events)
+        ) {
           const cleaned = events.filter(
             (item) =>
               !(item.type === 'assistant/chunk' && item.seq < 0) &&
@@ -214,13 +217,11 @@ export class SessionThreadLoader {
           hasMoreOlder,
           totalTurns,
         })
-        const busyPatch = this.host.reconcileBusyFromDetail(agentId, body, events)
         if (!eventsChanged) {
           this.host.replace({
             ...(project !== current.project ? { project } : {}),
             ...(totalTurns !== current.totalTurns ? { totalTurns } : {}),
             ...(hasMoreOlder !== current.hasMoreOlder ? { hasMoreOlder } : {}),
-            ...busyPatch,
             ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
           })
           return
@@ -235,7 +236,6 @@ export class SessionThreadLoader {
           trajectory: this.host.wantsTrajectory(view) ? current.trajectory : [],
           switchingSession: false,
           error: undefined,
-          ...busyPatch,
           ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
         })
         this.host.setHoldPreviousThread(false)
@@ -261,9 +261,7 @@ export class SessionThreadLoader {
         hasMoreOlder,
         totalTurns,
       })
-      const busyPatch = this.host.reconcileBusyFromDetail(agentId, body, events)
       const unchangedHydratedEmpty = wasHydrated && events.length === 0 && current.events.length === 0
-      // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
       if (
         !current.switchingSession &&
         (current.nodes.length > 0 || unchangedHydratedEmpty) &&
@@ -273,7 +271,6 @@ export class SessionThreadLoader {
       ) {
         this.host.replace({
           nodes,
-          ...busyPatch,
           ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
         })
         return
@@ -288,7 +285,6 @@ export class SessionThreadLoader {
         trajectory: this.host.wantsTrajectory(view) ? current.trajectory : [],
         switchingSession: false,
         error: undefined,
-        ...busyPatch,
         ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
       })
       this.host.setHoldPreviousThread(false)
@@ -313,7 +309,6 @@ export class SessionThreadLoader {
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
       inbox: agentId === state.agentId ? state.inbox : [],
-      ...this.host.busyFlagsFor(agentId),
       hasMoreOlder: cached.hasMoreOlder,
       loadingOlder: false,
       trajectoryHasMore: false,

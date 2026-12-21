@@ -657,7 +657,7 @@ test('agent.send preserves persisted vision artifact image URLs on user/message 
   }
 })
 
-test('AgentsService routes send/inject/steer/flush to ExternalCliAgentBridge when agent is taken over by external CLI', async () => {
+test('AgentsService routes send/inject/steer/flush/cancel through registered terminal-cli AgentRuntimeAdapter', async () => {
   const ctx = new Context()
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
@@ -668,46 +668,70 @@ test('AgentsService routes send/inject/steer/flush to ExternalCliAgentBridge whe
   await ctx.plugin(agents)
   ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
 
-  const delivered: Array<{ agentId: string; text: string; wait: boolean }> = []
+  const delivered: Array<{ agentId: string; text: string; kind: string; wait: boolean }> = []
+  const cancelled: string[] = []
   let takenOverId = ''
-  const unregister = ctx.agents.registerExternalCliBridge({
-    isTakenOver: (agentId) => agentId === takenOverId,
-    deliver: async (input) => {
-      delivered.push({ agentId: input.agentId, text: input.text, wait: input.wait })
+  const unregister = ctx.agents.registerRuntimeAdapter({
+    kind: 'terminal-cli',
+    capabilities: {
+      supportsMidTurnSteer: false,
+      supportsGoalAutoContinue: false,
+      supportsCloudDistributed: false,
+      supportsPrePostStepHooks: false,
+      supportsLiveUiContext: false,
+      ownsExternalQueue: true,
+    },
+    owns: (agentId) => agentId === takenOverId,
+    dispatch: async (agentId, input) => {
+      delivered.push({ agentId, text: input.text, kind: input.kind, wait: input.wait })
       return { text: `cli-echo:${input.text}`, steps: [] }
     },
+    steer: (agentId, input) => {
+      delivered.push({ agentId, text: input.text, kind: input.kind, wait: input.wait })
+    },
+    cancel: async (agentId) => {
+      cancelled.push(agentId)
+      return true
+    },
+    release: async () => {},
   })
 
   try {
     const agent = await ctx.agents.create()
     takenOverId = agent.agentId
-    assert.equal(ctx.agents.isExternallyTakenOver(agent.agentId), true)
+    assert.equal(ctx.agents.resolveAdapter(agent.agentId).kind, 'terminal-cli')
 
-    // send() routes to CLI bridge and never runs native/ACP agentLoop
+    // send() routes to terminal-cli adapter and never runs native/ACP agentLoop
     const res = await agent.send('你好外部 CLI')
     assert.equal(res.text, 'cli-echo:你好外部 CLI')
     assert.equal(delivered.length, 1)
-    assert.deepEqual(delivered[0], { agentId: agent.agentId, text: '你好外部 CLI', wait: true })
+    assert.deepEqual(delivered[0], { agentId: agent.agentId, text: '你好外部 CLI', kind: 'wake', wait: true })
 
-    // inject() / steer() / flush() also route into the CLI bridge
+    // inject() / steer() / flush() also route through the adapter
     agent.inject('后台补充')
     agent.steer?.('紧急提醒')
     await new Promise((r) => setTimeout(r, 10))
     assert.equal(delivered.length, 3)
-    assert.deepEqual(delivered[1], { agentId: agent.agentId, text: '后台补充', wait: false })
-    assert.deepEqual(delivered[2], { agentId: agent.agentId, text: '紧急提醒', wait: false })
+    assert.deepEqual(delivered[1], { agentId: agent.agentId, text: '后台补充', kind: 'inject', wait: false })
+    assert.deepEqual(delivered[2], { agentId: agent.agentId, text: '紧急提醒', kind: 'steer', wait: false })
+
+    // cancel() delegates to adapter.cancel()
+    agent.cancel()
+    assert.deepEqual(cancelled, [agent.agentId])
+    assert.equal(await ctx.agents.cancelAgent(agent.agentId), true)
+    assert.equal(cancelled.length, 2)
 
     const flushRes = await agent.flush()
     assert.equal(flushRes.flushed, false)
     assert.equal(delivered.length, 3)
 
-    // No native/ACP turn events were written while CLI bridge owned the agent
+    // No native/ACP turn events were written while terminal-cli adapter owned the agent
     const rec = await ctx.sessions.require(agent.agentId)
     assert.equal(rec.events.filter((ev) => ev.type === 'user/message').length, 0)
 
-    // Once takeover ends, send() resumes native execution normally
+    // Once adapter is unregistered, send() resumes native execution normally
     unregister()
-    assert.equal(ctx.agents.isExternallyTakenOver(agent.agentId), false)
+    assert.equal(ctx.agents.resolveAdapter(agent.agentId).kind, 'native')
     const nativeTurn = await agent.send('回到原生')
     assert.match(nativeTurn.text, /本地回声：回到原生/)
   } finally {
