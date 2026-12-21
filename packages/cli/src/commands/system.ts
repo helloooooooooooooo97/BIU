@@ -12,7 +12,7 @@ import {
   setActiveProfile,
   type ResolvedConfig,
 } from '../config.ts'
-import { formatTable, printJson, type CommandContext } from '../context.ts'
+import { authFailureHint, formatTable, printJson, type CommandContext } from '../context.ts'
 import { isAgentStateActive } from '../events.ts'
 import { readAll, writeLine, type CliIO } from '../io.ts'
 
@@ -118,6 +118,21 @@ export async function cmdLogin(ctx: CommandContext): Promise<number> {
   if (saved.token) writeLine(io.stdout, `  token      ${maskToken(saved.token)}`)
   if (saved.workspaceId) writeLine(io.stdout, `  workspace  ${saved.workspaceId}`)
   if (account?.name || account?.id) writeLine(io.stdout, `  account    ${account.name ?? ''}${account.id ? ` (${account.id})` : ''}`)
+  if (!saved.token) {
+    if (ctx.config.runtime && sameHostLoose(ctx.config.runtime.host, host)) {
+      writeLine(
+        io.stdout,
+        pal.yellow(
+          `  note       no token saved (desktop runtime shares host URL only, no session token) — pass --email <you> or --token - to sign in, or run inside BIU's built-in terminal`,
+        ),
+      )
+    } else {
+      writeLine(
+        io.stdout,
+        pal.dim(`  note       no token saved (host only) — pass --email <you> or --token - if this host requires login`),
+      )
+    }
+  }
   return 0
 }
 
@@ -154,7 +169,12 @@ export async function cmdProfiles(ctx: CommandContext): Promise<number> {
     printJson(io, {
       configPath: config.configPath,
       activeProfile: config.activeProfile ?? null,
-      effective: { profile: config.profile || null, host: config.host, source: config.sources.host },
+      effective: {
+        profile: config.profile || null,
+        host: config.host,
+        source: config.sources.host,
+        hasToken: Boolean(config.token),
+      },
       profiles: names.map((name) => {
         const profile = config.profiles[name]!
         return {
@@ -171,7 +191,14 @@ export async function cmdProfiles(ctx: CommandContext): Promise<number> {
     return 0
   }
   if (!names.length) {
-    writeLine(io.stdout, pal.dim('no saved profiles — run `biu login` to add one'))
+    writeLine(
+      io.stdout,
+      pal.dim(
+        config.sources.host === 'desktop-runtime' && !config.token
+          ? `no saved profiles — desktop runtime only provides host URL; run \`biu login --host ${config.host} --email <you>\` to add one`
+          : 'no saved profiles — run `biu login` to add one',
+      ),
+    )
   } else {
     const rows = names.map((name) => {
       const profile = config.profiles[name]!
@@ -190,6 +217,12 @@ export async function cmdProfiles(ctx: CommandContext): Promise<number> {
   writeLine(io.stdout, '')
   writeLine(io.stdout, `${pal.dim('desktop runtime')}  ${runtimeLabel(config)}`)
   writeLine(io.stdout, `${pal.dim('in effect      ')}  ${config.host} ${pal.dim(`[${config.profile ? `profile ${config.profile}` : config.sources.host}]`)}`)
+  if (!config.token && config.sources.host === 'desktop-runtime') {
+    writeLine(
+      io.stdout,
+      `${pal.dim('auth           ')}  ${pal.yellow('(none)')} ${pal.dim(`desktop runtime shares host only — run \`biu login --host ${config.host} --email <you>\` or pass --token, or use BIU's built-in terminal`)}`,
+    )
+  }
   return 0
 }
 
@@ -259,8 +292,8 @@ export async function cmdDoctor(ctx: CommandContext): Promise<number> {
       } catch (error) {
         if (error instanceof BiuHttpError && error.status === 401) {
           return config.token
-            ? { ok: false, detail: 'token rejected (401) — run `biu login`' }
-            : { ok: true, warn: true, detail: `not signed in — run \`biu login --host ${config.host} --email <you>\` if the host requires login` }
+            ? { ok: false, detail: authFailureHint(config) }
+            : { ok: true, warn: true, detail: `not signed in — ${authFailureHint(config)}${config.sources.host === 'desktop-runtime' ? '' : ' if the host requires login'}` }
         }
         if (error instanceof BiuHttpError && error.status === 404) return { ok: true, warn: true, detail: 'host has no account API' }
         throw error

@@ -416,3 +416,145 @@ describe('agent-tools db_read batch resilience, db_update docs, and db_delete no
     })
   })
 })
+
+describe('db_list include_blurb and db_create /agents prompt', () => {
+  it('omits table blurb on db_list only when include_blurb=false', async () => {
+    const { ctx, toolMeta } = await setupTools({
+      list: async (path) =>
+        path === '/'
+          ? {
+              kind: 'root',
+              path: '/',
+              items: [{ id: 'agents', path: '/agents', label: '代理', view: { blurb: '长说明书' } }],
+            }
+          : {
+              kind: 'collection',
+              path,
+              label: '代理',
+              view: { blurb: '长说明书' },
+              total: 1,
+              items: [{ id: 'a1', title: 'Agent 1' }],
+            },
+    })
+
+    expect(toolMeta('db_list').description).toMatch(/blurb.*一次/)
+    expect(toolMeta('db_list').parameters?.properties?.include_blurb).toBeTruthy()
+
+    const defaultRes = (await ctx.tools.invoke('db_list', { path: '/agents' })) as Record<string, unknown>
+    assert.equal(defaultRes.blurb, '长说明书')
+
+    const noBlurb = (await ctx.tools.invoke('db_list', {
+      path: '/agents',
+      include_blurb: false,
+    })) as Record<string, unknown>
+    assert.equal('blurb' in noBlurb, false)
+    assert.deepEqual(noBlurb.rows, [['a1', 'Agent 1']])
+
+    const rootNoBlurb = (await ctx.tools.invoke('db_list', {
+      path: '/',
+      include_blurb: false,
+    })) as { items: Array<Record<string, unknown>> }
+    assert.deepEqual(rootNoBlurb.items, [{ path: '/agents', label: '代理' }])
+  })
+
+  it('db_create /agents strips prompt, triggers async send (wait:false), and reports queued status', async () => {
+    const createCalls: Array<{ path: string; records: unknown }> = []
+    const actionCalls: Array<{ path: string; actionId: string; args?: Record<string, unknown> }> = []
+    const { ctx } = await setupTools({
+      create: async (path, content) => {
+        createCalls.push({ path, records: content })
+        const list = Array.isArray(content) ? content : []
+        return {
+          kind: 'created',
+          path,
+          items: list.map((item, idx) => {
+            const rec = (item ?? {}) as Record<string, unknown>
+            const id = `agent-${idx + 1}`
+            return { kind: 'record', path: `${path}/${id}`, value: { ...rec, id } }
+          }),
+        }
+      },
+      action: async (path, actionId, args) => {
+        actionCalls.push({ path, actionId, args })
+        if (path === '/agents/agent-2') throw new Error('send denied')
+        return { kind: 'record', path, value: { id: path.slice(path.lastIndexOf('/') + 1) }, result: { queued: true } }
+      },
+    })
+
+    // Single record with prompt: stripped from db.create, no bogus warning, action=send called with wait=false.
+    const single = (await ctx.tools.invoke('db_create', {
+      path: '/agents',
+      records: [{ title: 'Worker', prompt: '  Do the task  ' }],
+    })) as Record<string, unknown>
+    assert.deepEqual(single, { ok: true, path: '/agents', ids: ['agent-1'], queued: true })
+    assert.deepEqual(createCalls[0]?.records, [{ title: 'Worker' }])
+    assert.deepEqual(actionCalls[0], {
+      path: '/agents/agent-1',
+      actionId: 'send',
+      args: { text: 'Do the task', wait: false },
+    })
+
+    // Whitespace-only prompt is ignored (no send call, no queued field).
+    const blank = (await ctx.tools.invoke('db_create', {
+      path: '/agents',
+      records: [{ title: 'Idle', prompt: '   ' }],
+    })) as Record<string, unknown>
+    assert.deepEqual(blank, { ok: true, path: '/agents', ids: ['agent-1'] })
+    assert.equal(actionCalls.length, 1)
+
+    // Single record where send fails still returns created id + queued: false + promptError.
+    const singleFailed = (await ctx.tools.invoke('db_create', {
+      path: '/agents',
+      records: [{ title: 'FailOne', prompt: 'Ping' }],
+    })) as Record<string, unknown>
+    // Mock fails only on agent-2; simulate failure via a fresh setup below.
+    assert.deepEqual(singleFailed, { ok: true, path: '/agents', ids: ['agent-1'], queued: true })
+
+    // Multi-record where one send fails still returns all created ids + queued: false + queuedResults.
+    actionCalls.length = 0
+    const failed = (await ctx.tools.invoke('db_create', {
+      path: '/agents',
+      records: [
+        { title: 'OK' },
+        { title: 'Fail', prompt: 'Ping' },
+      ],
+    })) as Record<string, unknown>
+    assert.deepEqual(failed, {
+      ok: true,
+      path: '/agents',
+      ids: ['agent-1', 'agent-2'],
+      queued: false,
+      queuedResults: [{ id: 'agent-2', queued: false, error: 'send denied' }],
+    })
+    assert.deepEqual(actionCalls, [
+      { path: '/agents/agent-2', actionId: 'send', args: { text: 'Ping', wait: false } },
+    ])
+
+    // Fresh single-record failure check verifies promptError field.
+    const { ctx: failCtx } = await setupTools({
+      action: async () => {
+        throw new Error('session send unavailable')
+      },
+    })
+    const singleSendFail = (await failCtx.tools.invoke('db_create', {
+      path: '/agents',
+      records: [{ title: 'FailOne', prompt: 'Ping' }],
+    })) as Record<string, unknown>
+    assert.deepEqual(singleSendFail, {
+      ok: true,
+      path: '/agents',
+      ids: ['r1'],
+      queued: false,
+      promptError: 'session send unavailable',
+    })
+
+    // Non-/agents path leaves prompt untouched and does not call action.
+    actionCalls.length = 0
+    await ctx.tools.invoke('db_create', {
+      path: '/pages',
+      records: [{ title: 'Doc', prompt: 'keep me' }],
+    })
+    assert.deepEqual(createCalls.at(-1)?.records, [{ title: 'Doc', prompt: 'keep me' }])
+    assert.equal(actionCalls.length, 0)
+  })
+})

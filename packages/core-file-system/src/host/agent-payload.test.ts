@@ -366,3 +366,26 @@ test('AgentDbCompact.content strips locus from write and preserves replaced on f
     replaced: 2,
   })
 })
+
+test('AgentDbCompact.query omits blurb on collections and root when includeBlurb is false', () => {
+  const collection = {
+    kind: 'collection',
+    path: '/agents',
+    label: '代理',
+    view: { blurb: '很长的说明书' },
+    items: [{ id: 'a1', title: 'Agent 1' }],
+  }
+  const withBlurb = pack.query(collection) as Record<string, unknown>
+  assert.equal(withBlurb.blurb, '很长的说明书')
+  const withoutBlurb = pack.query(collection, { includeBlurb: false }) as Record<string, unknown>
+  assert.equal('blurb' in withoutBlurb, false)
+  assert.deepEqual(withoutBlurb.rows, [['a1', 'Agent 1']])
+
+  const root = {
+    kind: 'root',
+    path: '/',
+    items: [{ id: 'agents', path: '/agents', label: '代理', view: { blurb: '很长的说明书' } }],
+  }
+  const rootWithout = pack.query(root, { includeBlurb: false }) as { items: Array<Record<string, unknown>> }
+  assert.deepEqual(rootWithout.items, [{ path: '/agents', label: '代理' }])
+})
