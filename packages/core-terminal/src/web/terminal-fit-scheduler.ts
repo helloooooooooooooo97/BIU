@@ -26,6 +26,14 @@ export interface FitScheduleTerminalLike {
   cols: number
   rows: number
   element?: HTMLElement
+  buffer?: {
+    active?: {
+      type?: string
+      viewportY: number
+      baseY: number
+    }
+  }
+  scrollToBottom?: () => void
   options: {
     fontFamily?: string
     fontSize?: number
@@ -43,6 +51,32 @@ export interface FitScheduleTerminalLike {
           }
         }
       }
+    }
+    _viewport?: {
+      _sync?: (yDisp?: number) => void
+      scrollToLine?: (line: number, disableSmoothScroll?: boolean) => void
+    }
+  }
+}
+
+export function isTerminalAtBottom(terminal: FitScheduleTerminalLike): boolean {
+  const active = terminal.buffer?.active
+  if (!active) return false
+  if (active.type !== 'normal') return false
+  return active.viewportY >= active.baseY
+}
+
+export function anchorTerminalToBottom(terminal: FitScheduleTerminalLike): void {
+  const active = terminal.buffer?.active
+  if (active && active.type !== undefined && active.type !== 'normal') return
+  terminal.scrollToBottom?.()
+  const viewport = terminal._core?._viewport
+  if (viewport && active) {
+    try {
+      viewport._sync?.(active.baseY)
+      viewport.scrollToLine?.(active.baseY, true)
+    } catch {
+      /* ignore internal xterm viewport sync failures */
     }
   }
 }
@@ -387,10 +421,15 @@ export class TerminalFitScheduler {
 
     entry.dirty = false
     entry.forceNextFit = false
+    const wasAtBottom = isTerminalAtBottom(target.terminal)
     try {
       target.fitAddon.fit()
     } catch {
       return false
+    }
+
+    if (wasAtBottom) {
+      anchorTerminalToBottom(target.terminal)
     }
 
     entry.lastWidth = width

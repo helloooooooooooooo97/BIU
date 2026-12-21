@@ -6,6 +6,9 @@ import '@xterm/xterm/css/xterm.css'
 import { apiJson } from '@biu/web-client/api-client'
 import { resolveWorkspaceWsUrl } from '@biu/web-client/workspace-transport'
 import {
+  TERMINAL_WS_BIN_TAG_OUTPUT,
+  TERMINAL_WS_BIN_TAG_REPLAY,
+  TERMINAL_WS_BIN_TAG_SNAPSHOT,
   type CreateTerminalSessionRequest,
   type TerminalClientFrame,
   type TerminalServerFrame,
@@ -15,6 +18,7 @@ import { waitForPendingTerminalDestroy } from './terminal-store.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 import {
   INACTIVE_STAGE_PANE_SELECTOR,
+  anchorTerminalToBottom,
   terminalFitScheduler,
   type FitScheduleTerminalLike,
 } from './terminal-fit-scheduler.ts'
@@ -80,8 +84,9 @@ const DEFAULT_TERMINAL_FONT_FAMILY =
   '"SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, Monaco, Consolas, monospace'
 
 export const RESIZING_SPLIT_SELECTOR = RESIZING_LAYOUT_SELECTOR
-export const TERMINAL_BIN_TAG_OUTPUT = 0x01
-export const TERMINAL_BIN_TAG_REPLAY = 0x02
+export const TERMINAL_BIN_TAG_OUTPUT = TERMINAL_WS_BIN_TAG_OUTPUT
+export const TERMINAL_BIN_TAG_REPLAY = TERMINAL_WS_BIN_TAG_REPLAY
+export const TERMINAL_BIN_TAG_SNAPSHOT = TERMINAL_WS_BIN_TAG_SNAPSHOT
 
 export const TERMINAL_FONT_SIZE = 12
 export const TERMINAL_LINE_HEIGHT = 1.35
@@ -96,6 +101,7 @@ let terminalRuntimeCounter = 0
 export type DecodedBinaryTerminalFrame =
   | { type: 'output'; data: Uint8Array }
   | { type: 'replay'; data: Uint8Array }
+  | { type: 'snapshot'; data: Uint8Array }
   | null
 
 export function decodeBinaryTerminalFrame(raw: ArrayBuffer | Uint8Array): DecodedBinaryTerminalFrame {
@@ -108,6 +114,9 @@ export function decodeBinaryTerminalFrame(raw: ArrayBuffer | Uint8Array): Decode
   }
   if (tag === TERMINAL_BIN_TAG_REPLAY) {
     return { type: 'replay', data: payload }
+  }
+  if (tag === TERMINAL_BIN_TAG_SNAPSHOT) {
+    return { type: 'snapshot', data: payload }
   }
   return null
 }
@@ -296,6 +305,7 @@ function mountTerminalRuntime(
   let resizeTimer: ReturnType<typeof setTimeout> | null = null
   let lastSentCols: number | null = null
   let lastSentRows: number | null = null
+  let lastSentVisible: boolean | null = null
   let ws: WebSocket | null = null
   const resizeDebounceMs =
     TERMINAL_RESIZE_DEBOUNCE_MIN_MS +
@@ -316,12 +326,21 @@ function mountTerminalRuntime(
   term.loadAddon(webLinksAddon)
   term.open(container)
 
-  const writeQueue = new TerminalWriteQueue(term, { container })
-
   const isSplitResizing = (): boolean => isLayoutFrozen(container)
 
   const isInactiveOrHidden = (): boolean =>
     !activeRef.current || Boolean(container.closest(INACTIVE_STAGE_PANE_SELECTOR))
+
+  const isDocumentHidden = (): boolean =>
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
+  const isEffectivelyVisible = (): boolean =>
+    !disposed && !isInactiveOrHidden() && !isDocumentHidden()
+
+  const writeQueue = new TerminalWriteQueue(term, {
+    container,
+    initialHidden: !isEffectivelyVisible(),
+  })
 
   const syncWebGL = () => {
     if (disposed || isInactiveOrHidden()) {
@@ -346,6 +365,14 @@ function mountTerminalRuntime(
     } catch {
       /* ignore broken socket */
       return false
+    }
+  }
+
+  const sendVisibilityIfChanged = (visible: boolean, force = false) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    if (!force && lastSentVisible === visible) return
+    if (sendFrame({ type: 'visibility', visible })) {
+      lastSentVisible = visible
     }
   }
 
@@ -410,39 +437,7 @@ function mountTerminalRuntime(
   // queries so BIU CLI (and other modern CLIs) immediately adapt on attach and live theme toggles.
   let themeNotifyEnabled = false
   let replaying = false
-  let replaySettleRaf: number | null = null
   let lastNotifiedTheme: 'light' | 'dark' = readTerminalThemeMode()
-
-  const cancelReplaySettle = () => {
-    if (replaySettleRaf !== null) {
-      if (typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(replaySettleRaf)
-      } else {
-        clearTimeout(replaySettleRaf)
-      }
-      replaySettleRaf = null
-    }
-  }
-
-  const scheduleReplaySettle = () => {
-    cancelReplaySettle()
-    const check = () => {
-      replaySettleRaf = null
-      if (disposed) return
-      if (writeQueue.pendingBytes === 0 && !writeQueue.isWriting) {
-        replaying = false
-        return
-      }
-      replaySettleRaf =
-        typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame(check)
-          : (setTimeout(check, 16) as unknown as number)
-    }
-    replaySettleRaf =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(check)
-        : (setTimeout(check, 16) as unknown as number)
-  }
 
   const notifyThemeIfSubscribed = (force = false) => {
     if (disposed || !themeNotifyEnabled) return
@@ -487,10 +482,20 @@ function mountTerminalRuntime(
   }
 
   const applyReplay = (data: string | Uint8Array) => {
+    const activeBefore = term.buffer?.active
+    const wasAtBottom =
+      !activeBefore ||
+      ((activeBefore.type === undefined || activeBefore.type === 'normal') &&
+        activeBefore.viewportY >= activeBefore.baseY)
     themeNotifyEnabled = false
     replaying = true
-    writeQueue.reset(data)
-    scheduleReplaySettle()
+    writeQueue.reset(data, () => {
+      if (disposed) return
+      replaying = false
+      if (wasAtBottom) {
+        anchorTerminalToBottom(term as unknown as FitScheduleTerminalLike)
+      }
+    })
     if (replayEndsWithThemeNotify(data)) {
       themeNotifyEnabled = true
       notifyThemeIfSubscribed(true)
@@ -538,7 +543,7 @@ function mountTerminalRuntime(
   const applyBinaryPayload = (raw: ArrayBuffer | Uint8Array) => {
     const decoded = decodeBinaryTerminalFrame(raw)
     if (!decoded) return
-    if (decoded.type === 'replay') {
+    if (decoded.type === 'replay' || decoded.type === 'snapshot') {
       applyReplay(decoded.data)
     } else if (decoded.type === 'output') {
       writeQueue.enqueue(decoded.data)
@@ -590,9 +595,11 @@ function mountTerminalRuntime(
     }
 
     if (disposed) return
+    const connectVisible = isEffectivelyVisible()
     let wsUrl: string
     try {
-      wsUrl = await resolveWorkspaceWsUrl(`/ws/terminal?id=${encodeURIComponent(sessionId)}&bin=1`, {
+      const wsPath = `/ws/terminal?id=${encodeURIComponent(sessionId)}&bin=1${connectVisible ? '' : '&visible=0'}`
+      wsUrl = await resolveWorkspaceWsUrl(wsPath, {
         endpoint: LOCAL_HOST_ENDPOINT,
         sameOriginTicket: true,
       })
@@ -616,8 +623,18 @@ function mountTerminalRuntime(
       exited = false
       lastSentCols = null
       lastSentRows = null
+      lastSentVisible = connectVisible
       callbacksRef.current.onStateChange('connected')
-      if (isSplitResizing() || isInactiveOrHidden()) {
+      const visibleNow = isEffectivelyVisible()
+      writeQueue.setHidden(!visibleNow)
+      if (!visibleNow) {
+        sendVisibilityIfChanged(false, true)
+        terminalFitScheduler.markDirty(runtimeId, { defer: true })
+        return
+      }
+      // If connected with &visible=0 and revealed before onopen, immediately notify host to push snapshot.
+      sendVisibilityIfChanged(true)
+      if (isSplitResizing()) {
         terminalFitScheduler.markDirty(runtimeId, { defer: true })
         return
       }
@@ -657,7 +674,7 @@ function mountTerminalRuntime(
       if (!frame) return
       if (frame.type === 'ready') {
         callbacksRef.current.onSessionMeta(frame.session)
-      } else if (frame.type === 'replay') {
+      } else if (frame.type === 'replay' || frame.type === 'snapshot') {
         applyReplay(frame.data)
       } else if (frame.type === 'output') {
         writeQueue.enqueue(frame.data)
@@ -676,6 +693,7 @@ function mountTerminalRuntime(
         ws = null
         lastSentCols = null
         lastSentRows = null
+        lastSentVisible = null
       }
       if (disposed || exited) return
       if (event.code === 4403) {
@@ -707,6 +725,7 @@ function mountTerminalRuntime(
     ws = null
     lastSentCols = null
     lastSentRows = null
+    lastSentVisible = null
     if (prevWs && prevWs.readyState <= WebSocket.OPEN) {
       prevWs.onclose = null
       prevWs.close()
@@ -714,7 +733,6 @@ function mountTerminalRuntime(
     writeQueue.reset()
     themeNotifyEnabled = false
     replaying = false
-    cancelReplaySettle()
     callbacksRef.current.onStateChange('connecting')
     try {
       const res = await apiJson<{ session: TerminalSessionSummary }>(
@@ -750,6 +768,7 @@ function mountTerminalRuntime(
   callbacksRef.current.onRegisterControls({
     clear: () => {
       writeQueue.clear()
+      replaying = false
       term.clear()
     },
     restart: restartSession,
@@ -795,18 +814,40 @@ function mountTerminalRuntime(
     attributeFilter: ['data-theme', 'data-surface', 'data-accent', 'data-font', 'class', 'style'],
   })
 
+  const handleDocumentVisibilityChange = () => {
+    if (disposed) return
+    const visibleNow = isEffectivelyVisible()
+    writeQueue.setHidden(!visibleNow)
+    if (!visibleNow) {
+      cancelScheduledResize()
+      sendVisibilityIfChanged(false)
+      return
+    }
+    sendVisibilityIfChanged(true)
+    terminalFitScheduler.activate(runtimeId)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleDocumentVisibilityChange)
+  }
+
   return {
     setActive(nextActive: boolean) {
       if (disposed) return
       cancelScheduledResize()
       if (!nextActive) {
         focused = false
+        writeQueue.setHidden(true)
+        sendVisibilityIfChanged(false)
         terminalWebGLPool.release(runtimeId)
         return
       }
       syncWebGL()
-      terminalFitScheduler.activate(runtimeId)
-      writeQueue.resume()
+      const visibleNow = isEffectivelyVisible()
+      writeQueue.setHidden(!visibleNow)
+      if (visibleNow) {
+        sendVisibilityIfChanged(true)
+        terminalFitScheduler.activate(runtimeId)
+      }
     },
     focus() {
       if (disposed) return
@@ -820,7 +861,6 @@ function mountTerminalRuntime(
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
       if (scrollHideTimer) clearTimeout(scrollHideTimer)
-      cancelReplaySettle()
       cancelScheduledResize()
       unregisterFit()
       writeQueue.dispose()
@@ -832,6 +872,9 @@ function mountTerminalRuntime(
       container.removeEventListener('paste', handlePaste, true)
       container.removeEventListener('wheel', handleUserScrollGesture)
       container.removeEventListener('touchmove', handleUserScrollGesture)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleDocumentVisibilityChange)
+      }
       resizeObserver.disconnect()
       themeObserver.disconnect()
       for (const disposable of parserDisposables) disposable.dispose()
@@ -841,6 +884,7 @@ function mountTerminalRuntime(
       ws = null
       lastSentCols = null
       lastSentRows = null
+      lastSentVisible = null
       if (currentWs && currentWs.readyState <= WebSocket.OPEN) {
         currentWs.onclose = null
         currentWs.close()

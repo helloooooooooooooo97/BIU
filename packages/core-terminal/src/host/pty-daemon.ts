@@ -18,13 +18,14 @@ import {
 } from './pty-pool.ts'
 
 export const PTY_DAEMON_PROTOCOL_VERSION = 1 as const
-export const PTY_DAEMON_CAPABILITIES = ['updateSyncMeta', 'ptySignals'] as const
+export const PTY_DAEMON_CAPABILITIES = ['updateSyncMeta', 'ptySignals', 'getSnapshot'] as const
 export const MAX_PTY_DAEMON_FRAME_BYTES = 4 * 1024 * 1024
 
 export type PtyDaemonMethod =
   | 'hello'
   | 'list'
   | 'get'
+  | 'getSnapshot'
   | 'createOrGet'
   | 'restart'
   | 'rename'
@@ -435,6 +436,11 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
           case 'get': {
             const sessionId = typeof params.id === 'string' ? params.id : ''
             replyOk({ session: sessionId ? pool.get(sessionId) : null })
+            return
+          }
+          case 'getSnapshot': {
+            const sessionId = typeof params.id === 'string' ? params.id : ''
+            replyOk({ snapshot: sessionId ? pool.getSnapshot(sessionId) : null })
             return
           }
           case 'createOrGet': {

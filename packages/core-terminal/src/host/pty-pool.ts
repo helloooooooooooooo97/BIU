@@ -33,6 +33,7 @@ import {
   type TerminalBiuCliTarget,
   type TerminalMcpEndpoint,
 } from './shell-env.ts'
+import { TerminalSnapshotBuffer } from './terminal-snapshot.ts'
 
 export type TerminalEvent =
   | { type: 'output'; data: string }
@@ -513,8 +514,7 @@ interface InternalSession {
   exited: boolean
   exitCode?: number
   pty: IPty
-  replayChunks: string[]
-  replayBytes: number
+  snapshotBuffer: TerminalSnapshotBuffer
   outputBatchChunks: string[]
   outputBatchBytes: number
   outputBatchTimer: ReturnType<typeof setTimeout> | null
@@ -648,7 +648,7 @@ export class TerminalPtyPool {
     }
     session.lastActiveAt = Date.now()
     session.listeners.add(listener)
-    const replay = session.replayChunks.join('')
+    const replay = session.snapshotBuffer.getSnapshot()
     return {
       session: this.toSummary(session),
       replay,
@@ -656,6 +656,15 @@ export class TerminalPtyPool {
         session.listeners.delete(listener)
       },
     }
+  }
+
+  getSnapshot(id: string): string | null {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    if (session.outputBatchChunks.length > 0) {
+      this.flushOutputBatch(session, true)
+    }
+    return session.snapshotBuffer.getSnapshot()
   }
 
   write(id: string, data: string): boolean {
@@ -1115,8 +1124,7 @@ export class TerminalPtyPool {
       signalDebounceTimer: null,
       exited: false,
       pty: ptyProc,
-      replayChunks: [],
-      replayBytes: 0,
+      snapshotBuffer: new TerminalSnapshotBuffer({ maxBytes: this.maxReplayBytes }),
       outputBatchChunks: [],
       outputBatchBytes: 0,
       outputBatchTimer: null,
@@ -1310,19 +1318,7 @@ export class TerminalPtyPool {
 
   private appendReplay(session: InternalSession, chunk: string): void {
     if (!chunk) return
-    const bytes = Buffer.byteLength(chunk, 'utf8')
-    if (bytes >= this.maxReplayBytes) {
-      const sliced = chunk.slice(-Math.floor(this.maxReplayBytes / 2))
-      session.replayChunks = [sliced]
-      session.replayBytes = Buffer.byteLength(sliced, 'utf8')
-      return
-    }
-    session.replayChunks.push(chunk)
-    session.replayBytes += bytes
-    while (session.replayBytes > this.maxReplayBytes && session.replayChunks.length > 1) {
-      const removed = session.replayChunks.shift()!
-      session.replayBytes -= Buffer.byteLength(removed, 'utf8')
-    }
+    session.snapshotBuffer.append(chunk)
   }
 
   private emit(session: InternalSession, event: TerminalEvent): void {

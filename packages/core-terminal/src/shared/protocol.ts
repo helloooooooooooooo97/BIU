@@ -168,14 +168,29 @@ export function formatBiuContextSnippet(input: BiuContextSnippetInput): string {
   return `[BIU Context] ${parts.join(' | ')} `
 }
 
+/**
+ * Binary WebSocket frame tags used when connecting with `?bin=1`.
+ * Frame wire format: `[1-byte tag][UTF-8 payload bytes]`.
+ *
+ * - `0x01` (`output`): live incremental PTY output chunk
+ * - `0x02` (`replay`): initial compacted replay buffer on WS attach
+ * - `0x03` (`snapshot`): compacted terminal snapshot sent on hidden->visible reveal
+ *   after missed output; client should replace stale buffer content with this snapshot
+ */
+export const TERMINAL_WS_BIN_TAG_OUTPUT = 0x01 as const
+export const TERMINAL_WS_BIN_TAG_REPLAY = 0x02 as const
+export const TERMINAL_WS_BIN_TAG_SNAPSHOT = 0x03 as const
+
 export type TerminalClientFrame =
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }
+  | { type: 'visibility'; visible: boolean }
   | { type: 'ping'; ts?: number }
 
 export type TerminalServerFrame =
   | { type: 'ready'; session: TerminalSessionSummary }
   | { type: 'replay'; data: string }
+  | { type: 'snapshot'; data: string }
   | { type: 'output'; data: string }
   | { type: 'title'; title: string }
   | { type: 'exit'; exitCode: number; signal?: number }
