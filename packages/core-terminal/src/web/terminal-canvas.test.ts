@@ -19,6 +19,8 @@ const mockTerminalState = vi.hoisted(() => ({
     write: ReturnType<typeof vi.fn>
     reset: ReturnType<typeof vi.fn>
     clear: ReturnType<typeof vi.fn>
+    oscHandlers: Map<number, Array<(data: string) => boolean>>
+    csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }>
   }>,
   nextFitCols: 80,
   nextFitRows: 24,
@@ -45,6 +47,33 @@ vi.mock('@xterm/xterm', () => ({
     })
     reset = vi.fn()
     clear = vi.fn()
+    oscHandlers = new Map<number, Array<(data: string) => boolean>>()
+    csiHandlers: Array<{ id: { prefix?: string; final: string }; cb: (params: number[]) => boolean }> = []
+    parser = {
+      registerOscHandler: (ident: number, cb: (data: string) => boolean) => {
+        const list = this.oscHandlers.get(ident) ?? []
+        list.push(cb)
+        this.oscHandlers.set(ident, list)
+        return {
+          dispose: () => {
+            const cur = this.oscHandlers.get(ident)
+            if (!cur) return
+            const idx = cur.indexOf(cb)
+            if (idx >= 0) cur.splice(idx, 1)
+          },
+        }
+      },
+      registerCsiHandler: (id: { prefix?: string; final: string }, cb: (params: number[]) => boolean) => {
+        const entry = { id, cb }
+        this.csiHandlers.push(entry)
+        return {
+          dispose: () => {
+            const idx = this.csiHandlers.indexOf(entry)
+            if (idx >= 0) this.csiHandlers.splice(idx, 1)
+          },
+        }
+      },
+    }
     constructor(opts?: Record<string, unknown>) {
       this.options = opts ? { ...opts } : {}
       mockTerminalState.instances.push(this)
@@ -86,8 +115,11 @@ import {
   TERMINAL_LINE_HEIGHT,
   TERMINAL_SCROLLBACK,
   TerminalCanvas,
+  formatOsc11ColorResponse,
+  formatThemeDsrResponse,
   hasClipboardImageWithoutText,
   readTerminalThemeMode,
+  replayEndsWithThemeNotify,
   resolveTerminalFontFamily,
 } from './terminal-canvas.tsx'
 import { terminalFitScheduler } from './terminal-fit-scheduler.ts'
@@ -690,5 +722,127 @@ describe('terminal light mode, scrollbar flush-right layout, and image paste', (
       files: [txt],
     } as unknown as DataTransfer
     expect(hasClipboardImageWithoutText(textOnly)).toBe(false)
+  })
+
+  test('formats DSR 997 and OSC 11 theme responses and detects active Mode 2031 in replay payloads', () => {
+    expect(formatThemeDsrResponse('light')).toBe('\x1b[?997;2n')
+    expect(formatThemeDsrResponse('dark')).toBe('\x1b[?997;1n')
+    expect(formatOsc11ColorResponse('#ffffff', 'light')).toBe('\x1b]11;rgb:ffff/ffff/ffff\x1b\\')
+    expect(formatOsc11ColorResponse('#191919', 'dark')).toBe('\x1b]11;rgb:1919/1919/1919\x1b\\')
+    expect(formatOsc11ColorResponse('rgb(250, 249, 245)', 'light')).toBe('\x1b]11;rgb:fafa/f9f9/f5f5\x1b\\')
+    expect(formatOsc11ColorResponse('', 'light')).toBe('\x1b]11;rgb:ffff/ffff/ffff\x1b\\')
+
+    expect(replayEndsWithThemeNotify('\x1b[?1049h\x1b[?2031hhello')).toBe(true)
+    expect(replayEndsWithThemeNotify('\x1b[?2031hhello\x1b[?2031l')).toBe(false)
+    expect(replayEndsWithThemeNotify('\x1b[?2031l\x1b[?2031hresumed')).toBe(true)
+    expect(replayEndsWithThemeNotify('plain shell output')).toBe(false)
+    expect(replayEndsWithThemeNotify(new TextEncoder().encode('\x1b[?2031h'))).toBe(true)
+  })
+
+  test('TerminalCanvas answers DSR 996 / OSC 11 queries and pushes DSR 997 on live dark/light theme toggle & reconnect replay', async () => {
+    const root = document.documentElement
+    root.classList.remove('dark', 'light')
+    root.classList.add('dark')
+    root.style.setProperty('--biu-color-bg', '#191919')
+
+    mockApiJson.mockResolvedValue({
+      session: { id: 'theme-sync-1', title: 'BIU', cwd: '/tmp', active: true },
+    })
+
+    const sockets: Array<{
+      readyState: number
+      sent: string[]
+      onopen?: () => void
+      onmessage?: (ev: { data: unknown }) => void
+      onclose?: (ev: { code: number }) => void
+      send: (d: string) => void
+      close: () => void
+    }> = []
+    class ThemeMockWebSocket {
+      static OPEN = 1
+      readyState = 0
+      sent: string[] = []
+      onopen?: () => void
+      onmessage?: (ev: { data: unknown }) => void
+      onclose?: (ev: { code: number }) => void
+      constructor() {
+        sockets.push(this)
+      }
+      send(data: string) {
+        this.sent.push(data)
+      }
+      close() {
+        this.readyState = 3
+      }
+    }
+    vi.stubGlobal('WebSocket', ThemeMockWebSocket)
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+
+    render(
+      createElement(TerminalCanvas, {
+        sessionId: 'theme-sync-1',
+        active: true,
+        cliId: 'biu',
+        consumeInitialCommand: () => undefined,
+        onStateChange: vi.fn(),
+        onSessionMeta: vi.fn(),
+        onRemoteTitle: vi.fn(),
+        onRegisterControls: vi.fn(),
+      }),
+    )
+
+    await waitFor(() => expect(sockets.length).toBe(1))
+    const sock = sockets[0]!
+    const term = mockTerminalState.instances.at(-1)!
+
+    act(() => {
+      sock.readyState = 1
+      sock.onopen?.()
+    })
+
+    const sentInputs = () =>
+      sock.sent
+        .map((raw) => JSON.parse(raw) as { type: string; data?: string })
+        .filter((f) => f.type === 'input')
+        .map((f) => f.data)
+
+    // 1. CLI enables DECSET 2031, queries DSR 996 and OSC 11 while dark
+    const hHandler = term.csiHandlers.find((h) => h.id.prefix === '?' && h.id.final === 'h')!
+    const nHandler = term.csiHandlers.find((h) => h.id.prefix === '?' && h.id.final === 'n')!
+    const osc11Handler = term.oscHandlers.get(11)![0]!
+
+    expect(hHandler.cb([2031])).toBe(true)
+    expect(nHandler.cb([996])).toBe(true)
+    expect(osc11Handler('?')).toBe(true)
+
+    expect(sentInputs()).toContain('\x1b[?997;1n')
+    expect(sentInputs()).toContain('\x1b]11;rgb:1919/1919/1919\x1b\\')
+
+    // 2. User switches BIU from dark -> light mode: terminal pushes DSR 997 light report
+    sock.sent.length = 0
+    await act(async () => {
+      root.classList.remove('dark')
+      root.classList.add('light')
+      root.style.setProperty('--biu-color-bg', '#ffffff')
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(sentInputs()).toContain('\x1b[?997;2n'))
+
+    // 3. Reconnect replay ending with ?2031h immediately re-syncs current light theme
+    sock.sent.length = 0
+    act(() => {
+      sock.onmessage?.({ data: JSON.stringify({ type: 'replay', data: '\x1b[?1049h\x1b[?2031hhello' }) })
+    })
+    expect(sentInputs()).toContain('\x1b[?997;2n')
+
+    root.classList.remove('dark', 'light')
+    root.style.removeProperty('--biu-color-bg')
   })
 })

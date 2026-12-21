@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { extractInlineImagePaths, readImageFile } from './clipboard.ts'
-import { detectTerminalTheme, palette, type CliWritable } from './io.ts'
+import {
+  USER_BAND_DARK,
+  USER_BAND_LIGHT,
+  detectTerminalTheme,
+  palette,
+  parseOsc11Theme,
+  rethemeUserBandLine,
+  type CliWritable,
+} from './io.ts'
 import { TurnRenderer } from './session.ts'
 
 function sink() {
@@ -61,6 +69,30 @@ describe('CLI light/dark theme detection and high-contrast user bands', () => {
     const renderer = new TurnRenderer(out, ansiPal, { tty: true, width: 32, theme: 'dark' })
     renderer.renderUser('hello dark', 'cli')
     expect(out.text()).toContain('\x1b[48;5;236;38;5;252m ❯ hello dark')
+  })
+
+  it('switches user band styling dynamically via setTheme and rethemeUserBandLine', () => {
+    const out = sink()
+    const ansiPal = palette({ stdoutIsTTY: true, env: {} })
+    const renderer = new TurnRenderer(out, ansiPal, { tty: true, width: 32, theme: 'dark' })
+    renderer.renderUser('before toggle', 'cli')
+    renderer.setTheme('light')
+    renderer.renderUser('after toggle', 'cli')
+    const text = out.text()
+    expect(text).toContain(`${USER_BAND_DARK} ❯ before toggle`)
+    expect(text).toContain(`${USER_BAND_LIGHT} ❯ after toggle`)
+
+    expect(rethemeUserBandLine(`${USER_BAND_DARK} ❯ hi\x1b[0m`, 'light')).toBe(`${USER_BAND_LIGHT} ❯ hi\x1b[0m`)
+    expect(rethemeUserBandLine('\x1b[48;5;236m ❯ legacy\x1b[0m', 'light')).toBe(`${USER_BAND_LIGHT} ❯ legacy\x1b[0m`)
+    expect(rethemeUserBandLine(`${USER_BAND_LIGHT} ❯ hi\x1b[0m`, 'dark')).toBe(`${USER_BAND_DARK} ❯ hi\x1b[0m`)
+  })
+
+  it('classifies OSC 11 background color reports into light or dark polarity', () => {
+    expect(parseOsc11Theme('11;rgb:ffff/ffff/ffff')).toBe('light')
+    expect(parseOsc11Theme('11;rgb:f5f5/f4f4/f0f0')).toBe('light')
+    expect(parseOsc11Theme('11;rgb:1919/1919/1919')).toBe('dark')
+    expect(parseOsc11Theme('11;rgb:00/00/00')).toBe('dark')
+    expect(parseOsc11Theme('10;rgb:ffff/ffff/ffff')).toBeNull()
   })
 })
 

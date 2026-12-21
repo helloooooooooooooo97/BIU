@@ -87,6 +87,10 @@ export function palette(io: Pick<CliIO, 'stdoutIsTTY' | 'env'>): Palette {
 
 export type TerminalThemeMode = 'light' | 'dark'
 
+export const USER_BAND_LIGHT = '\x1b[48;5;254;38;5;235m'
+export const USER_BAND_DARK = '\x1b[48;5;236;38;5;252m'
+const LEGACY_USER_BAND_DARK = '\x1b[48;5;236m'
+
 /** Detect whether the host terminal uses a light or dark background from standard env hints. */
 export function detectTerminalTheme(env: Record<string, string | undefined> = process.env): TerminalThemeMode {
   const explicit = (env.BIU_THEME ?? '').trim().toLowerCase()
@@ -101,6 +105,37 @@ export function detectTerminalTheme(env: Record<string, string | undefined> = pr
     }
   }
   return 'dark'
+}
+
+/** Parse an OSC 11 background-color reply body (`11;rgb:RRRR/GGGG/BBBB`) into light/dark polarity. */
+export function parseOsc11Theme(body: string): TerminalThemeMode | null {
+  const match = /^11;rgb:([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})\/([0-9a-fA-F]{1,4})$/.exec(body.trim())
+  if (!match) return null
+  const channel = (hex: string) => {
+    const max = (1 << (hex.length * 4)) - 1
+    return max > 0 ? Number.parseInt(hex, 16) / max : 0
+  }
+  const r = channel(match[1]!)
+  const g = channel(match[2]!)
+  const b = channel(match[3]!)
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return luminance >= 0.5 ? 'light' : 'dark'
+}
+
+/** Rewrite any BIU CLI user-message band SGR opener in a line to match the target light/dark theme. */
+export function rethemeUserBandLine(line: string, theme: TerminalThemeMode): string {
+  const target = theme === 'light' ? USER_BAND_LIGHT : USER_BAND_DARK
+  if (
+    !line.includes(USER_BAND_LIGHT) &&
+    !line.includes(USER_BAND_DARK) &&
+    !line.includes(LEGACY_USER_BAND_DARK)
+  ) {
+    return line
+  }
+  return line
+    .replaceAll(USER_BAND_LIGHT, target)
+    .replaceAll(USER_BAND_DARK, target)
+    .replaceAll(LEGACY_USER_BAND_DARK, target)
 }
 
 /** Terminal width of stdout (falls back to 80 when not a TTY or unknown). */

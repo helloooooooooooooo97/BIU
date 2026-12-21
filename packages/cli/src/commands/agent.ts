@@ -25,7 +25,14 @@ import {
   type SessionEvent,
   type TurnUpdate,
 } from '../events.ts'
-import { detectTerminalTheme, readAll, writeLine, type CliWritable, type Palette } from '../io.ts'
+import {
+  detectTerminalTheme,
+  readAll,
+  writeLine,
+  type CliWritable,
+  type Palette,
+  type TerminalThemeMode,
+} from '../io.ts'
 import {
   historyUpdates,
   mostRecentAgentId,
@@ -528,6 +535,15 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   let lastExpandable: 'thought' | 'tool' | null = null
   let armedAt = 0
 
+  let terminalTheme: TerminalThemeMode = detectTerminalTheme(io.env)
+  let rendererRef: TurnRenderer | null = null
+  const applyTerminalTheme = (nextTheme: TerminalThemeMode) => {
+    if (nextTheme === terminalTheme) return
+    terminalTheme = nextTheme
+    rendererRef?.setTheme(nextTheme)
+    dock?.rethemeTranscript(nextTheme)
+  }
+
   // Interactive terminals get the fixed bottom composer; piped / scripted stdin keeps plain readline.
   const dock: TerminalDock | null = interactive
     ? new TerminalDock({
@@ -549,12 +565,12 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         onDropLastAttachment: () => {
           if (pendingImages.length > 0) setPendingImages(pendingImages.slice(0, -1))
         },
+        onThemeChange: applyTerminalTheme,
       })
     : null
   /** Everything the agent prints goes through here so it lands above the dock instead of under the cursor. */
   const sink: CliWritable = dock ? dock.output : io.stdout
   const say = (text = '') => writeLine(sink, text)
-  const terminalTheme = detectTerminalTheme(io.env)
   const renderer = new TurnRenderer(
     sink,
     pal,
@@ -562,6 +578,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       ? { tty: true, collapseReasoning: true, renderMarkdown: true, width: columns(), theme: terminalTheme, onActivity: (label, detail) => dock.setActivity(label, detail) }
       : { tty: interactive, collapseReasoning: interactive, renderMarkdown: interactive, theme: terminalTheme },
   )
+  rendererRef = renderer
   /** stderr shares the terminal with the dock when it is a TTY, so route it through the dock too. */
   const stderrShared = Boolean((io.stderr as { isTTY?: boolean }).isTTY)
   const notify = (lines: string[], target: 'out' | 'err' = 'out') => {

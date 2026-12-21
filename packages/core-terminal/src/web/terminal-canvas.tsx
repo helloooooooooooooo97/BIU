@@ -165,6 +165,52 @@ export function readTerminalThemeMode(): 'light' | 'dark' {
     : 'light'
 }
 
+export function formatThemeDsrResponse(mode: 'light' | 'dark'): string {
+  return mode === 'light' ? '\x1b[?997;2n' : '\x1b[?997;1n'
+}
+
+function parseCssColorRgb(cssColor: string): [number, number, number] | null {
+  const raw = cssColor.trim()
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(raw)
+  if (hex3) {
+    const [r, g, b] = hex3[1]!.split('').map((c) => Number.parseInt(c + c, 16))
+    return [r!, g!, b!]
+  }
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(raw)
+  if (hex6) {
+    const h = hex6[1]!
+    return [
+      Number.parseInt(h.slice(0, 2), 16),
+      Number.parseInt(h.slice(2, 4), 16),
+      Number.parseInt(h.slice(4, 6), 16),
+    ]
+  }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i.exec(raw)
+  if (rgb) {
+    return [
+      Math.min(255, Number.parseInt(rgb[1]!, 10)),
+      Math.min(255, Number.parseInt(rgb[2]!, 10)),
+      Math.min(255, Number.parseInt(rgb[3]!, 10)),
+    ]
+  }
+  return null
+}
+
+export function formatOsc11ColorResponse(cssColor: string, fallbackMode: 'light' | 'dark'): string {
+  const [r, g, b] =
+    parseCssColorRgb(cssColor) ?? (fallbackMode === 'dark' ? [0x19, 0x19, 0x19] : [0xff, 0xff, 0xff])
+  const to16 = (c: number) => (c * 257).toString(16).padStart(4, '0')
+  return `\x1b]11;rgb:${to16(r)}/${to16(g)}/${to16(b)}\x1b\\`
+}
+
+export function replayEndsWithThemeNotify(data: string | Uint8Array): boolean {
+  const text = typeof data === 'string' ? data : new TextDecoder().decode(data)
+  const lastOn = text.lastIndexOf('\x1b[?2031h')
+  if (lastOn < 0) return false
+  const lastOff = text.lastIndexOf('\x1b[?2031l')
+  return lastOn > lastOff
+}
+
 function readTerminalTheme(): ITheme {
   const root = document.documentElement
   const style = getComputedStyle(root)
@@ -360,6 +406,97 @@ function mountTerminalRuntime(
     sendFrame({ type: 'input', data })
   })
 
+  // Support standard DECSET 2031 / DSR 996·997 dark/light mode reporting and OSC 11 background
+  // queries so BIU CLI (and other modern CLIs) immediately adapt on attach and live theme toggles.
+  let themeNotifyEnabled = false
+  let replaying = false
+  let replaySettleRaf: number | null = null
+  let lastNotifiedTheme: 'light' | 'dark' = readTerminalThemeMode()
+
+  const cancelReplaySettle = () => {
+    if (replaySettleRaf !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(replaySettleRaf)
+      } else {
+        clearTimeout(replaySettleRaf)
+      }
+      replaySettleRaf = null
+    }
+  }
+
+  const scheduleReplaySettle = () => {
+    cancelReplaySettle()
+    const check = () => {
+      replaySettleRaf = null
+      if (disposed) return
+      if (writeQueue.pendingBytes === 0 && !writeQueue.isWriting) {
+        replaying = false
+        return
+      }
+      replaySettleRaf =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(check)
+          : (setTimeout(check, 16) as unknown as number)
+    }
+    replaySettleRaf =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(check)
+        : (setTimeout(check, 16) as unknown as number)
+  }
+
+  const notifyThemeIfSubscribed = (force = false) => {
+    if (disposed || !themeNotifyEnabled) return
+    const nextMode = readTerminalThemeMode()
+    if (!force && nextMode === lastNotifiedTheme) return
+    lastNotifiedTheme = nextMode
+    sendFrame({ type: 'input', data: formatThemeDsrResponse(nextMode) })
+  }
+
+  const parserDisposables: Array<{ dispose(): void }> = []
+  if (term.parser) {
+    parserDisposables.push(
+      term.parser.registerOscHandler(11, (data) => {
+        if (data.trim() !== '?') return false
+        if (!replaying && !disposed) {
+          const mode = readTerminalThemeMode()
+          const bg = readTerminalTheme().background ?? (mode === 'dark' ? '#191919' : '#ffffff')
+          sendFrame({ type: 'input', data: formatOsc11ColorResponse(bg, mode) })
+        }
+        return true
+      }),
+      term.parser.registerCsiHandler({ prefix: '?', final: 'n' }, (params) => {
+        if (params[0] !== 996) return false
+        if (!replaying && !disposed) {
+          const mode = readTerminalThemeMode()
+          lastNotifiedTheme = mode
+          sendFrame({ type: 'input', data: formatThemeDsrResponse(mode) })
+        }
+        return true
+      }),
+      term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+        if (!params.some((p) => p === 2031)) return false
+        themeNotifyEnabled = true
+        return params.length === 1
+      }),
+      term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
+        if (!params.some((p) => p === 2031)) return false
+        themeNotifyEnabled = false
+        return params.length === 1
+      }),
+    )
+  }
+
+  const applyReplay = (data: string | Uint8Array) => {
+    themeNotifyEnabled = false
+    replaying = true
+    writeQueue.reset(data)
+    scheduleReplaySettle()
+    if (replayEndsWithThemeNotify(data)) {
+      themeNotifyEnabled = true
+      notifyThemeIfSubscribed(true)
+    }
+  }
+
   // Only forward Cmd+V image paste as Ctrl+V (\x16) for BIU CLI tabs so BIU CLI reads the OS clipboard
   // natively and shows its media chip above the input box. Leave all other CLIs (agy/claude/codex/shell)
   // completely untouched so their own native clipboard/media handling works unmodified.
@@ -402,7 +539,7 @@ function mountTerminalRuntime(
     const decoded = decodeBinaryTerminalFrame(raw)
     if (!decoded) return
     if (decoded.type === 'replay') {
-      writeQueue.reset(decoded.data)
+      applyReplay(decoded.data)
     } else if (decoded.type === 'output') {
       writeQueue.enqueue(decoded.data)
     }
@@ -521,7 +658,7 @@ function mountTerminalRuntime(
       if (frame.type === 'ready') {
         callbacksRef.current.onSessionMeta(frame.session)
       } else if (frame.type === 'replay') {
-        writeQueue.reset(frame.data)
+        applyReplay(frame.data)
       } else if (frame.type === 'output') {
         writeQueue.enqueue(frame.data)
       } else if (frame.type === 'title') {
@@ -575,6 +712,9 @@ function mountTerminalRuntime(
       prevWs.close()
     }
     writeQueue.reset()
+    themeNotifyEnabled = false
+    replaying = false
+    cancelReplaySettle()
     callbacksRef.current.onStateChange('connecting')
     try {
       const res = await apiJson<{ session: TerminalSessionSummary }>(
@@ -642,6 +782,7 @@ function mountTerminalRuntime(
   const themeObserver = new MutationObserver(() => {
     term.options.theme = readTerminalTheme()
     terminalWebGLPool.clearTextureAtlas(runtimeId)
+    notifyThemeIfSubscribed()
     const nextFont = resolveTerminalFontFamily()
     if (term.options.fontFamily !== nextFont) {
       term.options.fontFamily = nextFont
@@ -679,6 +820,7 @@ function mountTerminalRuntime(
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
       if (scrollHideTimer) clearTimeout(scrollHideTimer)
+      cancelReplaySettle()
       cancelScheduledResize()
       unregisterFit()
       writeQueue.dispose()
@@ -692,6 +834,7 @@ function mountTerminalRuntime(
       container.removeEventListener('touchmove', handleUserScrollGesture)
       resizeObserver.disconnect()
       themeObserver.disconnect()
+      for (const disposable of parserDisposables) disposable.dispose()
       dataDisposable.dispose()
       scrollDisposable.dispose()
       const currentWs = ws

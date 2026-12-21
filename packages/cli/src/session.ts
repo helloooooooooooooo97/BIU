@@ -8,7 +8,7 @@ import {
   type SessionEvent,
   type TurnUpdate,
 } from './events.ts'
-import type { CliWritable, Palette, TerminalThemeMode } from './io.ts'
+import { USER_BAND_DARK, USER_BAND_LIGHT, type CliWritable, type Palette, type TerminalThemeMode } from './io.ts'
 import { displayWidth, formatElapsed } from './tui/card.ts'
 import { looksLikeDiff, renderDiffLine, StreamingMarkdownWriter, wrapAnsiLine } from './tui/markdown.ts'
 import { StatusSpinner } from './tui/spinner.ts'
@@ -133,7 +133,7 @@ export class TurnRenderer {
   private lastToolDetail: { name: string; detail: string } | null = null
   private width: number
   private readonly color: boolean
-  private readonly theme: TerminalThemeMode
+  private theme: TerminalThemeMode
   private readonly onActivity?: (label: string | null, detail?: string) => void
   private activityOn = false
   private turnStartedAt = 0
@@ -168,6 +168,11 @@ export class TurnRenderer {
     if (!Number.isFinite(cols) || cols < 1) return
     this.width = Math.max(20, Math.floor(cols))
     this.markdown.setMaxWidth(this.width)
+  }
+
+  /** Update the active terminal background polarity (e.g. when the host toggles light/dark mode). */
+  setTheme(theme: TerminalThemeMode): void {
+    this.theme = theme
   }
 
   private activityStart(label: string, detail = ''): void {
@@ -222,7 +227,7 @@ export class TurnRenderer {
       const tag = source === 'web' ? '[Web] ' : ''
       const maxBandContent = Math.max(16, this.width - 4)
       const rows = `${tag}${text}`.split('\n').flatMap((raw) => wrapAnsiLine(raw, maxBandContent))
-      const bandOpen = this.theme === 'light' ? '\x1b[48;5;254;38;5;235m' : '\x1b[48;5;236;38;5;252m'
+      const bandOpen = this.theme === 'light' ? USER_BAND_LIGHT : USER_BAND_DARK
       const band = (index: number, row: string) => {
         const content = `${index === 0 ? ' ❯ ' : '   '}${row}`
         if (!this.color) return index === 0 ? `❯ ${row}` : `  ${row}`

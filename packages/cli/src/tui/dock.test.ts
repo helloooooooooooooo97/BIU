@@ -1058,4 +1058,42 @@ describe('TerminalDock lifecycle', () => {
     expect(t.screen.alt).toBe(false)
     expect(t.stdin.listenerCount('keypress')).toBe(0)
   })
+
+  it('subscribes to DECSET 2031 / queries theme, swallows DSR 997 & OSC 11 reports, and rethemes existing user bands', () => {
+    const themes: Array<'light' | 'dark'> = []
+    const t = make({
+      onThemeChange: (theme) => {
+        themes.push(theme)
+        t.dock.rethemeTranscript(theme)
+      },
+    })
+    t.dock.start()
+    expect(t.raw()).toContain('\x1b[?2031h\x1b[?996n\x1b]11;?\x1b\\')
+
+    t.dock.writeOutput('\x1b[48;5;236;38;5;252m ❯ hello dark   \x1b[0m\n')
+    t.clearRaw()
+
+    // Fragmented DSR 997 light report (how Node readline emits CSI ? 997 ; 2 n)
+    t.type('\x1b[?997;2n')
+    expect(themes).toEqual(['light'])
+    expect(t.dock.getLine()).toBe('')
+    expect(t.raw()).toContain('\x1b[48;5;254;38;5;235m ❯ hello dark')
+    expect(t.raw()).not.toContain('48;5;236')
+
+    t.clearRaw()
+    // Fragmented OSC 11 dark report with ST terminator
+    t.type('\x1b]11;rgb:1919/1919/1919\x1b\\')
+    expect(themes).toEqual(['light', 'dark'])
+    expect(t.dock.getLine()).toBe('')
+    expect(t.raw()).toContain('\x1b[48;5;236;38;5;252m ❯ hello dark')
+
+    // Fragmented OSC 11 light report with BEL terminator, followed by normal typing
+    t.type('\x1b]11;rgb:ffff/ffff/ffff\x07ok')
+    expect(themes).toEqual(['light', 'dark', 'light'])
+    expect(t.dock.getLine()).toBe('ok')
+
+    t.clearRaw()
+    t.dock.close()
+    expect(t.raw()).toContain('\x1b[?2031l')
+  })
 })
