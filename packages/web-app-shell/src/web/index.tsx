@@ -2,14 +2,13 @@ import { onAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { useT } from '@biu/public-i18n/react'
 import './locales/index.ts'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   getChatOverlay,
   subscribeChatOverlay,
   closeChatOverlay,
   setOverlayThread,
-  SIDEBAR_MIN,
 } from './chat-overlay.ts'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { Context } from 'cordis'
@@ -277,12 +276,8 @@ function Shell(props: SlotProps) {
 
   const {
     shellRef,
-    sidebarWidth,
     leftDrawerOpen,
     inspectorWidth,
-    columnResizing,
-    windowResizing,
-    shellColumns,
     sidebarNarrow,
     leftHidden,
     inspectorVisible,
@@ -616,20 +611,10 @@ function Shell(props: SlotProps) {
       ref={shellRef}
       className={`app-shell${
         leftPane
-          ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}${chatHidden ? ' is-chat-collapsed' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
-          : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
+          ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}${chatHidden ? ' is-chat-collapsed' : ''}`
+          : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}`
       }${leftHidden ? ' is-left-hidden' : ''}`}
       data-testid="app-shell"
-      style={
-        (columnResizing
-          ? { '--sidebar-flyout-width': `${Math.max(SIDEBAR_MIN, sidebarWidth)}px` }
-          : {
-              '--sidebar-col': `${shellColumns.left}px`,
-              '--sidebar-flyout-width': `${Math.max(SIDEBAR_MIN, sidebarWidth)}px`,
-              '--inspector-width': `${shellColumns.inspector}px`,
-              '--center-col': `${shellColumns.center}px`,
-            }) as unknown as CSSProperties
-      }
     >
       {leftPane ? (
         <ShellLeftSidebarPane

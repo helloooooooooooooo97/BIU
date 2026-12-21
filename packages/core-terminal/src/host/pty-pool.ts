@@ -105,6 +105,12 @@ export interface TerminalPtyPoolOptions {
   ptySignalInterruptIdleDebounceMs?: number
   /** Throttle interval (ms) for raw `output_activity` telemetry updates (default 2000). */
   ptyActivityThrottleMs?: number
+  /** Micro-batch coalescing window (ms) for rapid PTY output bursts (default 8; 0 disables batching). */
+  outputBatchMs?: number
+  /** Immediate-flush byte threshold for buffered PTY output chunks (default 32768). */
+  outputBatchMaxBytes?: number
+  /** Trailing-edge coalescing window (ms) for rapid PTY resize / SIGWINCH bursts (default 40; 0 disables coalescing). */
+  resizeCoalesceMs?: number
 }
 
 const DEFAULT_MAX_SESSIONS = 20
@@ -116,6 +122,9 @@ const DEFAULT_WAITING_DEBOUNCE_MS = 1_200
 const DEFAULT_IDLE_DEBOUNCE_MS = 2_500
 const DEFAULT_INTERRUPT_IDLE_DEBOUNCE_MS = 1_500
 const DEFAULT_ACTIVITY_THROTTLE_MS = 2_000
+const DEFAULT_OUTPUT_BATCH_MS = 8
+const DEFAULT_OUTPUT_BATCH_MAX_BYTES = 32 * 1024
+const DEFAULT_RESIZE_COALESCE_MS = 40
 const MAX_SIGNAL_TAIL_CHARS = 4096
 const RECENT_INTERRUPT_WINDOW_MS = 15_000
 
@@ -484,6 +493,10 @@ interface InternalSession {
   agentId?: string
   cols: number
   rows: number
+  ptyCols: number
+  ptyRows: number
+  pendingResize: { cols: number; rows: number } | null
+  resizeCoalesceTimer: ReturnType<typeof setTimeout> | null
   createdAt: number
   lastActiveAt: number
   lastOutputAt: number
@@ -502,6 +515,9 @@ interface InternalSession {
   pty: IPty
   replayChunks: string[]
   replayBytes: number
+  outputBatchChunks: string[]
+  outputBatchBytes: number
+  outputBatchTimer: ReturnType<typeof setTimeout> | null
   listeners: Set<TerminalListener>
   pendingCommandTimer: ReturnType<typeof setTimeout> | null
   pendingCommandText: string | null
@@ -525,6 +541,9 @@ export class TerminalPtyPool {
   private readonly ptySignalIdleDebounceMs: number
   private readonly ptySignalInterruptIdleDebounceMs: number
   private readonly ptyActivityThrottleMs: number
+  private readonly outputBatchMs: number
+  private readonly outputBatchMaxBytes: number
+  private readonly resizeCoalesceMs: number
 
   constructor(options?: TerminalPtyPoolOptions) {
     this.maxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS
@@ -542,6 +561,9 @@ export class TerminalPtyPool {
       options?.ptySignalInterruptIdleDebounceMs ?? DEFAULT_INTERRUPT_IDLE_DEBOUNCE_MS,
     )
     this.ptyActivityThrottleMs = Math.max(0, options?.ptyActivityThrottleMs ?? DEFAULT_ACTIVITY_THROTTLE_MS)
+    this.outputBatchMs = Math.max(0, options?.outputBatchMs ?? DEFAULT_OUTPUT_BATCH_MS)
+    this.outputBatchMaxBytes = Math.max(1, options?.outputBatchMaxBytes ?? DEFAULT_OUTPUT_BATCH_MAX_BYTES)
+    this.resizeCoalesceMs = Math.max(0, options?.resizeCoalesceMs ?? DEFAULT_RESIZE_COALESCE_MS)
   }
 
   get activeCount(): number {
@@ -619,6 +641,11 @@ export class TerminalPtyPool {
   ): { session: TerminalSessionSummary; replay: string; detach: () => void } | null {
     const session = this.sessions.get(id)
     if (!session) return null
+    // Flush any pending micro-batched output to existing listeners before registering the new
+    // listener so the new listener sees it once via `replay` and never receives a duplicate frame.
+    if (session.outputBatchChunks.length > 0) {
+      this.flushOutputBatch(session, true)
+    }
     session.lastActiveAt = Date.now()
     session.listeners.add(listener)
     const replay = session.replayChunks.join('')
@@ -657,11 +684,18 @@ export class TerminalPtyPool {
     session.cols = nextCols
     session.rows = nextRows
     session.lastActiveAt = Date.now()
-    try {
-      session.pty.resize(nextCols, nextRows)
-    } catch {
-      /* ignore resize race during process exit */
+
+    if (this.resizeCoalesceMs <= 0 || !session.resizeCoalesceTimer) {
+      session.pendingResize = null
+      this.applyPtyResize(session, nextCols, nextRows)
+      if (this.resizeCoalesceMs > 0 && !session.exited) {
+        this.scheduleResizeCoalesceTimer(session)
+      }
+      return true
     }
+
+    session.pendingResize = { cols: nextCols, rows: nextRows }
+    this.scheduleResizeCoalesceTimer(session)
     return true
   }
 
@@ -685,6 +719,7 @@ export class TerminalPtyPool {
   ): TerminalSessionSummary | null {
     const prev = this.sessions.get(id)
     if (!prev) return null
+    this.flushOutputBatch(prev, false)
     const listeners = new Set(prev.listeners)
     this.disposeSessionProcess(prev)
 
@@ -710,6 +745,7 @@ export class TerminalPtyPool {
   destroy(id: string): boolean {
     const session = this.sessions.get(id)
     if (!session) return false
+    this.flushOutputBatch(session, false)
     this.sessions.delete(id)
     session.listeners.clear()
     this.disposeSessionProcess(session)
@@ -717,11 +753,13 @@ export class TerminalPtyPool {
   }
 
   destroyAll(): void {
-    for (const session of this.sessions.values()) {
+    const sessions = Array.from(this.sessions.values())
+    this.sessions.clear()
+    for (const session of sessions) {
+      this.flushOutputBatch(session, false)
       session.listeners.clear()
       this.disposeSessionProcess(session)
     }
-    this.sessions.clear()
   }
 
   private evictOldest(): void {
@@ -1059,6 +1097,10 @@ export class TerminalPtyPool {
       agentId: opts.agentResume?.agentId?.trim() || opts.agentId?.trim() || undefined,
       cols,
       rows,
+      ptyCols: cols,
+      ptyRows: rows,
+      pendingResize: null,
+      resizeCoalesceTimer: null,
       createdAt: now,
       lastActiveAt: now,
       lastOutputAt: 0,
@@ -1075,6 +1117,9 @@ export class TerminalPtyPool {
       pty: ptyProc,
       replayChunks: [],
       replayBytes: 0,
+      outputBatchChunks: [],
+      outputBatchBytes: 0,
+      outputBatchTimer: null,
       listeners: opts.listeners ?? new Set(),
       pendingCommandTimer: null,
       pendingCommandText: pendingCommand,
@@ -1119,7 +1164,7 @@ export class TerminalPtyPool {
       if (data) {
         this.handlePtySignalChunk(session, data, dataNow)
       }
-      this.emit(session, { type: 'output', data })
+      this.enqueueOutputChunk(session, data)
       if (session.pendingCommandText) {
         // Shell produced its first prompt bytes; run initial command right away.
         if (session.pendingCommandTimer) {
@@ -1132,6 +1177,8 @@ export class TerminalPtyPool {
     })
 
     session.exitDisposable = ptyProc.onExit(({ exitCode, signal }) => {
+      this.flushOutputBatch(session, false)
+      this.clearResizeCoalesceTimer(session)
       session.exited = true
       session.exitCode = exitCode
       session.pendingCommandText = null
@@ -1154,6 +1201,111 @@ export class TerminalPtyPool {
     })
 
     return session
+  }
+
+  private enqueueOutputChunk(session: InternalSession, data: string): void {
+    if (!data || session.listeners.size === 0) return
+    if (this.outputBatchMs <= 0) {
+      this.emit(session, { type: 'output', data })
+      return
+    }
+    if (!session.outputBatchTimer && session.outputBatchChunks.length === 0) {
+      this.emit(session, { type: 'output', data })
+      if (!session.exited && this.sessions.get(session.id) === session && !session.outputBatchTimer) {
+        this.scheduleOutputBatchTimer(session)
+      }
+      return
+    }
+    session.outputBatchChunks.push(data)
+    session.outputBatchBytes += Buffer.byteLength(data, 'utf8')
+    if (session.outputBatchBytes >= this.outputBatchMaxBytes) {
+      this.flushOutputBatch(session, true)
+    }
+  }
+
+  private scheduleOutputBatchTimer(session: InternalSession): void {
+    if (session.outputBatchTimer) {
+      clearTimeout(session.outputBatchTimer)
+      session.outputBatchTimer = null
+    }
+    session.outputBatchTimer = setTimeout(() => {
+      session.outputBatchTimer = null
+      if (session.exited || this.sessions.get(session.id) !== session) {
+        session.outputBatchChunks = []
+        session.outputBatchBytes = 0
+        return
+      }
+      if (session.outputBatchChunks.length === 0) return
+      this.flushOutputBatch(session, true)
+    }, this.outputBatchMs)
+    session.outputBatchTimer.unref?.()
+  }
+
+  private flushOutputBatch(session: InternalSession, restartWindow: boolean): void {
+    if (session.outputBatchTimer) {
+      clearTimeout(session.outputBatchTimer)
+      session.outputBatchTimer = null
+    }
+    if (session.outputBatchChunks.length === 0) return
+    const combined =
+      session.outputBatchChunks.length === 1
+        ? session.outputBatchChunks[0]!
+        : session.outputBatchChunks.join('')
+    session.outputBatchChunks = []
+    session.outputBatchBytes = 0
+    this.emit(session, { type: 'output', data: combined })
+    if (
+      restartWindow &&
+      !session.exited &&
+      this.sessions.get(session.id) === session &&
+      this.outputBatchMs > 0 &&
+      !session.outputBatchTimer
+    ) {
+      this.scheduleOutputBatchTimer(session)
+    }
+  }
+
+  private applyPtyResize(session: InternalSession, cols: number, rows: number): void {
+    if (session.exited) return
+    if (cols === session.ptyCols && rows === session.ptyRows) return
+    session.ptyCols = cols
+    session.ptyRows = rows
+    try {
+      session.pty.resize(cols, rows)
+    } catch {
+      /* ignore resize race during process exit */
+    }
+  }
+
+  private scheduleResizeCoalesceTimer(session: InternalSession): void {
+    if (session.resizeCoalesceTimer) {
+      clearTimeout(session.resizeCoalesceTimer)
+      session.resizeCoalesceTimer = null
+    }
+    session.resizeCoalesceTimer = setTimeout(() => {
+      session.resizeCoalesceTimer = null
+      if (session.exited || this.sessions.get(session.id) !== session) {
+        session.pendingResize = null
+        return
+      }
+      const pending = session.pendingResize
+      session.pendingResize = null
+      if (!pending) return
+      if (pending.cols === session.ptyCols && pending.rows === session.ptyRows) return
+      this.applyPtyResize(session, pending.cols, pending.rows)
+      if (!session.exited && this.sessions.get(session.id) === session) {
+        this.scheduleResizeCoalesceTimer(session)
+      }
+    }, this.resizeCoalesceMs)
+    session.resizeCoalesceTimer.unref?.()
+  }
+
+  private clearResizeCoalesceTimer(session: InternalSession): void {
+    if (session.resizeCoalesceTimer) {
+      clearTimeout(session.resizeCoalesceTimer)
+      session.resizeCoalesceTimer = null
+    }
+    session.pendingResize = null
   }
 
   private appendReplay(session: InternalSession, chunk: string): void {
@@ -1196,6 +1348,13 @@ export class TerminalPtyPool {
 
   private disposeSessionProcess(session: InternalSession): void {
     this.clearSignalDebounceTimer(session)
+    this.clearResizeCoalesceTimer(session)
+    if (session.outputBatchTimer) {
+      clearTimeout(session.outputBatchTimer)
+      session.outputBatchTimer = null
+    }
+    session.outputBatchChunks = []
+    session.outputBatchBytes = 0
     if (session.pendingCommandTimer) {
       clearTimeout(session.pendingCommandTimer)
       session.pendingCommandTimer = null

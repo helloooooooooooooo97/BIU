@@ -13,6 +13,17 @@ import {
 } from '../shared/index.ts'
 import { waitForPendingTerminalDestroy } from './terminal-store.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
+import {
+  INACTIVE_STAGE_PANE_SELECTOR,
+  terminalFitScheduler,
+  type FitScheduleTerminalLike,
+} from './terminal-fit-scheduler.ts'
+import { terminalWebGLPool } from './terminal-webgl-pool.ts'
+import {
+  RESIZING_LAYOUT_SELECTOR,
+  TerminalWriteQueue,
+  isLayoutFrozen,
+} from './terminal-write-queue.ts'
 
 export interface TerminalCanvasControls {
   clear: () => void
@@ -58,7 +69,7 @@ interface TerminalInitMeta {
 }
 
 interface MountedTerminalHandle {
-  fitAndFocus: () => void
+  setActive: (nextActive: boolean) => void
   focus: () => void
   dispose: () => void
 }
@@ -67,9 +78,10 @@ const LOCAL_HOST_ENDPOINT = { mode: 'local' as const, origin: '', workspaceId: '
 const MAX_RECONNECT_ATTEMPTS = 6
 const DEFAULT_TERMINAL_FONT_FAMILY =
   '"SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, Monaco, Consolas, monospace'
-const RESIZING_SPLIT_SELECTOR = '.is-resizing, .is-split-resizing'
-const INACTIVE_STAGE_PANE_SELECTOR = '.inspector-stage-pane:not(.is-active)'
-const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end'
+
+export const RESIZING_SPLIT_SELECTOR = RESIZING_LAYOUT_SELECTOR
+export const TERMINAL_BIN_TAG_OUTPUT = 0x01
+export const TERMINAL_BIN_TAG_REPLAY = 0x02
 
 export const TERMINAL_FONT_SIZE = 12
 export const TERMINAL_LINE_HEIGHT = 1.35
@@ -79,6 +91,26 @@ export const TERMINAL_RESIZE_DEBOUNCE_STEP_MS = 12
 export const TERMINAL_RESIZE_DEBOUNCE_SLOTS = 4
 
 let resizeStaggerCounter = 0
+let terminalRuntimeCounter = 0
+
+export type DecodedBinaryTerminalFrame =
+  | { type: 'output'; data: Uint8Array }
+  | { type: 'replay'; data: Uint8Array }
+  | null
+
+export function decodeBinaryTerminalFrame(raw: ArrayBuffer | Uint8Array): DecodedBinaryTerminalFrame {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+  if (bytes.byteLength === 0) return null
+  const tag = bytes[0]
+  const payload = bytes.subarray(1)
+  if (tag === TERMINAL_BIN_TAG_OUTPUT) {
+    return { type: 'output', data: payload }
+  }
+  if (tag === TERMINAL_BIN_TAG_REPLAY) {
+    return { type: 'replay', data: payload }
+  }
+  return null
+}
 
 /**
  * Resolve `--font-mono` to a concrete CSS font-family stack without `var(...)`.
@@ -208,13 +240,14 @@ function mountTerminalRuntime(
   initMetaRef: MutableRefObject<TerminalInitMeta>,
   activeRef: MutableRefObject<boolean>,
 ): MountedTerminalHandle {
+  const runtimeId = `${sessionId}#${++terminalRuntimeCounter}`
   let disposed = false
   let exited = false
+  let focused = false
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
   let resizeTimer: ReturnType<typeof setTimeout> | null = null
-  let resizeDirty = false
   let lastSentCols: number | null = null
   let lastSentRows: number | null = null
   let ws: WebSocket | null = null
@@ -237,10 +270,20 @@ function mountTerminalRuntime(
   term.loadAddon(webLinksAddon)
   term.open(container)
 
-  const isSplitResizing = (): boolean => Boolean(container.closest(RESIZING_SPLIT_SELECTOR))
+  const writeQueue = new TerminalWriteQueue(term, { container })
+
+  const isSplitResizing = (): boolean => isLayoutFrozen(container)
 
   const isInactiveOrHidden = (): boolean =>
     !activeRef.current || Boolean(container.closest(INACTIVE_STAGE_PANE_SELECTOR))
+
+  const syncWebGL = () => {
+    if (disposed || isInactiveOrHidden()) {
+      terminalWebGLPool.release(runtimeId)
+      return
+    }
+    terminalWebGLPool.acquire(runtimeId, term)
+  }
 
   const cancelScheduledResize = () => {
     if (resizeTimer !== null) {
@@ -272,23 +315,46 @@ function mountTerminalRuntime(
     }
   }
 
-  const fitAndNotifyResize = () => {
+  const unregisterFit = terminalFitScheduler.register({
+    id: runtimeId,
+    container,
+    terminal: term as unknown as FitScheduleTerminalLike,
+    fitAddon,
+    isActive: () => !disposed && activeRef.current,
+    isFocused: () =>
+      !disposed &&
+      (focused || (typeof document !== 'undefined' && container.contains(document.activeElement))),
+    onBeforeFit: () => {
+      cancelScheduledResize()
+    },
+    onFitted: () => {
+      sendResizeIfChanged()
+    },
+  })
+
+  // Lazily attach WebGL only for active visible terminals, and perform initial fit if ready.
+  syncWebGL()
+  terminalFitScheduler.fitImmediateIfReady(runtimeId)
+
+  const handleFocusIn = () => {
     if (disposed) return
-    if (isSplitResizing() || isInactiveOrHidden()) {
-      resizeDirty = true
-      return
-    }
-    if (container.clientWidth < 16 || container.clientHeight < 16) return
-    resizeDirty = false
-    try {
-      fitAddon.fit()
-    } catch {
-      return
-    }
-    sendResizeIfChanged()
+    focused = true
+    syncWebGL()
   }
 
-  fitAndNotifyResize()
+  const handleFocusOut = () => {
+    focused = false
+  }
+
+  const handlePointerDown = () => {
+    if (disposed) return
+    focused = true
+    syncWebGL()
+  }
+
+  container.addEventListener('focusin', handleFocusIn)
+  container.addEventListener('focusout', handleFocusOut)
+  container.addEventListener('pointerdown', handlePointerDown, { passive: true })
 
   const dataDisposable = term.onData((data) => {
     sendFrame({ type: 'input', data })
@@ -331,6 +397,16 @@ function mountTerminalRuntime(
       revealScrollbarBriefly()
     }
   })
+
+  const applyBinaryPayload = (raw: ArrayBuffer | Uint8Array) => {
+    const decoded = decodeBinaryTerminalFrame(raw)
+    if (!decoded) return
+    if (decoded.type === 'replay') {
+      writeQueue.reset(decoded.data)
+    } else if (decoded.type === 'output') {
+      writeQueue.enqueue(decoded.data)
+    }
+  }
 
   const connectWs = async (ensureCreated: boolean) => {
     if (disposed) return
@@ -379,7 +455,7 @@ function mountTerminalRuntime(
     if (disposed) return
     let wsUrl: string
     try {
-      wsUrl = await resolveWorkspaceWsUrl(`/ws/terminal?id=${encodeURIComponent(sessionId)}`, {
+      wsUrl = await resolveWorkspaceWsUrl(`/ws/terminal?id=${encodeURIComponent(sessionId)}&bin=1`, {
         endpoint: LOCAL_HOST_ENDPOINT,
         sameOriginTicket: true,
       })
@@ -391,6 +467,7 @@ function mountTerminalRuntime(
     if (disposed) return
 
     const socket = new WebSocket(wsUrl)
+    socket.binaryType = 'arraybuffer'
     ws = socket
 
     socket.onopen = () => {
@@ -403,14 +480,40 @@ function mountTerminalRuntime(
       lastSentCols = null
       lastSentRows = null
       callbacksRef.current.onStateChange('connected')
-      fitAndNotifyResize()
+      if (isSplitResizing() || isInactiveOrHidden()) {
+        terminalFitScheduler.markDirty(runtimeId, { defer: true })
+        return
+      }
+      if (terminalFitScheduler.isDirty(runtimeId)) {
+        terminalFitScheduler.scheduleFlush()
+      } else {
+        sendResizeIfChanged()
+      }
     }
 
     socket.onmessage = (event) => {
       if (disposed) return
+      const raw = event.data
+
+      if (raw instanceof ArrayBuffer) {
+        applyBinaryPayload(raw)
+        return
+      }
+      if (ArrayBuffer.isView(raw)) {
+        applyBinaryPayload(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
+        return
+      }
+      if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+        void raw.arrayBuffer().then((buf) => {
+          if (disposed || ws !== socket) return
+          applyBinaryPayload(buf)
+        })
+        return
+      }
+
       let frame: TerminalServerFrame | null = null
       try {
-        frame = JSON.parse(String(event.data)) as TerminalServerFrame
+        frame = JSON.parse(String(raw)) as TerminalServerFrame
       } catch {
         return
       }
@@ -418,10 +521,9 @@ function mountTerminalRuntime(
       if (frame.type === 'ready') {
         callbacksRef.current.onSessionMeta(frame.session)
       } else if (frame.type === 'replay') {
-        term.reset()
-        term.write(frame.data)
+        writeQueue.reset(frame.data)
       } else if (frame.type === 'output') {
-        term.write(frame.data)
+        writeQueue.enqueue(frame.data)
       } else if (frame.type === 'title') {
         callbacksRef.current.onRemoteTitle(frame.title)
       } else if (frame.type === 'exit') {
@@ -472,7 +574,7 @@ function mountTerminalRuntime(
       prevWs.onclose = null
       prevWs.close()
     }
-    term.reset()
+    writeQueue.reset()
     callbacksRef.current.onStateChange('connecting')
     try {
       const res = await apiJson<{ session: TerminalSessionSummary }>(
@@ -506,9 +608,16 @@ function mountTerminalRuntime(
   }
 
   callbacksRef.current.onRegisterControls({
-    clear: () => term.clear(),
+    clear: () => {
+      writeQueue.clear()
+      term.clear()
+    },
     restart: restartSession,
-    focus: () => term.focus(),
+    focus: () => {
+      focused = true
+      syncWebGL()
+      term.focus()
+    },
     sendInput,
   })
 
@@ -517,33 +626,27 @@ function mountTerminalRuntime(
   const resizeObserver = new ResizeObserver(() => {
     if (disposed) return
     if (isSplitResizing() || isInactiveOrHidden()) {
-      resizeDirty = true
       cancelScheduledResize()
+      terminalFitScheduler.markDirty(runtimeId, { defer: true })
       return
     }
     cancelScheduledResize()
     resizeTimer = setTimeout(() => {
       resizeTimer = null
-      fitAndNotifyResize()
+      if (disposed) return
+      terminalFitScheduler.markDirty(runtimeId)
     }, resizeDebounceMs)
   })
   resizeObserver.observe(container)
 
-  const onSplitResizeEnd = () => {
-    if (disposed || !resizeDirty) return
-    cancelScheduledResize()
-    fitAndNotifyResize()
-  }
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener(SPLIT_RESIZE_END_EVENT, onSplitResizeEnd)
-  }
-
   const themeObserver = new MutationObserver(() => {
     term.options.theme = readTerminalTheme()
+    terminalWebGLPool.clearTextureAtlas(runtimeId)
     const nextFont = resolveTerminalFontFamily()
     if (term.options.fontFamily !== nextFont) {
       term.options.fontFamily = nextFont
-      fitAndNotifyResize()
+      terminalFitScheduler.invalidateMetrics(runtimeId)
+      terminalFitScheduler.markDirty(runtimeId)
     }
   })
   themeObserver.observe(document.documentElement, {
@@ -552,24 +655,38 @@ function mountTerminalRuntime(
   })
 
   return {
-    fitAndFocus() {
+    setActive(nextActive: boolean) {
+      if (disposed) return
       cancelScheduledResize()
-      fitAndNotifyResize()
-      term.focus()
+      if (!nextActive) {
+        focused = false
+        terminalWebGLPool.release(runtimeId)
+        return
+      }
+      syncWebGL()
+      terminalFitScheduler.activate(runtimeId)
+      writeQueue.resume()
     },
     focus() {
+      if (disposed) return
+      focused = true
+      syncWebGL()
       term.focus()
     },
     dispose() {
       disposed = true
+      focused = false
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
       if (scrollHideTimer) clearTimeout(scrollHideTimer)
       cancelScheduledResize()
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener(SPLIT_RESIZE_END_EVENT, onSplitResizeEnd)
-      }
+      unregisterFit()
+      writeQueue.dispose()
+      terminalWebGLPool.release(runtimeId)
       container.classList.remove('is-scrolling')
+      container.removeEventListener('focusin', handleFocusIn)
+      container.removeEventListener('focusout', handleFocusOut)
+      container.removeEventListener('pointerdown', handlePointerDown)
       container.removeEventListener('paste', handlePaste, true)
       container.removeEventListener('wheel', handleUserScrollGesture)
       container.removeEventListener('touchmove', handleUserScrollGesture)
@@ -635,10 +752,6 @@ export function TerminalCanvas({
   }, [initialTitle, initialTitleLocked, cliId, cwd, agentId])
 
   useEffect(() => {
-    activeRef.current = active
-  }, [active])
-
-  useEffect(() => {
     const container = hostRef.current
     if (!container) return
     const handle = mountTerminalRuntime(container, sessionId, callbacksRef, initMetaRef, activeRef)
@@ -650,9 +763,11 @@ export function TerminalCanvas({
   }, [sessionId, launchSeq])
 
   useEffect(() => {
+    activeRef.current = active
+    handleRef.current?.setActive(active)
     if (!active) return
     const raf = requestAnimationFrame(() => {
-      handleRef.current?.fitAndFocus()
+      handleRef.current?.focus()
     })
     return () => cancelAnimationFrame(raf)
   }, [active])

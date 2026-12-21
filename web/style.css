@@ -1194,6 +1194,17 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   transition: none;
 }
 
+.app-shell.is-resizing .chat-pane,
+.app-shell.is-window-resizing .chat-pane,
+.inspector-stage.is-split-resizing .chat-pane,
+.app-shell.is-resizing .inspector-split-leaf,
+.app-shell.is-window-resizing .inspector-split-leaf,
+.inspector-stage.is-split-resizing .inspector-split-leaf {
+  pointer-events: none;
+  contain: strict;
+  transition: none !important;
+}
+
 .session-inspector {
   min-width: 0;
   width: 100%;
@@ -1205,21 +1216,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   --biu-color-ok: var(--biu-color-ink-green);
   --biu-color-danger: var(--biu-color-ink-red);
   --biu-color-danger-muted: color-mix(in srgb, var(--biu-color-ink-red) 22%, transparent);
-}
-
-.session-inspector:not(.is-closed) {
-  animation: biu-inspector-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes biu-inspector-in {
-  from {
-    opacity: 0;
-    transform: translateX(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 .inspector-resize {
@@ -1498,7 +1494,6 @@ html.dark .traj-usage-ring.is-hist {
   position: fixed;
   inset: 0;
   background: color-mix(in srgb, #000 18%, transparent);
-  animation: shell-backdrop-in 140ms ease;
 }
 
 .shell-inspector-backdrop {
@@ -1508,15 +1503,6 @@ html.dark .traj-usage-ring.is-hist {
 .shell-drawer-backdrop {
   z-index: 94;
   pointer-events: auto;
-}
-
-@keyframes shell-backdrop-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .app-shell-module.is-resizing,
@@ -2112,8 +2098,7 @@ html.dark .traj-usage-ring.is-hist {
   .inspector-stage-pane,
   .app-stage-pane,
   .app-pane-in,
-  .biu-headless-pop[data-state="open"],
-  .session-inspector:not(.is-closed) {
+  .biu-headless-pop[data-state="open"] {
     transition: none;
     animation: none;
   }

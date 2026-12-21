@@ -563,14 +563,25 @@
   position: absolute;
 }
 
-.inspector-stage.is-split-resizing .inspector-split-leaf,
-.inspector-stage.is-split-resizing .inspector-split-sash {
+.app-shell.is-resizing .inspector-split-leaf,
+.app-shell.is-window-resizing .inspector-split-leaf,
+.app-shell.is-resizing .chat-pane,
+.app-shell.is-window-resizing .chat-pane,
+.inspector-stage.is-split-resizing .chat-pane,
+.inspector-stage.is-split-resizing .inspector-split-sash,
+.inspector-stage.is-split-resizing .inspector-split-leaf {
   transition: none !important;
 }
 
+.app-shell.is-resizing .inspector-split-leaf,
+.app-shell.is-window-resizing .inspector-split-leaf,
+.app-shell.is-resizing .chat-pane,
+.app-shell.is-window-resizing .chat-pane,
+.inspector-stage.is-split-resizing .chat-pane,
 .inspector-stage.is-split-resizing .inspector-split-leaf {
   pointer-events: none;
   contain: strict;
+  transition: none !important;
 }
 
 .inspector-split-leaf:not(.is-focused) .inspector-tab,
@@ -693,8 +704,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   border-radius: 8px;
   border: 2px solid var(--biu-color-emphasis);
   background: color-mix(in srgb, var(--biu-color-emphasis) 14%, transparent);
-  backdrop-filter: blur(1px);
-  transition: all 0.1s ease;
+  transition: opacity 100ms ease;
 }
 
 .inspector-split-drop-overlay.is-center {
