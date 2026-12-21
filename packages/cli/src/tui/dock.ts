@@ -1,5 +1,11 @@
 import { emitKeypressEvents } from 'node:readline'
-import type { CliWritable, Palette } from '../io.ts'
+import {
+  parseOsc11Theme,
+  rethemeUserBandLine,
+  type CliWritable,
+  type Palette,
+  type TerminalThemeMode,
+} from '../io.ts'
 import { clipWidth, displayWidth, formatElapsed, stripAnsi } from './card.ts'
 
 /**
@@ -40,6 +46,8 @@ export interface TerminalDockOptions {
   onExpand?: () => void // Ctrl+O
   onPasteImage?: () => void // Ctrl+V
   onDropLastAttachment?: () => void // Backspace on empty input removes last attached image
+  /** Called when the host terminal reports a light/dark polarity via DSR 997 / DECSET 2031 or OSC 11. */
+  onThemeChange?: (theme: TerminalThemeMode) => void
   /** Debounce resize redraws so dragging the browser/terminal window doesn't send stale-width frames (default 60ms). */
   resizeDebounceMs?: number
 }
@@ -66,6 +74,9 @@ const ALT_ON = '\x1b[?1049h'
 const ALT_OFF = '\x1b[?1049l'
 const MOUSE_ON = '\x1b[?1000h\x1b[?1006h'
 const MOUSE_OFF = '\x1b[?1006l\x1b[?1000l'
+const THEME_NOTIFY_ON = '\x1b[?2031h'
+const THEME_NOTIFY_OFF = '\x1b[?2031l'
+const THEME_QUERY = '\x1b[?996n\x1b]11;?\x1b\\'
 const CURSOR_HIDE = '\x1b[?25l'
 const CURSOR_SHOW = '\x1b[?25h'
 const MAX_HISTORY = 500
@@ -74,6 +85,8 @@ const WHEEL_LINES = 3
 const SHIFT_SCROLL_LINES = 1
 const ANSI_AT = /\x1b\[[0-9;?]*[A-Za-z]/y
 const SGR_MOUSE_FULL = /^\x1b\[<(\d+);\d+;\d+([Mm])$/
+const DSR_THEME_FULL = /^\x1b\[\?997;([12])n$/
+const OSC_11_FULL = /^\x1b\](11;rgb:[0-9a-fA-F]{1,4}\/[0-9a-fA-F]{1,4}\/[0-9a-fA-F]{1,4})(?:\x07|\x1b\\)$/
 
 function charCols(ch: string): number {
   return displayWidth(ch)
@@ -169,6 +182,8 @@ export class TerminalDock {
   private partialLine = ''
   private scrollOffset = 0 // visual lines scrolled up from the bottom
   private mouseBuf: string | null = null // collecting the tail of a fragmented SGR mouse report
+  private csiPrivateBuf: string | null = null // collecting the tail of a fragmented CSI ? ... report (e.g. DSR 997)
+  private oscBuf: string | null = null // collecting the tail of a fragmented OSC report (e.g. OSC 11)
 
   // dock content
   private activityLabel: string | null = null
@@ -219,7 +234,8 @@ export class TerminalDock {
     this.suspended = true
     this.detach()
     this.stopTimer()
-    this.write(`${MOUSE_OFF}\x1b[2J\x1b[H${CURSOR_SHOW}`)
+    const themeOff = this.options.onThemeChange ? THEME_NOTIFY_OFF : ''
+    this.write(`${themeOff}${MOUSE_OFF}\x1b[2J\x1b[H${CURSOR_SHOW}`)
   }
 
   resume(): void {
@@ -236,7 +252,8 @@ export class TerminalDock {
     this.stopTimer()
     this.detach()
     if (wasStarted || this.inAltScreen) {
-      this.write(`${MOUSE_OFF}${CURSOR_SHOW}${ALT_OFF}`)
+      const themeOff = this.options.onThemeChange ? THEME_NOTIFY_OFF : ''
+      this.write(`${themeOff}${MOUSE_OFF}${CURSOR_SHOW}${ALT_OFF}`)
       this.inAltScreen = false
     }
     if (this.resumedStdin) {
@@ -264,7 +281,10 @@ export class TerminalDock {
     this.suspended = false
     this.active = true
     this.mouseBuf = null
-    this.write(`${this.inAltScreen ? '' : ALT_ON}${MOUSE_ON}`)
+    this.csiPrivateBuf = null
+    this.oscBuf = null
+    const themeSubscribe = this.options.onThemeChange ? `${THEME_NOTIFY_ON}${THEME_QUERY}` : ''
+    this.write(`${this.inAltScreen ? '' : ALT_ON}${MOUSE_ON}${themeSubscribe}`)
     this.inAltScreen = true
     if (this.activityLabel !== null) this.startTimer()
     this.redraw()
@@ -273,6 +293,8 @@ export class TerminalDock {
   private detach(): void {
     this.stopResizeTimer()
     this.mouseBuf = null
+    this.csiPrivateBuf = null
+    this.oscBuf = null
     if (!this.active && !this.rawSaved) return
     this.active = false
     this.stdin.removeListener('keypress', this.onKeypress)
@@ -332,6 +354,25 @@ export class TerminalDock {
     this.partialLine = ''
     this.scrollOffset = 0
     this.redraw()
+  }
+
+  /** Re-tint existing user message bands in the transcript buffer when the host switches light/dark theme. */
+  rethemeTranscript(theme: TerminalThemeMode): void {
+    let changed = false
+    for (let i = 0; i < this.historyLines.length; i++) {
+      const prev = this.historyLines[i]!
+      const next = rethemeUserBandLine(prev, theme)
+      if (next !== prev) {
+        this.historyLines[i] = next
+        changed = true
+      }
+    }
+    const nextPartial = rethemeUserBandLine(this.partialLine, theme)
+    if (nextPartial !== this.partialLine) {
+      this.partialLine = nextPartial
+      changed = true
+    }
+    if (changed) this.redraw()
   }
 
   /**
@@ -585,7 +626,7 @@ export class TerminalDock {
   private readonly onKeypress = (str: string | undefined, key: DockKey | undefined): void => {
     if (!this.active) return
     const k = key ?? {}
-    if (this.consumeMouse(str, k)) return
+    if (this.consumeMouse(str, k) || this.consumeTerminalReport(str, k)) return
     const name = k.name
     let changed = true
 
@@ -785,6 +826,65 @@ export class TerminalDock {
     const base = button & ~(4 | 8 | 16 | 32) // strip shift / meta / ctrl / motion modifier bits
     if (base === 64) this.scrollBy(WHEEL_LINES)
     else if (base === 65) this.scrollBy(-WHEEL_LINES)
+  }
+
+  /**
+   * Swallow asynchronous terminal theme reports (DSR 997 `CSI ? 997 ; 1|2 n` and OSC 11 `OSC 11 ; rgb:... ST|BEL`)
+   * before they can reach the composer, and notify `onThemeChange` so the CLI re-renders for light/dark switches.
+   */
+  private consumeTerminalReport(str: string | undefined, k: DockKey): boolean {
+    const seq = k.sequence ?? str ?? ''
+    const fullDsr = DSR_THEME_FULL.exec(seq)
+    if (fullDsr) {
+      this.options.onThemeChange?.(fullDsr[1] === '2' ? 'light' : 'dark')
+      return true
+    }
+    const fullOsc = OSC_11_FULL.exec(seq)
+    if (fullOsc) {
+      const parsed = parseOsc11Theme(fullOsc[1]!)
+      if (parsed) this.options.onThemeChange?.(parsed)
+      return true
+    }
+    if (this.csiPrivateBuf !== null) {
+      if (/^[0-9;]$/.test(seq) && this.csiPrivateBuf.length < 32) {
+        this.csiPrivateBuf += seq
+        return true
+      }
+      const buf = this.csiPrivateBuf
+      this.csiPrivateBuf = null
+      if (/^[A-Za-z~]$/.test(seq)) {
+        if (seq === 'n' && buf === '997;1') this.options.onThemeChange?.('dark')
+        else if (seq === 'n' && buf === '997;2') this.options.onThemeChange?.('light')
+        return true
+      }
+      return false
+    }
+    if (this.oscBuf !== null) {
+      if (seq === '\x07' || seq === '\x1b\\') {
+        const buf = this.oscBuf
+        this.oscBuf = null
+        const parsed = parseOsc11Theme(buf)
+        if (parsed) this.options.onThemeChange?.(parsed)
+        return true
+      }
+      const validChar =
+        this.oscBuf.length === 0 ? /^[0-9]$/.test(seq) : /^[0-9a-zA-Z:;/_-]$/.test(seq)
+      if (validChar && this.oscBuf.length < 64) {
+        this.oscBuf += seq
+        return true
+      }
+      this.oscBuf = null
+      return false
+    }
+    if (seq === '\x1b[?') {
+      this.csiPrivateBuf = ''
+      return true
+    }
+    if (seq === '\x1b]') {
+      this.oscBuf = ''
+      return true
+    }
+    return false
   }
 
   private deleteForward(): void {
