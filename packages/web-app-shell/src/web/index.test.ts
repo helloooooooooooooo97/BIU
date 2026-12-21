@@ -201,6 +201,7 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(css, /:root \{[^}]*--biu-color-text-muted: color-mix\(in srgb, var\(--biu-color-text\) 72%, var\(--biu-color-bg-subtle\)\)/)
   assert.match(css, /:root \{[^}]*--biu-color-icon: #787773/)
   assert.match(css, /:root \{[^}]*--biu-color-icon-active: #4d4c49/)
+  assert.match(css, /:root \{[^}]*--biu-color-icon-dot: var\(--biu-color-emphasis\)/)
   assert.match(css, /\.app-side-bar \.chat-session-row\s*>\s*span svg \{\s*color: var\(--biu-color-icon\)/)
   assert.match(css, /\.sidebar-trail-icon[\s\S]{0,200}\{[^}]*opacity: 0/)
   assert.match(css, /\.sidebar-trail-icon:focus-within[\s\S]{0,400}\{[^}]*opacity: 1/)

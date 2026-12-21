@@ -7,7 +7,7 @@ export type ShellLayoutMode = 'default' | 'inspector-left'
 export type ThemeSurface = 'clean' | 'paper' | 'slate' | 'oled'
 export type AmbientTint = 'off' | 'soft' | 'vivid'
 export type UiDensity = 'compact' | 'comfortable' | 'spacious'
-export type UiFont = 'sans' | 'serif' | 'mono'
+export type UiFont = 'sans'
 
 export const THEME_STORAGE_KEY = 'biu.theme.mode'
 export const ACCENT_STORAGE_KEY = 'biu.theme.accent'
@@ -22,7 +22,7 @@ const ACCENT_SET = new Set<ThemeAccent>(['blue', 'purple', 'green', 'orange', 'p
 const SURFACE_SET = new Set<ThemeSurface>(['clean', 'paper', 'slate', 'oled'])
 const AMBIENT_TINT_SET = new Set<AmbientTint>(['off', 'soft', 'vivid'])
 const DENSITY_SET = new Set<UiDensity>(['compact', 'comfortable', 'spacious'])
-const FONT_SET = new Set<UiFont>(['sans', 'serif', 'mono'])
+const FONT_SET = new Set<UiFont>(['sans'])
 
 export type ThemeSnapshot = {
   mode: ThemeMode
@@ -196,10 +196,6 @@ export function readFont(): UiFont {
   } catch {
     /* ignore */
   }
-  if (typeof document !== 'undefined') {
-    const attr = normalizeFont(document.documentElement.getAttribute('data-font'))
-    if (attr) return attr
-  }
   return 'sans'
 }
 
@@ -270,16 +266,15 @@ function setDensityDom(density: UiDensity) {
   }
 }
 
-function setFontDom(font: UiFont) {
-  currentFont = font
+function setFontDom(_font?: UiFont) {
+  currentFont = 'sans'
   if (typeof document !== 'undefined') {
     try {
-      writeStorageString(FONT_STORAGE_KEY, font, { area: 'local', scope: 'global' })
+      writeStorageString(FONT_STORAGE_KEY, 'sans', { area: 'local', scope: 'global' })
     } catch {
       /* ignore */
     }
-    if (font === 'sans') document.documentElement.removeAttribute('data-font')
-    else document.documentElement.setAttribute('data-font', font)
+    document.documentElement.removeAttribute('data-font')
   }
 }
 
@@ -308,8 +303,8 @@ export function applyDensity(density: UiDensity) {
   emitThemeChange()
 }
 
-export function applyFont(font: UiFont) {
-  setFontDom(normalizeFont(font) ?? 'sans')
+export function applyFont(_font?: UiFont) {
+  setFontDom('sans')
   emitThemeChange()
 }
 
@@ -367,7 +362,7 @@ export function applyAppearanceValues(
     surface: ThemeSurface
     accent: ThemeAccent
     ambientTint: AmbientTint
-    font: UiFont
+    font?: UiFont
     density: UiDensity
   },
   origin?: { x: number; y: number } | null,
@@ -377,7 +372,7 @@ export function applyAppearanceValues(
     setSurfaceDom(values.surface)
     setAccentDom(values.accent)
     setAmbientTintDom(values.ambientTint)
-    setFontDom(values.font)
+    setFontDom('sans')
     setDensityDom(values.density)
     emitThemeChange()
   })

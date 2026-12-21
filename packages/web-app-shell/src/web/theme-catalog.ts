@@ -211,8 +211,6 @@ export const UI_FONTS: ReadonlyArray<{
   readonly sample: string
 }> = /*#__PURE__*/ (() => [
   makeFont('sans', '无衬线', '清晰现代', 'Aa 智'),
-  makeFont('serif', '衬线阅读', '书卷温润', 'Aa 智'),
-  makeFont('mono', '等宽极客', '工程终端', 'Aa 智'),
 ])()
 
 export const APPEARANCE_PRESETS: ReadonlyArray<AppearancePreset> = /*#__PURE__*/ (() => [
@@ -225,12 +223,12 @@ export const APPEARANCE_PRESETS: ReadonlyArray<AppearancePreset> = /*#__PURE__*/
     density: 'comfortable',
     preview: { sidebar: '#f9f8f7', canvas: '#ffffff', accent: '#1a54c4', ink: '#2c2c2b' },
   }),
-  makePreset('warm-paper', 'warmPaper', '暖纸书房', '米白暖纸 · 衬线长文', {
+  makePreset('warm-paper', 'warmPaper', '暖纸书房', '米白暖纸 · 舒展护眼', {
     mode: 'light',
     surface: 'paper',
     accent: 'orange',
     ambientTint: 'soft',
-    font: 'serif',
+    font: 'sans',
     density: 'spacious',
     preview: { sidebar: '#f2e8da', canvas: '#fbf8f2', accent: '#e15305', ink: '#3b332b' },
   }),
@@ -252,12 +250,12 @@ export const APPEARANCE_PRESETS: ReadonlyArray<AppearancePreset> = /*#__PURE__*/
     density: 'comfortable',
     preview: { sidebar: '#152030', canvas: '#0f141d', accent: '#308dbf', ink: '#d6dfec' },
   }),
-  makePreset('obsidian-hacker', 'obsidianHacker', '极客纯黑', 'OLED 深黑 · 等宽紧凑', {
+  makePreset('obsidian-hacker', 'obsidianHacker', '极客纯黑', 'OLED 深黑 · 紧凑高对比', {
     mode: 'dark',
     surface: 'oled',
     accent: 'green',
     ambientTint: 'vivid',
-    font: 'mono',
+    font: 'sans',
     density: 'compact',
     preview: { sidebar: '#0f1b14', canvas: '#09090b', accent: '#41af5f', ink: '#e4e4e7' },
   }),
