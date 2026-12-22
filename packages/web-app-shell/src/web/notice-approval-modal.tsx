@@ -291,7 +291,7 @@ export function NoticeApprovalModal({
                 <div className="font-medium text-(--biu-color-text)">{noticeTitle}</div>
               ) : null}
               {noticeBody ? (
-                <div className="text-(--biu-color-text-muted)">{noticeBody}</div>
+                <div className="break-words [overflow-wrap:anywhere] text-(--biu-color-text-muted)">{noticeBody}</div>
               ) : null}
               <div className="text-[12px] text-(--biu-color-danger)">{loadError || t('notices.approval.parseFailed')}</div>
             </div>
@@ -336,7 +336,7 @@ export function NoticeApprovalModal({
                 </div>
 
                 {payload.note ? (
-                  <div className="border-t border-(--biu-color-border) pt-2 text-[12px] text-(--biu-color-text-muted)">
+                  <div className="border-t border-(--biu-color-border) pt-2 text-[12px] break-words [overflow-wrap:anywhere] text-(--biu-color-text-muted)">
                     {t('notices.approval.note', { note: payload.note })}
                   </div>
                 ) : null}
@@ -430,7 +430,7 @@ export function NoticeApprovalModal({
                 type="button"
                 disabled={busy}
                 data-testid="notice-approval-approve"
-                className="h-8 cursor-pointer rounded-lg border-0 bg-(--biu-color-emphasis) px-3.5 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="h-8 cursor-pointer rounded-lg border-0 bg-(--biu-color-emphasis) px-3.5 text-[12.5px] font-medium text-(--biu-color-on-emphasis) transition-opacity hover:opacity-90 disabled:opacity-50"
                 onClick={() => void submitDecision('approve')}
               >
                 {busy ? t('notices.approval.processing') : t('notices.approval.approveWithRole', { role: roleLabels[role] })}

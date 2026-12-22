@@ -1,6 +1,6 @@
 import './shell-notices.css'
 import './locales/index.ts'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
@@ -105,26 +105,130 @@ function noticeIsForActiveRoute(row: NoticeRow, pathname: string) {
   return false
 }
 
-function NoticeBody({ body }: { body: string }) {
+const TRAILING_URL_PUNCTUATION_RE = /[),.;:!?\]}>，。；：！？）】》]+$/
+const RAW_URL_RE = /https?:\/\/[^\s<>()"'「」『』【】（）]+/g
+const INLINE_MARKDOWN_LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g
+
+function compactUrlForPreview(rawUrl: string): string {
+  const trailingMatch = rawUrl.match(TRAILING_URL_PUNCTUATION_RE)
+  const trailing = trailingMatch ? trailingMatch[0] : ''
+  const cleanUrl = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl
+  try {
+    const parsed = new URL(cleanUrl)
+    const host = parsed.hostname.replace(/^www\./i, '')
+    const path = parsed.pathname.replace(/\/+$/, '')
+    const hasQueryOrHash = Boolean(parsed.search || parsed.hash)
+    if (!hasQueryOrHash && host.length + path.length <= 30) {
+      return `${host}${path}${trailing}`
+    }
+    const segments = path.split('/').filter(Boolean)
+    if (segments.length >= 2) {
+      const tail2 = segments.slice(-2).join('/')
+      if (host.length + tail2.length + 3 <= 38) {
+        return `${host}/…/${tail2}${trailing}`
+      }
+    }
+    if (segments.length >= 1) {
+      const last = segments[segments.length - 1]!
+      const shortLast = last.length > 18 ? `${last.slice(0, 16)}…` : last
+      return `${host}/…/${shortLast}${trailing}`
+    }
+    return `${host}/…${trailing}`
+  } catch {
+    return rawUrl
+  }
+}
+
+export function formatNoticePreviewText(text: string): string {
+  if (!text) return ''
+  return text
+    .replace(INLINE_MARKDOWN_LINK_RE, '$1')
+    .replace(RAW_URL_RE, (match) => compactUrlForPreview(match))
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export type ParsedNoticeBody = {
+  previewText: string
+  fullText: string
+  lineCount: number
+  images: Array<{ src: string; alt: string }>
+  files: Array<{ name: string; href: string }>
+}
+
+export function parseNoticeBody(body: string): ParsedNoticeBody {
+  const lines = body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const textLines: string[] = []
+  const images: Array<{ src: string; alt: string }> = []
+  const files: Array<{ name: string; href: string }> = []
+
+  for (const line of lines) {
+    const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)
+    if (image) {
+      images.push({ alt: image[1] ?? '', src: image[2]! })
+      continue
+    }
+    const link = line.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
+    if (link) {
+      files.push({ name: link[1]!, href: link[2]! })
+      continue
+    }
+    textLines.push(line)
+  }
+
+  const rawJoined = textLines.join('\n')
+  const fullText = rawJoined.replace(INLINE_MARKDOWN_LINK_RE, '$1').trim()
+  const previewText = formatNoticePreviewText(rawJoined)
+
+  return {
+    previewText,
+    fullText,
+    lineCount: textLines.length,
+    images,
+    files,
+  }
+}
+
+export function isNoticeBodyExpandable(parsed: ParsedNoticeBody): boolean {
+  if (!parsed.previewText) return false
+  return parsed.previewText.length > 88 || parsed.lineCount > 2 || parsed.fullText.length > 110
+}
+
+function NoticeBody({ parsed, expanded }: { parsed: ParsedNoticeBody; expanded: boolean }) {
   const t = useT('shell')
-  const lines = body.split('\n').map((line) => line.trim()).filter(Boolean)
+  const displayText = expanded ? parsed.fullText : parsed.previewText
+  if (!displayText && !parsed.images.length && !parsed.files.length) return null
   return (
     <span className="shell-notify-body">
-      {lines.map((line, index) => {
-        const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)
-        if (image) {
-          return <img key={index} className="shell-notify-asset" src={image[2]} alt={image[1] || t('notices.attachment')} />
-        }
-        const link = line.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
-        if (link) {
-          return (
-            <span key={index} className="shell-notify-file">
-              {link[1]}
+      {displayText ? (
+        <span className={`shell-notify-body-text${expanded ? ' is-expanded' : ''}`}>
+          {displayText}
+        </span>
+      ) : null}
+      {parsed.images.length ? (
+        <span className="shell-notify-assets">
+          {parsed.images.map((image, index) => (
+            <img
+              key={index}
+              className="shell-notify-asset"
+              src={image.src}
+              alt={image.alt || t('notices.attachment')}
+            />
+          ))}
+        </span>
+      ) : null}
+      {parsed.files.length ? (
+        <span className="shell-notify-files">
+          {parsed.files.map((file, index) => (
+            <span key={index} className="shell-notify-file" title={file.name}>
+              {file.name}
             </span>
-          )
-        }
-        return <span key={index}>{line}</span>
-      })}
+          ))}
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -220,6 +324,36 @@ function NoticeBell({
   const badge = unread.length > 99 ? '99+' : unread.length ? String(unread.length) : ''
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const [approvalNotice, setApprovalNotice] = useState<NoticeRow | null>(null)
+  const [expandedIds, setExpandedIds] = useState<Record<string, true>>({})
+
+  useEffect(() => {
+    if (!open) setExpandedIds({})
+  }, [open])
+
+  const toggleExpanded = useCallback((id: string) => {
+    setExpandedIds((prev) => {
+      if (prev[id]) {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      }
+      return { ...prev, [id]: true }
+    })
+  }, [])
+
+  const markOneRead = useCallback(
+    (id: string) => {
+      if (!id) return
+      setRows((prev) => prev.map((item) => (item.id === id ? { ...item, read: true } : item)))
+      void callApiResult(FSDB_CONTRACTS.update, {
+        body: { path: `/notices/${id}`, content: { read: true } },
+        allowEmptyResponse: true,
+      })
+        .then(() => load())
+        .catch(() => load())
+    },
+    [load],
+  )
 
   const markAllRead = () => {
     const targets = inbox.map((item) => item.id).filter(Boolean)
@@ -249,6 +383,11 @@ function NoticeBell({
     navigate(href)
   }
 
+  const parsedBodies = useMemo(
+    () => new Map(inbox.map((row) => [row.id, row.body ? parseNoticeBody(row.body) : null])),
+    [inbox],
+  )
+
   return (
     <div className="shell-side-pop-wrap">
       <SideAction
@@ -270,8 +409,9 @@ function NoticeBell({
           anchor={triggerEl}
           onClose={() => onOpenChange(false)}
           placement="right"
-          minWidth={320}
+          minWidth={360}
           zIndex={80}
+          style={{ overflow: 'hidden' }}
           className="shell-side-pop shell-notify-pop"
           role="dialog"
           aria-label={t('notices.title')}
@@ -279,7 +419,14 @@ function NoticeBell({
           data-testid="chrome-notify-pop"
         >
           <div className="shell-notify-head">
-            <span className="shell-notify-head-title">{t('notices.title')}</span>
+            <div className="shell-notify-head-left">
+              <span className="shell-notify-head-title">{t('notices.title')}</span>
+              {inbox.length ? (
+                <span className="shell-notify-head-count" data-testid="chrome-notify-count">
+                  {inbox.length > 99 ? '99+' : inbox.length}
+                </span>
+              ) : null}
+            </div>
             <div className="shell-notify-head-actions">
               {inbox.length ? (
                 <button
@@ -297,6 +444,8 @@ function NoticeBell({
                 type="button"
                 className="shell-notify-all"
                 data-testid="chrome-notify-all"
+                title={t('notices.viewAll')}
+                aria-label={t('notices.viewAll')}
                 onClick={() => {
                   onOpenChange(false)
                   emitAppEvent('biu:inspector-reveal', { collection: '/notices', unique: true })
@@ -311,29 +460,72 @@ function NoticeBell({
               {inbox.map((row) => {
                 const kind = noticeKindLabel(row.kind, t)
                 const time = formatNoticeTime(row.updatedAt || row.createdAt)
+                const parsed = parsedBodies.get(row.id) ?? null
+                const expandable = Boolean(parsed && isNoticeBodyExpandable(parsed))
+                const expanded = Boolean(expandedIds[row.id])
+                const isUnread = row.read !== true
                 return (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      className={`shell-notify-item${row.read === true ? '' : ' is-unread'}`}
-                      data-testid="chrome-notify-item"
-                      onClick={() => openRow(row)}
+                  <li key={row.id} className="shell-notify-row">
+                    <div
+                      className={`shell-notify-card${isUnread ? ' is-unread' : ''}${expanded ? ' is-expanded' : ''}${expandable ? ' has-expand' : ''}`}
                     >
-                      {kind || time ? (
-                        <span className="shell-notify-meta">
-                          {kind ? <span className="shell-notify-kind">{kind}</span> : null}
-                          {time ? <span className="shell-notify-time">{time}</span> : null}
-                        </span>
+                      <button
+                        type="button"
+                        className={`shell-notify-item${isUnread ? ' is-unread' : ''}`}
+                        data-testid="chrome-notify-item"
+                        onClick={() => openRow(row)}
+                      >
+                        {isUnread || kind || time ? (
+                          <span className="shell-notify-meta">
+                            <span className="shell-notify-meta-left">
+                              {isUnread ? <span className="shell-notify-dot" aria-hidden /> : null}
+                              {kind ? (
+                                <span className="shell-notify-kind" data-kind={row.kind || undefined}>
+                                  {kind}
+                                </span>
+                              ) : null}
+                            </span>
+                            {time ? <span className="shell-notify-time">{time}</span> : null}
+                          </span>
+                        ) : null}
+                        <span className="shell-notify-title">{row.title || t('notices.title')}</span>
+                        {parsed ? <NoticeBody parsed={parsed} expanded={expanded} /> : null}
+                      </button>
+                      {isUnread ? (
+                        <button
+                          type="button"
+                          className="shell-notify-item-read"
+                          data-testid="chrome-notify-item-read"
+                          title={t('notices.markRead')}
+                          aria-label={t('notices.markRead')}
+                          onClick={() => markOneRead(row.id)}
+                        >
+                          <CheckIcon className="size-3.5" aria-hidden />
+                        </button>
                       ) : null}
-                      <span className="shell-notify-title">{row.title || t('notices.title')}</span>
-                      {row.body ? <NoticeBody body={row.body} /> : null}
-                    </button>
+                      {expandable ? (
+                        <div className="shell-notify-card-foot">
+                          <button
+                            type="button"
+                            className="shell-notify-expand"
+                            data-testid="chrome-notify-expand"
+                            aria-expanded={expanded}
+                            onClick={() => toggleExpanded(row.id)}
+                          >
+                            {expanded ? t('notices.collapse') : t('notices.expand')}
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
                   </li>
                 )
               })}
             </ul>
           ) : (
-            <p className="shell-chrome-pop-empty">{t('notices.empty')}</p>
+            <div className="shell-notify-empty">
+              <BellIcon className="shell-notify-empty-icon size-5" aria-hidden />
+              <p className="shell-chrome-pop-empty">{t('notices.empty')}</p>
+            </div>
           )}
         </AnchorMenu>
       ) : null}
@@ -465,7 +657,9 @@ function ShellToastViewport() {
             <span className="shell-toast-dot" aria-hidden />
             <div className="shell-toast-copy">
               <div className="shell-toast-title">{item.title}</div>
-              {item.body ? <div className="shell-toast-body">{item.body}</div> : null}
+              {item.body ? (
+                <div className="shell-toast-body">{formatNoticePreviewText(item.body)}</div>
+              ) : null}
             </div>
             <button
               type="button"
