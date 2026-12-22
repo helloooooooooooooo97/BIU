@@ -376,9 +376,6 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                   return
                 }
                 layoutStore.getState().setTabInLeaf(leaf.id, item.id)
-                if (boundAgentId) {
-                  emitAppEvent('biu:open-agent', { agentId: boundAgentId, keepUrl: true })
-                }
               }}
               onDoubleClick={
                 canRenameItem
