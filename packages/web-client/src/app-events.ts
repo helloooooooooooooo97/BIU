@@ -131,6 +131,8 @@ export interface UiToastEventDetail {
   durationMs?: number
   createdAt?: number
   workspaceId?: string
+  agentId?: string
+  silentIfFocused?: boolean
 }
 
 export interface BiuEventMap {

@@ -5,6 +5,7 @@ import { currentTenantScope, dataHome } from '@biu/host-runtime/data-paths'
 import { getHttpPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { noticesCollection } from './notices-collection.ts'
+import { attachAgentStateNotifier } from './agent-state-notifier.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
 import { dispatchNotice, registerNoticeTools } from './notices-tools.ts'
 
@@ -18,6 +19,8 @@ export type NoticeToastPayload = {
   href?: string
   durationMs: number
   createdAt: number
+  agentId?: string
+  silentIfFocused?: boolean
 }
 
 export class NoticesService extends Service {
@@ -43,6 +46,12 @@ export class NoticesService extends Service {
         }
       }
     })
+    ctx.effect(() => {
+      const watcher = attachAgentStateNotifier(ctx, this)
+      return () => {
+        watcher.dispose()
+      }
+    }, 'notices.agent-state-notify')
     ctx.effect(() => () => {
       this.store.dispose()
     }, 'notices.store-dispose')
