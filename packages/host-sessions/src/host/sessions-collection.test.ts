@@ -6,6 +6,7 @@ import {
   TITLE_FROM_USER_PROMPT_EN,
   computeSessionActivityState,
   formatUserMessagesForTitle,
+  isCancelledTurnEndReason,
   isErrorTurnEndReason,
   lastUserMessages,
   sanitizeGeneratedTitle,
@@ -602,8 +603,15 @@ test('sessions.autoRenameOnFirstReply propagates en-US locale to database.action
 
 test('FSDB /agents schema registers read-only computed activityState and synthesizes live waiting/working/error/review/idle dynamically without persisting ephemeral state', async () => {
   assert.equal(isErrorTurnEndReason('rate_limit'), true)
-  assert.equal(isErrorTurnEndReason('cancelled'), true)
+  assert.equal(isErrorTurnEndReason('timeout'), true)
+  assert.equal(isErrorTurnEndReason('cancelled'), false)
+  assert.equal(isErrorTurnEndReason('aborted'), false)
+  assert.equal(isCancelledTurnEndReason('cancelled'), true)
+  assert.equal(isCancelledTurnEndReason('aborted'), true)
   assert.equal(isErrorTurnEndReason('complete'), false)
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'cancelled' }), 'idle')
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'aborted' }), 'idle')
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'timeout' }), 'error')
   assert.equal(computeSessionActivityState({ waitingApprovals: 1, busy: true, lastTurnEndReason: 'failed' }), 'waiting')
   assert.equal(computeSessionActivityState({ waitingApprovals: 0, busy: true, lastTurnEndReason: 'failed' }), 'working')
   assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'rate_limit' }), 'error')
@@ -743,10 +751,17 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
 
   const registeredSpec = registeredSpecs[0]
   assert.ok(registeredSpec)
+  const cancelRec = await registeredSpec.get?.(liveAgent.id)
+  assert.equal(cancelRec?.activityState, 'idle')
+  assert.equal(cancelRec?.lastTurnEndedAt, endEv.ts)
+  assert.equal(cancelRec?.lastTurnEndReason, 'cancelled')
+
+  await ctx.sessions.append(liveAgent.id, { type: 'turn/start', turn: 2 })
+  const errEv = await ctx.sessions.append(liveAgent.id, { type: 'turn/end', turn: 2, reason: 'rate_limit' })
   const errRec = await registeredSpec.get?.(liveAgent.id)
   assert.equal(errRec?.activityState, 'error')
-  assert.equal(errRec?.lastTurnEndedAt, endEv.ts)
-  assert.equal(errRec?.lastTurnEndReason, 'cancelled')
+  assert.equal(errRec?.lastTurnEndedAt, errEv.ts)
+  assert.equal(errRec?.lastTurnEndReason, 'rate_limit')
 
   ctx.agentState.setTerminalBinding(liveAgent.id, {
     cliId: 'claude-code',

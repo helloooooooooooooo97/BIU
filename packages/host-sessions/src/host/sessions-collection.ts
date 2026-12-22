@@ -22,6 +22,7 @@ import {
   detectDependsOnCycle,
   formatAcpCommandLine,
   isAgentStateActive,
+  isCancelledTurnEndReason,
   isErrorTurnEndReason,
   isSessionCompactPoint,
   nameFromSessionMascot,
@@ -69,7 +70,7 @@ type SessionRecordLike = {
 }
 
 export type SessionActivityState = AgentActivityState
-export { isErrorTurnEndReason }
+export { isCancelledTurnEndReason, isErrorTurnEndReason }
 
 export function computeSessionActivityState(input: {
   waitingApprovals?: number
@@ -90,7 +91,14 @@ export function computeSessionActivityState(input: {
       : undefined
   const unreviewed = reviewedAt === undefined || (endedAt > 0 && endedAt > reviewedAt)
   if (isErrorTurnEndReason(input.lastTurnEndReason) && unreviewed) return 'error'
-  if (endedAt > 0 && !isErrorTurnEndReason(input.lastTurnEndReason) && unreviewed) return 'review'
+  if (
+    endedAt > 0 &&
+    !isErrorTurnEndReason(input.lastTurnEndReason) &&
+    !isCancelledTurnEndReason(input.lastTurnEndReason) &&
+    unreviewed
+  ) {
+    return 'review'
+  }
   return 'idle'
 }
 
@@ -212,6 +220,7 @@ function applyLiveActivityFields(
       snapshot.state === 'idle' &&
       endedAt > 0 &&
       !isErrorTurnEndReason(snapshot.lastTurnEndReason) &&
+      !isCancelledTurnEndReason(snapshot.lastTurnEndReason) &&
       unreviewed
         ? 'review'
         : snapshot.state === 'error' &&

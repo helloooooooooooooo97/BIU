@@ -1,6 +1,7 @@
 import type { Context } from 'cordis'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getSessionsPort } from '@biu/host-runtime/ports'
+import { isCancelledTurnEndReason } from '@biu/types/session'
 import type { NoticeKind } from './notices-store.ts'
 import type { NoticesService, NoticeToastLevel } from './notices-service.ts'
 
@@ -318,6 +319,9 @@ export function attachAgentStateNotifier(
     }
 
     if (raw.state === 'error') {
+      if (isCancelledTurnEndReason(raw.errorReason) || isCancelledTurnEndReason(raw.lastTurnEndReason)) {
+        return
+      }
       if (!recordDedupeKey(seenKeys, dedupeKey)) return
       const reason = typeof raw.errorReason === 'string' ? raw.errorReason.trim().slice(0, MAX_ERROR_BODY_LEN) : ''
       void dispatch({
@@ -338,7 +342,8 @@ export function attachAgentStateNotifier(
       return
     }
 
-    // working -> idle: only notify when turn duration >= threshold.
+    // working -> idle: cancelled/aborted turns return quietly to idle; otherwise only notify when duration >= threshold.
+    if (isCancelledTurnEndReason(raw.lastTurnEndReason)) return
     const endedAt =
       typeof raw.lastTurnEndedAt === 'number' && Number.isFinite(raw.lastTurnEndedAt) && raw.lastTurnEndedAt > 0
         ? raw.lastTurnEndedAt

@@ -297,13 +297,11 @@ export interface SwitchEngineResponse {
 }
 
 const NON_ERROR_TURN_END_REASONS = new Set(['complete', 'end_turn', 'done', 'empty', 'stop'])
+const CANCELLED_TURN_END_REASONS = new Set(['cancelled', 'canceled', 'aborted', 'user_cancelled', 'user-cancelled'])
 const ERROR_TURN_END_REASONS = new Set([
   'error',
   'llm-error',
   'failed',
-  'cancelled',
-  'canceled',
-  'aborted',
   'rate_limit',
   'rate-limit',
   'interrupted',
@@ -314,17 +312,24 @@ const ERROR_TURN_END_REASONS = new Set([
   'host-restart',
 ])
 
+export function isCancelledTurnEndReason(reason?: string | null): boolean {
+  if (typeof reason !== 'string') return false
+  const normalized = reason.trim().toLowerCase()
+  if (!normalized) return false
+  if (CANCELLED_TURN_END_REASONS.has(normalized)) return true
+  return normalized.includes('cancel') || normalized.includes('abort')
+}
+
 export function isErrorTurnEndReason(reason?: string | null): boolean {
   if (typeof reason !== 'string') return false
   const normalized = reason.trim().toLowerCase()
   if (!normalized) return false
   if (NON_ERROR_TURN_END_REASONS.has(normalized)) return false
+  if (isCancelledTurnEndReason(normalized)) return false
   if (ERROR_TURN_END_REASONS.has(normalized)) return true
   return (
     normalized.includes('error') ||
     normalized.includes('fail') ||
-    normalized.includes('cancel') ||
-    normalized.includes('abort') ||
     normalized.includes('rate_limit') ||
     normalized.includes('rate-limit') ||
     normalized.includes('interrupt')
