@@ -1,10 +1,18 @@
 import { apiFetch } from '@biu/web-client/api-client'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
+import { callApiResult } from '@biu/web-client/typed-api'
+import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import './trajectory.css'
-import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpIcon } from '@heroicons/react/16/solid'
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowPathIcon, ArrowUpIcon } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import {
+  bindSessionView,
+  TRAJECTORY_TAIL_TURNS,
+  useSessionViewValue,
+  type SessionViewService,
+} from '@biu/web-session-view'
 import {
   formatTokens,
   sumTrajectoryRowUsage,
@@ -34,7 +42,12 @@ import {
 type TagTone = 'user' | 'assistant' | 'tool' | 'system' | 'turn' | 'step'
 type TrajectoryViewMode = 'waterfall' | 'raw'
 
+export type TrajectorySnapshotBus = {
+  onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+}
+
 interface SelectedDetail {
+  agentId: string | null
   activeSeq: number
   title?: string
   callSeq?: number
@@ -45,14 +58,14 @@ interface SelectedDetail {
 }
 
 async function loadEventDetail(agentId: string, seq: number): Promise<SessionEvent | null> {
-  const res = await apiFetch(`/api/agents/${agentId}/events/${seq}`)
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/events/${seq}`)
   if (!res.ok) throw new Error(tChat('traj.loadEventFailed', { status: res.status }))
   const body = (await res.json()) as { event?: SessionEvent }
   return body.event ?? null
 }
 
 async function loadEventRequest(agentId: string, seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
-  const res = await apiFetch(`/api/agents/${agentId}/events/${seq}/request`)
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/events/${seq}/request`)
   if (!res.ok) throw new Error(tChat('traj.loadRequestFailed', { status: res.status }))
   const body = (await res.json()) as { messages?: DerivedMessage[]; toolsTokens?: number }
   return {
@@ -165,9 +178,296 @@ function WaterfallBarCell({
 }
 
 const TRAJ_NEAR_BOTTOM_PX = 96
+const EMPTY_TRAJECTORY_ROWS: TrajectoryRow[] = []
+
+function trajectoryRowsEqual(prev: TrajectoryRow[], next: TrajectoryRow[]): boolean {
+  return (
+    prev.length === next.length &&
+    prev.every(
+      (row, index) =>
+        row.seq === next[index]?.seq &&
+        row.type === next[index]?.type &&
+        row.ts === next[index]?.ts &&
+        row.ok === next[index]?.ok &&
+        row.summary === next[index]?.summary,
+    )
+  )
+}
+
+async function fetchScopedTrajectoryPage(
+  agentId: string,
+  opts: { beforeSeq?: number; signal?: AbortSignal } = {},
+): Promise<{ rows: TrajectoryRow[]; hasMore: boolean }> {
+  const res = await callApiResult(SESSION_CONTRACTS.trajectory, {
+    params: { id: agentId },
+    query: {
+      ...(opts.beforeSeq != null ? { beforeSeq: opts.beforeSeq } : {}),
+      turns: TRAJECTORY_TAIL_TURNS,
+    },
+    signal: opts.signal,
+    fetchInit: { cache: 'no-store' },
+  })
+  if (!res.ok) {
+    throw new Error(
+      opts.beforeSeq != null
+        ? tChat('traj.loadOlderFailed', { status: res.status })
+        : tChat('traj.loadFailed', { status: res.status }),
+    )
+  }
+  const body = res.data as { rows?: unknown; hasMore?: unknown }
+  return {
+    rows: Array.isArray(body.rows) ? (body.rows as TrajectoryRow[]) : [],
+    hasMore: Boolean(body.hasMore),
+  }
+}
+
+interface ScopedTrajectoryState {
+  agentId: string | null
+  rows: TrajectoryRow[]
+  hasMore: boolean
+  loading: boolean
+  error?: string
+}
+
+/**
+ * 独立按 targetAgentId 拉取与维护轨迹数据：
+ * - 不读取也不覆写左侧主代理 sessionView.state.trajectory；
+ * - targetAgentId 变化时立即隔离旧状态并中止旧请求，通过 monotonic gen + AbortSignal 防止慢响应回写串台。
+ */
+export function useScopedTrajectory(
+  targetAgentId: string | null | undefined,
+  opts?: { snapshot?: TrajectorySnapshotBus },
+) {
+  const normalizedAgentId =
+    typeof targetAgentId === 'string' && targetAgentId.trim() ? targetAgentId.trim() : null
+
+  const [state, setState] = useState<ScopedTrajectoryState>(() => ({
+    agentId: normalizedAgentId,
+    rows: EMPTY_TRAJECTORY_ROWS,
+    hasMore: false,
+    loading: Boolean(normalizedAgentId),
+    error: undefined,
+  }))
+
+  const stateRef = useRef(state)
+  useLayoutEffect(() => {
+    stateRef.current = state
+  })
+
+  const agentGenRef = useRef(0)
+  const requestGenRef = useRef(0)
+  const inflightRef = useRef<AbortController | null>(null)
+
+  const fetchTail = useCallback(async (agentId: string, mode: 'initial' | 'refresh' | 'silent') => {
+    if (mode === 'silent' && inflightRef.current) return
+    if (mode !== 'silent') {
+      inflightRef.current?.abort()
+    }
+    const ac = new AbortController()
+    inflightRef.current = ac
+    const agentGen = agentGenRef.current
+    const reqGen = ++requestGenRef.current
+
+    if (mode === 'initial') {
+      setState({
+        agentId,
+        rows: EMPTY_TRAJECTORY_ROWS,
+        hasMore: false,
+        loading: true,
+        error: undefined,
+      })
+    } else if (mode === 'refresh') {
+      setState((prev) =>
+        prev.agentId === agentId
+          ? { ...prev, loading: true, error: undefined }
+          : {
+              agentId,
+              rows: EMPTY_TRAJECTORY_ROWS,
+              hasMore: false,
+              loading: true,
+              error: undefined,
+            },
+      )
+    }
+
+    try {
+      const got = await fetchScopedTrajectoryPage(agentId, { signal: ac.signal })
+      if (agentGen !== agentGenRef.current || reqGen !== requestGenRef.current || ac.signal.aborted) {
+        return
+      }
+      setState((prev) => {
+        if (
+          prev.agentId === agentId &&
+          !prev.error &&
+          prev.loading === false &&
+          prev.hasMore === got.hasMore &&
+          trajectoryRowsEqual(prev.rows, got.rows)
+        ) {
+          return prev
+        }
+        return {
+          agentId,
+          rows: got.rows,
+          hasMore: got.hasMore,
+          loading: false,
+          error: undefined,
+        }
+      })
+    } catch (error) {
+      if (agentGen !== agentGenRef.current || reqGen !== requestGenRef.current || ac.signal.aborted) {
+        return
+      }
+      if (mode === 'silent') return
+      const errMsg = error instanceof Error ? error.message : String(error)
+      setState((prev) =>
+        prev.agentId === agentId
+          ? { ...prev, loading: false, error: errMsg }
+          : {
+              agentId,
+              rows: EMPTY_TRAJECTORY_ROWS,
+              hasMore: false,
+              loading: false,
+              error: errMsg,
+            },
+      )
+    } finally {
+      if (inflightRef.current === ac) inflightRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    agentGenRef.current += 1
+    requestGenRef.current += 1
+    inflightRef.current?.abort()
+    inflightRef.current = null
+
+    if (!normalizedAgentId) {
+      setState({
+        agentId: null,
+        rows: EMPTY_TRAJECTORY_ROWS,
+        hasMore: false,
+        loading: false,
+        error: undefined,
+      })
+      return
+    }
+
+    void fetchTail(normalizedAgentId, 'initial')
+
+    const offDetailRefresh = onAppEvent('fsdb:detail-refresh', (_detail, event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail
+      if (detail?.id && detail.id !== normalizedAgentId) return
+      void fetchTail(normalizedAgentId, 'refresh')
+    })
+
+    return () => {
+      agentGenRef.current += 1
+      requestGenRef.current += 1
+      inflightRef.current?.abort()
+      inflightRef.current = null
+      offDetailRefresh()
+    }
+  }, [normalizedAgentId, fetchTail])
+
+  useEffect(() => {
+    if (!normalizedAgentId || !opts?.snapshot?.onMessage) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const offSession = opts.snapshot.onMessage('session', (payload) => {
+      const detail = payload as { agentId?: string; event?: { type?: string; partial?: boolean } } | undefined
+      if (!detail || detail.agentId !== normalizedAgentId || !detail.event) return
+      if (detail.event.type === 'assistant/chunk' || (detail.event.type === 'tool/call' && detail.event.partial)) {
+        return
+      }
+      if (timer != null) return
+      timer = setTimeout(() => {
+        timer = null
+        void fetchTail(normalizedAgentId, 'silent')
+      }, 250)
+    })
+    return () => {
+      if (timer != null) clearTimeout(timer)
+      offSession()
+    }
+  }, [normalizedAgentId, opts?.snapshot, fetchTail])
+
+  const refresh = useCallback(async () => {
+    if (!normalizedAgentId) return
+    await fetchTail(normalizedAgentId, 'refresh')
+  }, [normalizedAgentId, fetchTail])
+
+  const loadOlder = useCallback(async (): Promise<boolean> => {
+    const cur = stateRef.current
+    if (!normalizedAgentId || cur.agentId !== normalizedAgentId || !cur.hasMore || cur.loading) {
+      return false
+    }
+    const beforeSeq = cur.rows[0]?.seq
+    if (beforeSeq == null) return false
+
+    inflightRef.current?.abort()
+    const ac = new AbortController()
+    inflightRef.current = ac
+    const agentGen = agentGenRef.current
+    const reqGen = ++requestGenRef.current
+
+    setState((prev) =>
+      prev.agentId === normalizedAgentId ? { ...prev, loading: true, error: undefined } : prev,
+    )
+
+    try {
+      const got = await fetchScopedTrajectoryPage(normalizedAgentId, { beforeSeq, signal: ac.signal })
+      if (agentGen !== agentGenRef.current || reqGen !== requestGenRef.current || ac.signal.aborted) {
+        return false
+      }
+      if (!got.rows.length) {
+        setState((prev) =>
+          prev.agentId === normalizedAgentId ? { ...prev, hasMore: false, loading: false } : prev,
+        )
+        return false
+      }
+      setState((prev) => {
+        if (prev.agentId !== normalizedAgentId) return prev
+        const seen = new Set(prev.rows.map((row) => row.seq))
+        const merged = [...got.rows.filter((row) => !seen.has(row.seq)), ...prev.rows].sort(
+          (a, b) => a.seq - b.seq,
+        )
+        return {
+          agentId: normalizedAgentId,
+          rows: merged,
+          hasMore: got.hasMore,
+          loading: false,
+          error: undefined,
+        }
+      })
+      return true
+    } catch (error) {
+      if (agentGen !== agentGenRef.current || reqGen !== requestGenRef.current || ac.signal.aborted) {
+        return false
+      }
+      const errMsg = error instanceof Error ? error.message : String(error)
+      setState((prev) =>
+        prev.agentId === normalizedAgentId ? { ...prev, loading: false, error: errMsg } : prev,
+      )
+      return false
+    } finally {
+      if (inflightRef.current === ac) inflightRef.current = null
+    }
+  }, [normalizedAgentId])
+
+  const isCurrent = state.agentId === normalizedAgentId
+  return {
+    agentId: normalizedAgentId,
+    rows: isCurrent ? state.rows : EMPTY_TRAJECTORY_ROWS,
+    hasMore: isCurrent ? state.hasMore : false,
+    loading: isCurrent ? state.loading : Boolean(normalizedAgentId),
+    error: isCurrent ? state.error : undefined,
+    refresh,
+    loadOlder,
+  }
+}
 
 async function loadTrajectoryEventDetailBundle(
-  sessionView: SessionViewService | undefined,
+  fetchDetail: ((seq: number) => Promise<SessionEvent | null>) | undefined,
+  fetchRequest: ((seq: number) => Promise<{ messages: DerivedMessage[]; toolsTokens: number }>) | undefined,
   agentId: string | null,
   selectedSeq: number,
   isCancelled: () => boolean,
@@ -176,16 +476,16 @@ async function loadTrajectoryEventDetailBundle(
   onError: (error: string) => void,
 ) {
   try {
-    const event = sessionView
-      ? await sessionView.fetchEventDetail(selectedSeq)
+    const event = fetchDetail
+      ? await fetchDetail(selectedSeq)
       : agentId
         ? await loadEventDetail(agentId, selectedSeq)
         : null
     if (isCancelled()) return
     onEvent(event)
     if (event?.type === 'assistant/message') {
-      const request = sessionView
-        ? await sessionView.fetchEventRequest(selectedSeq)
+      const request = fetchRequest
+        ? await fetchRequest(selectedSeq)
         : agentId
           ? await loadEventRequest(agentId, selectedSeq)
           : { messages: [], toolsTokens: 0 }
@@ -196,16 +496,32 @@ async function loadTrajectoryEventDetailBundle(
   }
 }
 
-export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
+export interface TrajectoryPanelProps {
+  agentId: string | null
+  rows: TrajectoryRow[]
+  focusCallId?: string | null
+  trajectoryHasMore: boolean
+  trajectoryLoading: boolean
+  error?: string
+  onLoadOlder?: () => Promise<unknown> | void
+  onRefresh?: () => Promise<unknown> | void
+  fetchEventDetail?: (seq: number) => Promise<SessionEvent | null>
+  fetchEventRequest?: (seq: number) => Promise<{ messages: DerivedMessage[]; toolsTokens: number }>
+}
+
+export const TrajectoryPanel = memo(function TrajectoryPanel({
+  agentId,
+  rows,
+  focusCallId = null,
+  trajectoryHasMore,
+  trajectoryLoading,
+  error,
+  onLoadOlder,
+  onRefresh,
+  fetchEventDetail,
+  fetchEventRequest,
+}: TrajectoryPanelProps) {
   const t = useT(CHAT_I18N_NS)
-  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
-  const sessionView = props.sessionView as SessionViewService | undefined
-  const sessionSource = sessionView ?? useSessionView
-  const rows = useSessionViewValue(sessionSource, (state) => state.trajectory)
-  const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const trajectoryHasMore = useSessionViewValue(sessionSource, (state) => state.trajectoryHasMore)
-  const trajectoryLoading = useSessionViewValue(sessionSource, (state) => state.trajectoryLoading)
 
   const [viewMode, setViewMode] = useState<TrajectoryViewMode>('waterfall')
   const [filter, setFilter] = useState<WaterfallFilter>('all')
@@ -227,13 +543,25 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const rawGroups = useMemo(() => groupRowsByTurn(rows), [rows])
   const cumulative = useMemo(() => sumTrajectoryRowUsage(rows), [rows])
 
-  const selectedSeq = selected?.activeSeq ?? null
+  const activeSelected = selected && selected.agentId === agentId ? selected : null
+  const selectedSeq = activeSelected?.activeSeq ?? null
 
   // 自动滚动到最新：当轨迹更新且用户靠近底部时，滚动到最新部分
   const listRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
+  const prevAgentIdRef = useRef(agentId)
 
   useEffect(() => {
+    if (prevAgentIdRef.current !== agentId) {
+      prevAgentIdRef.current = agentId
+      setSelected(null)
+      setDetailEvent(null)
+      setDetailRequest(null)
+      setDetailError(undefined)
+      setDetailLoading(false)
+      setCollapsedTurns({})
+      setCollapsedSteps({})
+    }
     stickToBottomRef.current = true
   }, [agentId])
 
@@ -273,6 +601,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
           setCollapsedSteps((prev) => (prev[stepKey] ? { ...prev, [stepKey]: false } : prev))
         }
         setSelected({
+          agentId,
           spanId: span.id,
           title: span.title,
           callSeq: span.callSeq,
@@ -285,7 +614,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
       }
     }
     document.getElementById(`traj-call-${focusCallId}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }, [focusCallId, waterfall.turns])
+  }, [agentId, focusCallId, waterfall.turns])
 
   const selectedRowKey = useMemo(() => {
     if (selectedSeq == null) return null
@@ -312,7 +641,8 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     void runWithFinally(
       () =>
         loadTrajectoryEventDetailBundle(
-          sessionView,
+          fetchEventDetail,
+          fetchEventRequest,
           agentId,
           selectedSeq,
           () => cancelled,
@@ -327,12 +657,13 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return () => {
       cancelled = true
     }
-  }, [selectedSeq, selectedRowKey, agentId, sessionView])
+  }, [selectedSeq, selectedRowKey, agentId, fetchEventDetail, fetchEventRequest])
 
   const openSpanDetail = (span: WaterfallSpan) => {
     const initialSeq =
       span.status === 'error' && span.resultSeq != null ? span.resultSeq : span.primarySeq
     setSelected({
+      agentId,
       spanId: span.id,
       title: span.kind === 'tool' ? span.title : spanKindBadgeLabel(span, t),
       callSeq: span.callSeq,
@@ -345,6 +676,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
 
   const openRawRowDetail = (row: TrajectoryRow) => {
     setSelected({
+      agentId,
       activeSeq: row.seq,
       title: row.type,
     })
@@ -367,6 +699,24 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     )
   }
 
+  if (!rows.length && error && !trajectoryLoading) {
+    return (
+      <div className="traj-empty" data-testid="traj-error">
+        <p className="traj-empty-title">{error}</p>
+        {onRefresh ? (
+          <button
+            type="button"
+            className="traj-mode-btn"
+            data-testid="traj-retry"
+            onClick={() => void onRefresh()}
+          >
+            {t('traj.refresh')}
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+
   const filterItems: Array<{ key: WaterfallFilter; label: string; count?: number; isDanger?: boolean }> = [
     { key: 'all', label: t('traj.filter.all') },
     { key: 'tools', label: t('traj.filter.tools'), count: waterfall.totalTools || undefined },
@@ -382,7 +732,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const renderSpanRow = (span: WaterfallSpan, indented: boolean) => {
     const isFocused =
       Boolean(focusCallId && span.callId === focusCallId) ||
-      (selected?.spanId ? selected.spanId === span.id : selectedSeq === span.primarySeq)
+      (activeSelected?.spanId ? activeSelected.spanId === span.id : selectedSeq === span.primarySeq)
     const badgeLabel = spanKindBadgeLabel(span, t)
     const showSubtitle = Boolean(span.subtitle && span.subtitle !== badgeLabel)
     return (
@@ -476,7 +826,10 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   }
 
   return (
-    <div className={`traj-root${selectedSeq != null ? ' traj-root-split' : ''}${!rows.length ? ' traj-root-empty' : ''}`}>
+    <div
+      className={`traj-root${selectedSeq != null ? ' traj-root-split' : ''}${!rows.length ? ' traj-root-empty' : ''}`}
+      data-traj-agent-id={agentId}
+    >
       <div className="traj-pane">
         <div className="traj-meta">
           {trajectoryHasMore ? (
@@ -485,10 +838,24 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
               className="traj-meta-earlier"
               title={t('traj.loadEarlierTurns')}
               aria-label={t('traj.loadEarlierTurns')}
-              disabled={trajectoryLoading || !sessionView}
-              onClick={() => void sessionView?.loadOlderTrajectory()}
+              disabled={trajectoryLoading || !onLoadOlder}
+              onClick={() => void onLoadOlder?.()}
             >
               <ArrowUpIcon aria-hidden className="size-3" />
+            </button>
+          ) : null}
+
+          {onRefresh ? (
+            <button
+              type="button"
+              className="traj-meta-earlier"
+              data-testid="traj-refresh"
+              title={t('traj.refresh')}
+              aria-label={t('traj.refresh')}
+              disabled={trajectoryLoading}
+              onClick={() => void onRefresh()}
+            >
+              <ArrowPathIcon aria-hidden className={`size-3${trajectoryLoading ? ' animate-spin' : ''}`} />
             </button>
           ) : null}
 
@@ -715,45 +1082,45 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
             <div className="traj-detail-head-main">
               <div className="traj-detail-title-row">
                 <span className="traj-detail-title">
-                  {selected?.title ? `${selected.title} · #${selectedSeq}` : `#${selectedSeq}`}
+                  {activeSelected?.title ? `${activeSelected.title} · #${selectedSeq}` : `#${selectedSeq}`}
                 </span>
-                {selected?.durationMs !== undefined ? (
-                  <span className="traj-detail-dur">{formatDurationMs(selected.durationMs)}</span>
+                {activeSelected?.durationMs !== undefined ? (
+                  <span className="traj-detail-dur">{formatDurationMs(activeSelected.durationMs)}</span>
                 ) : null}
-                {selected?.status === 'error' ? (
+                {activeSelected?.status === 'error' ? (
                   <span className="traj-wf-status-pill is-error">{t('traj.status.error')}</span>
-                ) : selected?.status === 'pending' ? (
+                ) : activeSelected?.status === 'pending' ? (
                   <span className="traj-wf-status-pill is-pending">{t('traj.status.pending')}</span>
                 ) : null}
               </div>
               <div className="traj-detail-type">{detailEvent?.type ?? (detailLoading ? 'loading…' : '—')}</div>
-              {selected?.callSeq != null && selected?.resultSeq != null ? (
+              {activeSelected?.callSeq != null && activeSelected?.resultSeq != null ? (
                 <div className="traj-detail-switcher" role="tablist" aria-label="Tool span events">
                   <button
                     type="button"
                     role="tab"
                     data-testid="traj-detail-tab-call"
-                    aria-selected={selected.activeSeq === selected.callSeq}
-                    className={`traj-detail-switch-btn${selected.activeSeq === selected.callSeq ? ' is-active' : ''}`}
+                    aria-selected={activeSelected.activeSeq === activeSelected.callSeq}
+                    className={`traj-detail-switch-btn${activeSelected.activeSeq === activeSelected.callSeq ? ' is-active' : ''}`}
                     onClick={() =>
                       setSelected((prev) => (prev && prev.callSeq != null ? { ...prev, activeSeq: prev.callSeq } : prev))
                     }
                   >
-                    {t('traj.detail.call')} #{selected.callSeq}
+                    {t('traj.detail.call')} #{activeSelected.callSeq}
                   </button>
                   <button
                     type="button"
                     role="tab"
                     data-testid="traj-detail-tab-result"
-                    aria-selected={selected.activeSeq === selected.resultSeq}
-                    className={`traj-detail-switch-btn${selected.activeSeq === selected.resultSeq ? ' is-active' : ''}`}
+                    aria-selected={activeSelected.activeSeq === activeSelected.resultSeq}
+                    className={`traj-detail-switch-btn${activeSelected.activeSeq === activeSelected.resultSeq ? ' is-active' : ''}`}
                     onClick={() =>
                       setSelected((prev) =>
                         prev && prev.resultSeq != null ? { ...prev, activeSeq: prev.resultSeq } : prev,
                       )
                     }
                   >
-                    {t('traj.detail.result')} #{selected.resultSeq}
+                    {t('traj.detail.result')} #{activeSelected.resultSeq}
                   </button>
                 </div>
               ) : null}
@@ -771,6 +1138,94 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
       ) : null}
     </div>
   )
+})
+
+export const ScopedTrajectoryView = memo(function ScopedTrajectoryView({
+  targetAgentId,
+  snapshot,
+}: {
+  targetAgentId: string | null | undefined
+  snapshot?: TrajectorySnapshotBus
+}) {
+  const scoped = useScopedTrajectory(targetAgentId, { snapshot })
+  return (
+    <TrajectoryPanel
+      agentId={scoped.agentId}
+      rows={scoped.rows}
+      trajectoryHasMore={scoped.hasMore}
+      trajectoryLoading={scoped.loading}
+      error={scoped.error}
+      onLoadOlder={scoped.loadOlder}
+      onRefresh={scoped.refresh}
+    />
+  )
+})
+
+const SessionTrajectoryView = memo(function SessionTrajectoryView(props: SlotProps) {
+  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
+  const sessionView = props.sessionView as SessionViewService | undefined
+  const sessionSource = sessionView ?? useSessionView
+  const rows = useSessionViewValue(sessionSource, (state) => state.trajectory)
+  const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const trajectoryHasMore = useSessionViewValue(sessionSource, (state) => state.trajectoryHasMore)
+  const trajectoryLoading = useSessionViewValue(sessionSource, (state) => state.trajectoryLoading)
+
+  const onLoadOlder = useMemo(
+    () =>
+      typeof sessionView?.loadOlderTrajectory === 'function'
+        ? () => sessionView.loadOlderTrajectory()
+        : undefined,
+    [sessionView],
+  )
+  const onRefresh = useMemo(
+    () =>
+      typeof sessionView?.refreshTrajectoryIndex === 'function'
+        ? () => sessionView.refreshTrajectoryIndex()
+        : undefined,
+    [sessionView],
+  )
+  const fetchEventDetail = useMemo(
+    () =>
+      typeof sessionView?.fetchEventDetail === 'function'
+        ? (seq: number) => sessionView.fetchEventDetail(seq)
+        : undefined,
+    [sessionView],
+  )
+  const fetchEventRequest = useMemo(
+    () =>
+      typeof sessionView?.fetchEventRequest === 'function'
+        ? (seq: number) => sessionView.fetchEventRequest(seq)
+        : undefined,
+    [sessionView],
+  )
+
+  return (
+    <TrajectoryPanel
+      agentId={agentId}
+      rows={rows}
+      focusCallId={focusCallId}
+      trajectoryHasMore={trajectoryHasMore}
+      trajectoryLoading={trajectoryLoading}
+      onLoadOlder={onLoadOlder}
+      onRefresh={onRefresh}
+      fetchEventDetail={fetchEventDetail}
+      fetchEventRequest={fetchEventRequest}
+    />
+  )
+})
+
+export type TrajectoryViewProps = SlotProps & {
+  /** 指定目标 agentId 时走完全隔离的独立轨迹状态，绝不读取或覆盖左侧主代理 sessionView.state.trajectory。 */
+  targetAgentId?: string | null
+  snapshot?: TrajectorySnapshotBus
+}
+
+export const TrajectoryView = memo(function TrajectoryView(props: TrajectoryViewProps) {
+  if (props.targetAgentId !== undefined) {
+    return <ScopedTrajectoryView targetAgentId={props.targetAgentId} snapshot={props.snapshot} />
+  }
+  return <SessionTrajectoryView {...props} />
 })
 
 /** 折叠的 step（原始模式）：隐藏 step/start 之后到对应 step/end（含）之间的行，start 行本身保留。 */

@@ -128,16 +128,17 @@ export function apply(ctx: Context) {
     let chatView: { dispose: () => void } | undefined
     void import('./sessions-chrome.tsx').then((mod) => {
       if (disposed) return
+      const snapshot = ctx.get('snapshot') as
+        | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+        | undefined
       const renderAgentChat = (props: FsContentProps) =>
         createElement(mod.SessionRecordChat, {
           ...props,
           sessionView: view,
           slots: ctx.slots,
-          snapshot: ctx.get('snapshot') as
-            | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
-            | undefined,
+          snapshot,
         })
-      sessions = ui.decorate('/agents', { ...mod.sessionsChrome(), Content: renderAgentChat })
+      sessions = ui.decorate('/agents', { ...mod.sessionsChrome({ snapshot }), Content: renderAgentChat })
       chatView = ui.registerContentView('/agents', {
         id: 'chat',
         label: mod.chatViewLabel(),

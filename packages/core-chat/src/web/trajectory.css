@@ -32,6 +32,21 @@
   border-top: var(--biu-stroke-width) solid var(--biu-color-border);
 }
 
+/* 代理详情「轨迹」Tab 窄容器下详情改上下堆叠 */
+@container sessions-traj (max-width: 720px) {
+  .traj-root-split {
+    flex-direction: column;
+  }
+
+  .traj-detail {
+    width: 100%;
+    min-width: 0;
+    max-height: 44%;
+    border-left: 0;
+    border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  }
+}
+
 /* 点击 Step/Turn 弹出的轨迹详情 Modal */
 .usage-modal-mask {
   position: fixed;

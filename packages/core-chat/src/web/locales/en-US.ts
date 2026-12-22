@@ -345,6 +345,9 @@ export const enUS = {
   // Trajectory
   'traj.tabLabel': 'Trajectory',
   'traj.tabDescription': 'Inspect runtime events, tool calls, and request details for this agent',
+  'traj.refresh': 'Refresh trajectory',
+  'traj.loadFailed': 'Failed to load trajectory: {status}',
+  'traj.loadOlderFailed': 'Failed to load older trajectory: {status}',
   'traj.loadEventFailed': 'Failed to load event: {status}',
   'traj.loadRequestFailed': 'Failed to load request: {status}',
   'traj.noSessionTitle': 'No agent selected',
