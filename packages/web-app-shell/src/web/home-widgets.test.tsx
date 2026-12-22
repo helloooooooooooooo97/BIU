@@ -232,6 +232,13 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
     /\.workbench-home\.has-backdrop-image\s+\.workbench-home-shortcut:hover,\s*\.workbench-home\.has-backdrop-image\s+\.workbench-home-shortcut:focus-visible\s*\{[^}]*background:\s*var\(--biu-color-bg-hover\);/s,
   )
   expect(css).toMatch(/\.workbench-home-shortcut-group-dot\.is-tone-public\s*\{[^}]*background:\s*var\(--biu-color-ink-orange\);/s)
+  expect(css).toMatch(
+    /\.workbench-home-shortcut-groups\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*quick-access;/s,
+  )
+  expect(css).toMatch(
+    /@container quick-access \(max-width:\s*1199px\)\s*\{[\s\S]*?\.workbench-home-shortcut-groups-row\s*\{[^}]*flex-direction:\s*column;[\s\S]*?\.workbench-home-shortcut-group\s*\{[^}]*flex:\s*none;[\s\S]*?\.workbench-home-shortcuts\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*132px\),\s*1fr\)\);/s,
+  )
+  expect(css).not.toMatch(/@container \(max-width:\s*680px\)\s*\{[\s\S]*?\.workbench-home-shortcuts\s*\{/s)
   expect(css).toMatch(/\.workbench-home-recent-card\s*\{[^}]*border:\s*0;/s)
   expect(css).not.toMatch(/\.workbench-home-recent-card:hover\s*\{[^}]*border-color:/s)
   expect(css).not.toMatch(/\.workbench-home-recent-card\.is-new\s*\{[^}]*border-style:/s)
