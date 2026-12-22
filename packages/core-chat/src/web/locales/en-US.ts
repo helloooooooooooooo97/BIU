@@ -7,6 +7,7 @@ export const enUS = {
   'dock.sessionControls': 'Agent controls',
   'dock.collapseSession': 'Collapse agent',
   'dock.viewSession': 'View agent',
+  'dock.scrollToBottom': 'Scroll to bottom',
   'approval.pending': 'Pending approval',
   'approval.title': 'Approval · {name}',
   'approval.allow': 'Allow',

@@ -39,7 +39,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   scrollEpoch?: number
   stickToBottomRef?: RefObject<boolean>
   pending?: boolean
-  virtualScrollToRef?: { current: ((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto' }) => void) | null }
+  virtualScrollToRef?: { current: ((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto'; behavior?: 'auto' | 'smooth' }) => void) | null }
 }) {
   const [detailsOpenByReply, setDetailsOpenByReply] = useState<Record<string, boolean>>({})
 

@@ -33,6 +33,14 @@ import {
   streamingTailLength,
   type FollowHintsCache,
 } from './scroll-helpers.ts'
+import {
+  CHAT_SCROLL_BOTTOM_HIDE_PX,
+  nextAwayFromBottom,
+  prefersReducedMotion,
+  registerChatScrollToBottom,
+  scrollElementToBottom,
+  setChatScrollAway,
+} from './scroll-bottom-store.ts'
 
 export function useThreadScroll({
   agentId,
@@ -69,8 +77,11 @@ export function useThreadScroll({
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLElement | null>(null)
-  const virtualScrollToRef = useRef<((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto' }) => void) | null>(null)
+  const virtualScrollToRef = useRef<((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto'; behavior?: 'auto' | 'smooth' }) => void) | null>(null)
   const stickToBottomRef = useRef(true)
+  const awayFromBottomRef = useRef(false)
+  const scrollingToBottomRef = useRef(false)
+  const scrollToBottomTimerRef = useRef<number | null>(null)
   const followedUserRef = useRef('')
   const followAnchorRef = useRef<string | null>(null)
   const followHintsCacheRef = useRef<FollowHintsCache | null>(null)
@@ -144,23 +155,100 @@ export function useThreadScroll({
     }
   }, [agentId, hasNodes, forceVirtualize, setHasMeasuredViewport])
 
+  const clearScrollToBottomGuard = useCallback(() => {
+    scrollingToBottomRef.current = false
+    if (scrollToBottomTimerRef.current != null) {
+      window.clearTimeout(scrollToBottomTimerRef.current)
+      scrollToBottomTimerRef.current = null
+    }
+  }, [])
+
+  const updateAwayFromBottom = useCallback((next: boolean) => {
+    if (awayFromBottomRef.current === next) return
+    awayFromBottomRef.current = next
+    setChatScrollAway(next)
+  }, [])
+
+  const syncAwayFromBottom = useCallback(
+    (distanceFromBottom: number, scrollingUp = false) => {
+      if (scrollingToBottomRef.current) {
+        if (scrollingUp || distanceFromBottom <= CHAT_SCROLL_BOTTOM_HIDE_PX) {
+          clearScrollToBottomGuard()
+        } else {
+          return
+        }
+      }
+      const next = nextAwayFromBottom({
+        away: awayFromBottomRef.current,
+        distanceFromBottom,
+      })
+      updateAwayFromBottom(next)
+    },
+    [clearScrollToBottomGuard, updateAwayFromBottom],
+  )
+
+  const scrollToBottom = useCallback(() => {
+    const parent = scrollRef.current
+    if (!parent) return
+    const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+    stickToBottomRef.current = true
+    followAnchorRef.current = null
+    clearScrollToBottomGuard()
+    if (behavior === 'smooth') {
+      scrollingToBottomRef.current = true
+      scrollToBottomTimerRef.current = window.setTimeout(() => {
+        scrollingToBottomRef.current = false
+        scrollToBottomTimerRef.current = null
+        const el = scrollRef.current
+        if (el) {
+          updateAwayFromBottom(
+            nextAwayFromBottom({
+              away: awayFromBottomRef.current,
+              distanceFromBottom: distanceFromChatBottom(el),
+            }),
+          )
+        }
+      }, 1200)
+    }
+    updateAwayFromBottom(false)
+    if (virtualScrollToRef.current && turnsRef.current.length > 0) {
+      virtualScrollToRef.current(turnsRef.current.length - 1, { align: 'end', behavior })
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          const el = scrollRef.current
+          if (!el || !stickToBottomRef.current) return
+          scrollElementToBottom(el, behavior)
+        })
+      }
+    } else {
+      scrollElementToBottom(parent, behavior)
+    }
+  }, [clearScrollToBottomGuard, updateAwayFromBottom])
+
+  useEffect(() => registerChatScrollToBottom(scrollToBottom), [scrollToBottom])
+
+  useEffect(() => () => clearScrollToBottomGuard(), [clearScrollToBottomGuard])
+
   useLayoutEffect(() => {
     const parent = scrollRef.current
     if (!parent) return
     const syncViewport = () => {
       cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
       setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
+      syncAwayFromBottom(distanceFromChatBottom(parent))
     }
     syncViewport()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(syncViewport)
     ro.observe(parent)
     return () => ro.disconnect()
-  }, [scrollEpoch, forceVirtualize, setHasMeasuredViewport])
+  }, [scrollEpoch, forceVirtualize, setHasMeasuredViewport, syncAwayFromBottom])
 
   useLayoutEffect(() => {
     const mem = recalledChatScroll(agentId)
     stickToBottomRef.current = !mem || mem.kind === 'bottom'
+    clearScrollToBottomGuard()
+    updateAwayFromBottom(false)
     restoredForRef.current = null
     prependHeightRef.current = 0
     previousRevealStartRef.current = revealStart
@@ -169,7 +257,7 @@ export function useThreadScroll({
     followedUserRef.current = ''
     followAnchorRef.current = null
     followHintsCacheRef.current = null
-  }, [agentId])
+  }, [agentId, clearScrollToBottomGuard, updateAwayFromBottom])
 
   useEffect(() => {
     return () => {
@@ -250,23 +338,27 @@ export function useThreadScroll({
 
     let lastTop = parent.scrollTop
     const releaseFollow = () => {
+      clearScrollToBottomGuard()
       stickToBottomRef.current = false
       followAnchorRef.current = null
     }
     const applyStick = (scrollingUp: boolean) => {
       const was = stickToBottomRef.current
+      const dist = distanceFromChatBottom(parent)
       const next = nextStickToLatest({
         stuck: was,
-        distanceFromBottom: distanceFromChatBottom(parent),
+        distanceFromBottom: dist,
         scrollTop: parent.scrollTop,
         scrollingUp,
       })
       if (!next || (!was && next)) followAnchorRef.current = null
       stickToBottomRef.current = next
+      syncAwayFromBottom(dist, scrollingUp)
     }
     const onScroll = () => {
       if (adjustingScrollRef.current) {
         lastTop = parent.scrollTop
+        syncAwayFromBottom(distanceFromChatBottom(parent))
         maybePrefetchOlder()
         return
       }
@@ -317,7 +409,7 @@ export function useThreadScroll({
       parent.removeEventListener('touchstart', onTouchStart)
       parent.removeEventListener('touchmove', onTouchMove)
     }
-  }, [agentId, scrollEpoch, hasMoreOlder, loadingOlder, sessionView])
+  }, [agentId, scrollEpoch, hasMoreOlder, loadingOlder, sessionView, clearScrollToBottomGuard, syncAwayFromBottom])
 
   useEffect(() => {
     const root = rootRef.current
@@ -424,5 +516,6 @@ export function useThreadScroll({
     scrollEpoch,
     stickToBottomRef,
     virtualScrollToRef,
+    scrollToBottom,
   }
 }
