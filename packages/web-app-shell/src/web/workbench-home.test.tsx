@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerHomeWidget, unregisterHomeWidget } from './home-widgets.ts'
 import { setNoticesUnreadCount } from './notice-open.ts'
-import { clearRecentVisits, resetRecentVisitsCache } from './recent-visits.ts'
+import { clearRecentVisits, recordRecentVisit, resetRecentVisitsCache } from './recent-visits.ts'
 import { WorkbenchDirectoryView, WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
@@ -938,6 +938,137 @@ test('最近更新 includes non-excluded collections from /data while filtering 
       starredRecords: [{ path: '/tasks', recordId: 't-1', label: '首页重构', emoji: '📋' }],
     })
   } finally {
+    window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
+})
+
+test('renders 最近访问 widget above 最近更新 ordered by visitedAt with banner hydration, open, star, hide, and clear', async () => {
+  const revealed: Array<Record<string, unknown>> = []
+  const starredPosts: Array<Record<string, unknown>> = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/account/starred')) {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        starredPosts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({ workspaceId: 'ws-1', starredRecords: [], starredViews: [], pinnedAgents: [] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fpages') && url.includes('p-visit-old')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'p-visit-old',
+              title: '产品路线图',
+              emoji: '🗺️',
+              banner: { kind: 'image', url: '/api/db/file/roadmap.png', positionY: 35 },
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    // 1. Empty state renders friendly hint and sits directly above 最近更新
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={() => {}}
+      />,
+    )
+    const canvas = view.getByTestId('workbench-home-canvas')
+    const slots = [...canvas.querySelectorAll('[data-widget-id]')].map((el) => el.getAttribute('data-widget-id'))
+    expect(slots[0]).toBe('recent-visits')
+    expect(slots[1]).toBe('recently-visited')
+    expect(view.getByTestId('workbench-home-recent-visits-empty').textContent).toContain('暂无最近访问的页面')
+    expect(view.queryByTestId('workbench-home-recent-visits-widget-clear')).toBeNull()
+
+    // 2. Populating recent visits orders strictly by visitedAt desc
+    recordRecentVisit({
+      collection: '/pages',
+      recordId: 'p-visit-old',
+      title: '产品路线图',
+      emoji: '🗺️',
+      collectionLabel: '页面',
+      visitedAt: 1000,
+    })
+    recordRecentVisit({
+      collection: '/tags',
+      recordId: 'tag-visit-new',
+      title: '用户增长',
+      emoji: '📈',
+      collectionLabel: '标签',
+      visitedAt: 5000,
+    })
+
+    await waitFor(() => {
+      const widget = view.getByTestId('workbench-home-recent-visits-widget')
+      const cards = [...widget.querySelectorAll('[data-testid^="workbench-home-visited-"]')].filter(
+        (el) => !el.getAttribute('data-testid')?.includes('-star-'),
+      )
+      expect(cards.map((el) => el.getAttribute('data-testid'))).toEqual([
+        'workbench-home-visited-record-tag-visit-new',
+        'workbench-home-visited-page-p-visit-old',
+      ])
+      const pageCard = view.getByTestId('workbench-home-visited-page-p-visit-old')
+      expect(pageCard.querySelector('img.workbench-home-recent-cover-img')?.getAttribute('src')).toBe(
+        '/api/db/file/roadmap.png',
+      )
+    })
+
+    // 3. Clicking the older card opens it and moves it to the front
+    fireEvent.click(view.getByTestId('workbench-home-visited-page-p-visit-old'))
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-visit-old', unique: true })
+    await waitFor(() => {
+      const widget = view.getByTestId('workbench-home-recent-visits-widget')
+      const cards = [...widget.querySelectorAll('[data-testid^="workbench-home-visited-"]')].filter(
+        (el) => !el.getAttribute('data-testid')?.includes('-star-'),
+      )
+      expect(cards[0]?.getAttribute('data-testid')).toBe('workbench-home-visited-page-p-visit-old')
+    })
+
+    // 4. Starring persists to /api/account/starred
+    fireEvent.click(view.getByTestId('workbench-home-visited-star-record-tag-visit-new'))
+    await waitFor(() => {
+      expect(starredPosts.at(-1)).toEqual({
+        starredRecords: [{ path: '/tags', recordId: 'tag-visit-new', label: '用户增长', emoji: '📈' }],
+      })
+    })
+
+    // 5. Widget can be hidden and re-added via Widget Library
+    fireEvent.click(view.getByTestId('workbench-home-widgets-toggle'))
+    fireEvent.click(view.getByTestId('workbench-home-widget-hide-recent-visits'))
+    expect(view.queryByTestId('workbench-home-recent-visits-widget')).toBeNull()
+    fireEvent.click(view.getByTestId('workbench-home-library-toggle-recent-visits'))
+    expect(view.getByTestId('workbench-home-recent-visits-widget')).toBeTruthy()
+
+    // 6. Clear button wipes visits and restores empty state
+    fireEvent.click(view.getByTestId('workbench-home-recent-visits-widget-clear'))
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-recent-visits-empty')).toBeTruthy()
+    })
+    expect(window.localStorage.getItem('biu:recent-visits:default')).toBeNull()
+  } finally {
+    clearRecentVisits()
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
 })

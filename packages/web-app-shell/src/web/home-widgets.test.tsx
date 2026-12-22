@@ -10,6 +10,7 @@ import {
   listHomeWidgets,
   moveHomeWidgetInLayout,
   parseHomeWidgetDndId,
+  reconcileHomeWidgetLayout,
   registerHomeWidget,
   reorderHomeWidgetLayout,
   unregisterHomeWidget,
@@ -171,6 +172,7 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
     [...canvas.querySelectorAll('[data-widget-id]')].map((el) => el.getAttribute('data-widget-id'))
 
   expect(widgetOrder()).toEqual([
+    'recent-visits',
     'recently-visited',
     'favorites',
     'quick-access',
@@ -253,6 +255,7 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   // Reset restores default order and visibility
   fireEvent.click(view.getByTestId('workbench-home-widget-reset'))
   expect(widgetOrder()).toEqual([
+    'recent-visits',
     'recently-visited',
     'favorites',
     'quick-access',
@@ -284,6 +287,29 @@ test('pure @dnd-kit layout helpers and buildHeatmapGrid compute order, streak, a
     { id: 'b', span: 1, visible: true },
     { id: 'c', span: 1, visible: true },
   ])
+
+  // Legacy saved layouts without 'recent-visits' insert it directly above 'recently-visited'
+  const visitDefs: HomeWidgetDefinition[] = [
+    { id: 'recent-visits', title: '最近访问', defaultSpan: 2, defaultVisible: true, order: 5, render: () => null },
+    { id: 'recently-visited', title: '最近更新', defaultSpan: 2, defaultVisible: true, order: 10, render: () => null },
+    { id: 'favorites', title: '我的收藏', defaultSpan: 2, defaultVisible: true, order: 20, render: () => null },
+  ]
+  const legacySaved = [
+    { id: 'favorites', span: 2 as const, visible: true },
+    { id: 'recently-visited', span: 2 as const, visible: true },
+  ]
+  expect(reconcileHomeWidgetLayout(visitDefs, legacySaved).map((x) => x.id)).toEqual([
+    'favorites',
+    'recent-visits',
+    'recently-visited',
+  ])
+  // Explicit user hide/order for 'recent-visits' is preserved
+  const customizedSaved = [
+    { id: 'favorites', span: 2 as const, visible: true },
+    { id: 'recently-visited', span: 2 as const, visible: true },
+    { id: 'recent-visits', span: 1 as const, visible: false },
+  ]
+  expect(reconcileHomeWidgetLayout(visitDefs, customizedSaved)).toEqual(customizedSaved)
 
   const now = new Date(2026, 11, 9, 12, 0, 0)
   const day = 86_400_000

@@ -52,6 +52,19 @@ export type RecentNoticeRow = {
   record: Record<string, unknown>
 }
 
+export type RecentVisitCard = {
+  key: string
+  kind: 'page' | 'record'
+  collection: string
+  collectionLabel: string
+  recordId: string
+  title: string
+  emoji?: string
+  banner?: RecentCardBanner
+  mascot?: { shape: string; color: string; eye?: number }
+  visitedAt: number
+}
+
 export type RecentVisitedCard =
   | {
       key: string

@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
 import { normalizeRecordIconValue } from '@biu/biu-ui'
 import { apiFetch } from '@biu/web-client/api-client'
@@ -17,10 +17,18 @@ import {
 import type { WorkbenchTabMeta } from '../workbench-stage-pane.tsx'
 import { getNoticesUnreadCount, subscribeNoticesUnreadCount } from '../notice-open.ts'
 import {
+  clearRecentVisits,
+  getRecentVisitsSnapshot,
+  recordRecentVisit,
+  subscribeRecentVisits,
+  type RecentVisitedEntry,
+} from '../recent-visits.ts'
+import {
   createHomePageRequest,
   fetchHomeFeedSnapshot,
   fetchHomeNoticesSummary,
   fetchStarredRecordMeta,
+  normalizeRecentCollectionPath,
 } from './helpers.ts'
 import type {
   EnrichedOffer,
@@ -31,9 +39,12 @@ import type {
   RecentNoticeRow,
   RecentPageRow,
   RecentViewRow,
+  RecentVisitCard,
   RecentVisitedCard,
   StarredRecordMeta,
 } from './types.ts'
+
+const EMPTY_RECENT_VISITS: readonly RecentVisitedEntry[] = []
 
 export interface UseHomeDataOptions {
   leafId: string
@@ -70,7 +81,14 @@ export function useHomeData({
   const [starredRecords, setStarredRecords] = useState<StarredRecordItem[]>([])
   const [pinnedAgents, setPinnedAgents] = useState<string[]>([])
   const [starredMeta, setStarredMeta] = useState<Record<string, StarredRecordMeta>>({})
+  const [recentVisitMeta, setRecentVisitMeta] = useState<Record<string, StarredRecordMeta>>({})
   const [reloadTick, setReloadTick] = useState(0)
+
+  const recentVisitEntries = useSyncExternalStore(
+    subscribeRecentVisits,
+    getRecentVisitsSnapshot,
+    () => EMPTY_RECENT_VISITS,
+  )
 
   useEffect(() => subscribeNoticesUnreadCount(setSharedUnreadNoticeCount), [])
 
@@ -167,6 +185,51 @@ export function useHomeData({
     })
     return () => ac.abort()
   }, [starredRecords, starredRecordsSig, reloadTick])
+
+  // Hydrate title, emoji, and banner for recently visited records not already in feed/starred cache
+  const missingVisitEntries = useMemo(() => {
+    if (!recentVisitEntries.length) return []
+    const pageIds = new Set(recentPages.map((page) => page.id))
+    const dataKeys = new Set(recentData.map((row) => `${row.collection}::${row.id}`))
+    const out: Array<{ collection: string; recordId: string }> = []
+    const seen = new Set<string>()
+    for (const entry of recentVisitEntries) {
+      const col = normalizeRecentCollectionPath(entry.collection) || entry.collection.trim()
+      if (!col || !entry.recordId) continue
+      const metaKey = `${col}::${entry.recordId}`
+      if (seen.has(metaKey)) continue
+      if (dataKeys.has(metaKey)) continue
+      if (col === '/pages' && pageIds.has(entry.recordId)) continue
+      if (col === '/agents' && agentBanners[entry.recordId]) continue
+      if (starredMeta[metaKey]) continue
+      seen.add(metaKey)
+      out.push({ collection: col, recordId: entry.recordId })
+    }
+    return out
+  }, [agentBanners, recentData, recentPages, recentVisitEntries, starredMeta])
+
+  const missingVisitSig = useMemo(
+    () => missingVisitEntries.map((item) => `${item.collection}\0${item.recordId}`).join('\n'),
+    [missingVisitEntries],
+  )
+  useEffect(() => {
+    if (!missingVisitEntries.length) return
+    const byPath = new Map<string, string[]>()
+    for (const item of missingVisitEntries) {
+      const ids = byPath.get(item.collection) ?? []
+      ids.push(item.recordId)
+      byPath.set(item.collection, ids)
+    }
+    const ac = new AbortController()
+    void fetchStarredRecordMeta(byPath, ac.signal).then((nextMeta) => {
+      if (!ac.signal.aborted && Object.keys(nextMeta).length) {
+        startTransition(() => {
+          setRecentVisitMeta((prev) => ({ ...prev, ...nextMeta }))
+        })
+      }
+    })
+    return () => ac.abort()
+  }, [missingVisitEntries, missingVisitSig, reloadTick])
 
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
@@ -396,31 +459,73 @@ export function useHomeData({
   )
   const pinnedAgentSet = useMemo(() => new Set(pinnedAgents), [pinnedAgents])
 
+  const toggleRecordOrAgentStar = useCallback(
+    (input: { collection: string; recordId: string; title: string; emoji?: string }) => {
+      const col = normalizeRecentCollectionPath(input.collection) || input.collection.trim()
+      if (col === '/agents') {
+        const isPinned = pinnedAgents.includes(input.recordId)
+        const isStarredAgentRecord = starredRecords.some(
+          (item) => item.path === '/agents' && item.recordId === input.recordId,
+        )
+        if (!isPinned && isStarredAgentRecord) {
+          const nextRecords = starredRecords.filter(
+            (item) => item.path !== '/agents' || item.recordId !== input.recordId,
+          )
+          setStarredRecords(nextRecords)
+          emitAppEvent('biu:starred-change', { starredRecords: nextRecords, source: 'workbench-home' })
+          void apiFetch('/api/account/starred', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ starredRecords: nextRecords }),
+          }).catch(() => undefined)
+          return
+        }
+        const next = isPinned
+          ? pinnedAgents.filter((id) => id !== input.recordId)
+          : [input.recordId, ...pinnedAgents]
+        setPinnedAgents(next)
+        emitAppEvent('biu:starred-change', { pinnedAgents: next, source: 'workbench-home' })
+        void apiFetch(`/api/agents/${encodeURIComponent(input.recordId)}/pin`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pinned: !isPinned }),
+        }).catch(() => undefined)
+        return
+      }
+      const exists = starredRecords.some(
+        (item) => item.path === col && item.recordId === input.recordId,
+      )
+      const next = exists
+        ? starredRecords.filter((item) => item.path !== col || item.recordId !== input.recordId)
+        : [
+            {
+              path: col,
+              recordId: input.recordId,
+              label: input.title,
+              ...(input.emoji ? { emoji: input.emoji } : {}),
+            },
+            ...starredRecords,
+          ]
+      setStarredRecords(next)
+      emitAppEvent('biu:starred-change', { starredRecords: next, source: 'workbench-home' })
+      void apiFetch('/api/account/starred', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ starredRecords: next }),
+      }).catch(() => undefined)
+    },
+    [pinnedAgents, starredRecords],
+  )
+
   const handleToggleRecentCardStar = useCallback(
     (card: RecentVisitedCard) => {
       if (card.kind === 'page' || card.kind === 'record') {
-        const collectionPath = card.kind === 'page' ? '/pages' : card.collection
-        const exists = starredRecords.some(
-          (item) => item.path === collectionPath && item.recordId === card.id,
-        )
-        const next = exists
-          ? starredRecords.filter((item) => item.path !== collectionPath || item.recordId !== card.id)
-          : [
-              {
-                path: collectionPath,
-                recordId: card.id,
-                label: card.title,
-                ...(card.emoji ? { emoji: card.emoji } : {}),
-              },
-              ...starredRecords,
-            ]
-        setStarredRecords(next)
-        emitAppEvent('biu:starred-change', { starredRecords: next, source: 'workbench-home' })
-        void apiFetch('/api/account/starred', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ starredRecords: next }),
-        }).catch(() => undefined)
+        toggleRecordOrAgentStar({
+          collection: card.kind === 'page' ? '/pages' : card.collection,
+          recordId: card.id,
+          title: card.title,
+          emoji: card.emoji,
+        })
         return
       }
       if (card.kind === 'view') {
@@ -437,34 +542,99 @@ export function useHomeData({
         }).catch(() => undefined)
         return
       }
-      const isPinned = pinnedAgents.includes(card.id)
-      const isStarredAgentRecord = starredRecords.some(
-        (item) => item.path === '/agents' && item.recordId === card.id,
-      )
-      if (!isPinned && isStarredAgentRecord) {
-        const nextRecords = starredRecords.filter(
-          (item) => item.path !== '/agents' || item.recordId !== card.id,
-        )
-        setStarredRecords(nextRecords)
-        emitAppEvent('biu:starred-change', { starredRecords: nextRecords, source: 'workbench-home' })
-        void apiFetch('/api/account/starred', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ starredRecords: nextRecords }),
-        }).catch(() => undefined)
-        return
-      }
-      const next = isPinned ? pinnedAgents.filter((id) => id !== card.id) : [card.id, ...pinnedAgents]
-      setPinnedAgents(next)
-      emitAppEvent('biu:starred-change', { pinnedAgents: next, source: 'workbench-home' })
-      void apiFetch(`/api/agents/${encodeURIComponent(card.id)}/pin`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ pinned: !isPinned }),
-      }).catch(() => undefined)
+      toggleRecordOrAgentStar({
+        collection: '/agents',
+        recordId: card.id,
+        title: card.title,
+      })
     },
-    [pinnedAgents, starredRecords, starredViews],
+    [starredViews, toggleRecordOrAgentStar],
   )
+
+  const handleToggleRecentVisitStar = useCallback(
+    (card: RecentVisitCard) => {
+      toggleRecordOrAgentStar({
+        collection: card.collection,
+        recordId: card.recordId,
+        title: card.title,
+        emoji: card.emoji,
+      })
+    },
+    [toggleRecordOrAgentStar],
+  )
+
+  const recentVisitCards = useMemo<RecentVisitCard[]>(() => {
+    if (!recentVisitEntries.length) return []
+    const pageById = new Map(recentPages.map((page) => [page.id, page]))
+    const dataByKey = new Map(recentData.map((row) => [`${row.collection}::${row.id}`, row]))
+    const sessionById = new Map(sessions.map((session) => [session.id, session]))
+    const out: RecentVisitCard[] = []
+    for (const entry of recentVisitEntries) {
+      const col = normalizeRecentCollectionPath(entry.collection) || entry.collection.trim()
+      if (!col || !entry.recordId) continue
+      const metaKey = `${col}::${entry.recordId}`
+      const meta = recentVisitMeta[metaKey] ?? starredMeta[metaKey]
+      const dataHit = dataByKey.get(metaKey)
+      const pageHit = col === '/pages' ? pageById.get(entry.recordId) : undefined
+      const sessionHit = col === '/agents' ? sessionById.get(entry.recordId) : undefined
+      const rawTitle =
+        meta?.title ||
+        pageHit?.title ||
+        dataHit?.title ||
+        sessionHit?.title ||
+        entry.title
+      const title =
+        col === '/agents' && sessionHit
+          ? localizeSessionMascotTitle(rawTitle, sessionHit.mascot, locale) || rawTitle
+          : rawTitle === '未命名页面'
+            ? t('workbench.home.unnamedPage')
+            : rawTitle === '未命名'
+              ? t('workbench.home.unnamed')
+              : rawTitle
+      const emoji =
+        meta?.emoji ||
+        pageHit?.emoji ||
+        dataHit?.emoji ||
+        normalizeRecordIconValue(entry.emoji) ||
+        undefined
+      const banner =
+        meta?.banner ||
+        pageHit?.banner ||
+        dataHit?.banner ||
+        (col === '/agents' ? agentBanners[entry.recordId] : undefined)
+      out.push({
+        key: `${col}/${entry.recordId}`,
+        kind: col === '/pages' ? 'page' : 'record',
+        collection: col,
+        collectionLabel:
+          collectionLabelByPath.get(col) ||
+          entry.collectionLabel ||
+          dataHit?.collectionLabel ||
+          col.replace(/^\/+/, '') ||
+          t('workbench.home.recordFallback'),
+        recordId: entry.recordId,
+        title,
+        ...(emoji ? { emoji } : {}),
+        ...(banner ? { banner } : {}),
+        ...(sessionHit?.mascot ? { mascot: sessionHit.mascot } : {}),
+        visitedAt: entry.visitedAt,
+      })
+    }
+    return out
+      .sort((a, b) => b.visitedAt - a.visitedAt || a.key.localeCompare(b.key))
+      .slice(0, 12)
+  }, [
+    agentBanners,
+    collectionLabelByPath,
+    locale,
+    recentData,
+    recentPages,
+    recentVisitEntries,
+    recentVisitMeta,
+    sessions,
+    starredMeta,
+    t,
+  ])
 
   // 最近更新收录全空间记录（排除 agent / member / channel 等集合）；当 /data 不可用时回退到页面列表。
   const recentVisited = useMemo<RecentVisitedCard[]>(() => {
@@ -587,6 +757,25 @@ export function useHomeData({
     void handleCreatePage()
   }, [handleCreatePage])
 
+  const handleOpenRecentVisitCard = useCallback((card: RecentVisitCard) => {
+    recordRecentVisit({
+      collection: card.collection,
+      recordId: card.recordId,
+      title: card.title,
+      emoji: card.emoji,
+      collectionLabel: card.collectionLabel,
+    })
+    emitAppEvent('biu:inspector-reveal', {
+      collection: card.collection,
+      recordId: card.recordId,
+      unique: true,
+    })
+  }, [])
+
+  const handleClearRecentVisits = useCallback(() => {
+    clearRecentVisits()
+  }, [])
+
   const handleOpenRecentCard = useCallback((card: RecentVisitedCard) => {
     if (card.kind === 'page') {
       emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: card.id, unique: true })
@@ -627,6 +816,7 @@ export function useHomeData({
     enrichedOffers,
     groupedOffers,
     favoriteCards,
+    recentVisitCards,
     recentVisited,
     starredRecordKeys,
     starredViewKeys,
@@ -638,6 +828,9 @@ export function useHomeData({
     handleCreateBlankPage,
     handleOpenFavoriteCard,
     handleUnstarFavoriteCard,
+    handleToggleRecentVisitStar,
+    handleClearRecentVisits,
+    handleOpenRecentVisitCard,
     handleToggleRecentCardStar,
     handleOpenRecentCard,
     handleOpenNotice,

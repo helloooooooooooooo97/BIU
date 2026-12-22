@@ -7,6 +7,7 @@ import {
   CpuChipIcon,
   CubeIcon,
   DocumentTextIcon,
+  EyeIcon,
   PlusIcon,
   PuzzlePieceIcon,
   SparklesIcon,
@@ -19,7 +20,7 @@ import { formatRelativeTime } from '@biu/biu-ui/time-format'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { COLLECTION_STAR_VIEW_ID } from '../workbench-nav-rail.tsx'
 import { RecentCardCover } from './visual-layers.tsx'
-import type { FavoriteCard, RecentVisitedCard } from './types.ts'
+import type { FavoriteCard, RecentVisitCard, RecentVisitedCard } from './types.ts'
 
 function renderRecentRecordFallbackIcon(collection: string) {
   switch (collection) {
@@ -43,6 +44,123 @@ function renderRecentRecordFallbackIcon(collection: string) {
       return <TableCellsIcon className="size-4 shrink-0" />
   }
 }
+
+export const RecentVisitsWidget = memo(function RecentVisitsWidget({
+  recentVisits,
+  starredRecordKeys,
+  pinnedAgentSet,
+  onOpenCard,
+  onToggleStar,
+  onClear,
+}: {
+  recentVisits: RecentVisitCard[]
+  starredRecordKeys: ReadonlySet<string>
+  pinnedAgentSet: ReadonlySet<string>
+  onOpenCard: (card: RecentVisitCard) => void
+  onToggleStar: (card: RecentVisitCard) => void
+  onClear: () => void
+}) {
+  const { t, locale } = useI18n('shell')
+  return (
+    <section
+      className="workbench-home-section"
+      aria-label={t('workbench.home.recentVisits')}
+      data-testid="workbench-home-recent-visits-widget"
+    >
+      <div className="workbench-home-section-head">
+        <span className="workbench-home-section-label">
+          <EyeIcon className="size-3.5 shrink-0" />
+          <span>{t('workbench.home.recentVisits')}</span>
+        </span>
+        {recentVisits.length ? (
+          <button
+            type="button"
+            className="workbench-home-subtle-btn"
+            data-testid="workbench-home-recent-visits-widget-clear"
+            onClick={onClear}
+          >
+            {t('workbench.home.clearRecentVisits')}
+          </button>
+        ) : null}
+      </div>
+      {recentVisits.length ? (
+        <div className="workbench-home-recent-rail">
+          {recentVisits.map((card) => {
+            const isAgent = card.collection === '/agents'
+            const coverKind: 'page' | 'record' | 'session' = isAgent ? 'session' : card.kind
+            const kindLabel = card.kind === 'page' ? t('search.scope.page') : card.collectionLabel
+            const timeText = card.visitedAt && locale ? formatRelativeTime(card.visitedAt) : ''
+            const starred = isAgent
+              ? pinnedAgentSet.has(card.recordId) || starredRecordKeys.has(`/agents\0${card.recordId}`)
+              : starredRecordKeys.has(`${card.collection}\0${card.recordId}`)
+            return (
+              <div
+                key={card.key}
+                role="button"
+                tabIndex={0}
+                className="workbench-home-recent-card workbench-home-fav-card"
+                data-testid={`workbench-home-visited-${card.kind}-${card.recordId}`}
+                data-collection={card.collection}
+                onClick={() => onOpenCard(card)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onOpenCard(card)
+                  }
+                }}
+              >
+                <RecentCardCover kind={coverKind} banner={card.banner} />
+                <button
+                  type="button"
+                  className={`workbench-home-card-star${starred ? ' is-starred' : ''}`}
+                  aria-pressed={starred}
+                  title={starred ? t('workbench.home.unstar') : t('workbench.home.star')}
+                  aria-label={
+                    starred
+                      ? t('workbench.home.unstarItem', { title: card.title })
+                      : t('workbench.home.starItem', { title: card.title })
+                  }
+                  data-testid={`workbench-home-visited-star-${card.kind}-${card.recordId}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onToggleStar(card)
+                  }}
+                >
+                  <StarIcon className="size-3.5 shrink-0" />
+                </button>
+                <div className="workbench-home-recent-body">
+                  <span className="workbench-home-recent-icon" aria-hidden>
+                    {card.emoji ? (
+                      <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
+                    ) : isAgent ? (
+                      <SidebarMascot
+                        size={20}
+                        agentId={card.recordId}
+                        identity={resolveSessionMascot(card.recordId, card.mascot)}
+                        animate={false}
+                        title=""
+                      />
+                    ) : (
+                      renderRecentRecordFallbackIcon(card.collection)
+                    )}
+                  </span>
+                  <span className="workbench-home-recent-title">{card.title}</span>
+                  <span className="workbench-home-recent-meta">
+                    {timeText ? `${kindLabel} · ${timeText}` : kindLabel}
+                  </span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="workbench-home-fav-empty" data-testid="workbench-home-recent-visits-empty">
+          <span>{t('workbench.home.recentVisitsEmpty')}</span>
+        </div>
+      )}
+    </section>
+  )
+})
 
 export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
   recentVisited,

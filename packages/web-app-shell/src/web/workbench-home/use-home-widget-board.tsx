@@ -23,6 +23,7 @@ import {
   CalendarDaysIcon,
   ClockIcon,
   DocumentTextIcon,
+  EyeIcon,
   FireIcon,
   PencilSquareIcon,
   SparklesIcon,
@@ -63,7 +64,7 @@ import {
 } from '../home-backdrop.ts'
 import type { SessionHint } from '../shell-search.tsx'
 import { preloadCachedImage } from './image-cache.ts'
-import { FavoritesWidget, RecentlyVisitedWidget } from './recent-and-favorites-widgets.tsx'
+import { FavoritesWidget, RecentVisitsWidget, RecentlyVisitedWidget } from './recent-and-favorites-widgets.tsx'
 import { slotEntryToHomeWidget, useOptionalHomeSlotEntries } from './slot-widgets.tsx'
 import {
   ActiveAgentsWidget,
@@ -116,6 +117,7 @@ export function useHomeWidgetBoard({
     enrichedOffers,
     groupedOffers,
     favoriteCards,
+    recentVisitCards,
     recentVisited,
     starredRecordKeys,
     starredViewKeys,
@@ -127,10 +129,34 @@ export function useHomeWidgetBoard({
     handleCreateBlankPage,
     handleOpenFavoriteCard,
     handleUnstarFavoriteCard,
+    handleToggleRecentVisitStar,
+    handleClearRecentVisits,
+    handleOpenRecentVisitCard,
     handleToggleRecentCardStar,
     handleOpenRecentCard,
     handleOpenNotice,
   } = data
+
+  const renderRecentVisitsWidget = useCallback(
+    () => (
+      <RecentVisitsWidget
+        recentVisits={recentVisitCards}
+        starredRecordKeys={starredRecordKeys}
+        pinnedAgentSet={pinnedAgentSet}
+        onOpenCard={handleOpenRecentVisitCard}
+        onToggleStar={handleToggleRecentVisitStar}
+        onClear={handleClearRecentVisits}
+      />
+    ),
+    [
+      handleClearRecentVisits,
+      handleOpenRecentVisitCard,
+      handleToggleRecentVisitStar,
+      pinnedAgentSet,
+      recentVisitCards,
+      starredRecordKeys,
+    ],
+  )
 
   const renderRecentlyVisitedWidget = useCallback(
     () => (
@@ -211,6 +237,20 @@ export function useHomeWidgetBoard({
 
   const builtinWidgets = useMemo<HomeWidgetDefinition[]>(
     () => [
+      {
+        id: 'recent-visits',
+        title: t('workbench.home.recentVisits'),
+        description: t('workbench.home.widgets.descRecentVisits'),
+        category: 'workspace',
+        icon: EyeIcon,
+        tone: 'emphasis',
+        defaultSpan: 2,
+        resizable: true,
+        defaultVisible: true,
+        framed: false,
+        order: 5,
+        render: renderRecentVisitsWidget,
+      },
       {
         id: 'recently-visited',
         title: t('workbench.home.recentlyVisited'),
@@ -358,6 +398,7 @@ export function useHomeWidgetBoard({
       renderFavoritesWidget,
       renderQuickAccessWidget,
       renderRecentPagesWidget,
+      renderRecentVisitsWidget,
       renderRecentlyVisitedWidget,
       t,
     ],
