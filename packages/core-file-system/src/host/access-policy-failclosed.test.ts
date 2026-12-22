@@ -34,7 +34,7 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
   const visible = await policy.visibleRecordsAsync('/pages', [{ id: 'p1' }, { id: 'p2' }], 'resource:read')
   assert.deepEqual(visible, [])
 
-  // Builtin plugin rows remain readable
+  // Builtin plugin, skill, and agent-template rows remain readable (and reject mutations)
   const pluginRows = await policy.visibleRecordsAsync(
     '/plugins',
     [
@@ -46,6 +46,49 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
   assert.deepEqual(
     pluginRows.map((r) => r.id),
     ['builtin-1'],
+  )
+
+  const skillRows = await policy.visibleRecordsAsync(
+    '/skills',
+    [
+      { id: 'biu-orchestrate', builtin: true },
+      { id: 'custom-skill', builtin: false },
+    ] as Array<{ id: string; builtin?: boolean }>,
+    'resource:read',
+  )
+  assert.deepEqual(
+    skillRows.map((r) => r.id),
+    ['biu-orchestrate'],
+  )
+
+  const templateRows = await policy.visibleRecordsAsync(
+    '/agent-templates',
+    [
+      { id: 'standard', builtin: true },
+      { id: 'minimal' },
+      { id: 'custom-tpl', builtin: false },
+    ] as Array<{ id: string; builtin?: boolean }>,
+    'resource:read',
+  )
+  assert.deepEqual(
+    templateRows.map((r) => r.id),
+    ['standard', 'minimal'],
+  )
+
+  // Missing-record assertLiveRecordAsync recognizes known builtin skill/template IDs for read and rejects write/delete
+  await policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'biu-orchestrate', 'resource:read')
+  await policy.assertLiveRecordAsync({ id: 'agent-templates', path: '/agent-templates' } as never, 'standard', 'resource:read')
+  await assert.rejects(
+    () => policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'biu-orchestrate', 'resource:update'),
+    (err: Error & { status?: number }) => err.status === 403,
+  )
+  await assert.rejects(
+    () => policy.assertLiveRecordAsync({ id: 'agent-templates', path: '/agent-templates' } as never, 'standard', 'resource:delete'),
+    (err: Error & { status?: number }) => err.status === 403,
+  )
+  await assert.rejects(
+    () => policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'unknown-skill', 'resource:read'),
+    /unknown record/,
   )
 
   // assertLiveRecord must throw instead of silently passing

@@ -12,7 +12,9 @@ import { accessLabel } from '../../shared/authz-labels.ts'
 import type { AccessPolicyCacheStore } from './cache-store.ts'
 import {
   isBuiltinPluginRecord,
-  isBuiltinPluginRow,
+  isBuiltinReadOnlyRecord,
+  isBuiltinReadOnlyRow,
+  isBuiltinSkillOrTemplateRecord,
   isRecordInWorkspace,
   resolveScopeTarget,
 } from './scope-helpers.ts'
@@ -31,10 +33,19 @@ import {
   indexTagVisibleAsync,
 } from './visibility.ts'
 
+function builtinReadOnlyForbiddenError(specPath: string, id: string): Error & { status: number; code: string } {
+  const err = new Error(
+    `permission denied: built-in read-only record ${specPath}/${id} cannot be modified or deleted`,
+  ) as Error & { status: number; code: string }
+  err.status = 403
+  err.code = 'BUILTIN_READONLY'
+  return err
+}
+
 /**
  * 判定一条已通过可见性鉴权的记录归属哪些逻辑域（Notion 对齐三态）：
  * - `workspace`：全空间内部成员可见（`access_mode = 'members'`，且当前用户为空间内部成员）；
- * - `shared`：非全空间记录中存在协作者（含他人分享给我、我分享给他人、外部访客看到的记录、内置插件）；
+ * - `shared`：非全空间记录中存在协作者（含他人分享给我、我分享给他人、外部访客看到的记录、官方内置只读资源）；
  * - `personal`：仅创建者本人可见的私密记录。
  */
 export function scopeBucketFor(
@@ -45,7 +56,7 @@ export function scopeBucketFor(
   isExternal = cache.isCurrentActorExternal(),
   resolvedActor?: CacheableActor | null,
 ): { personal: boolean; workspace: boolean; shared: boolean } {
-  if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+  if (isBuiltinReadOnlyRow(collection, row)) {
     return { personal: false, workspace: false, shared: true }
   }
   const authorization = asSyncAuthz(host.authorization())
@@ -237,6 +248,10 @@ export function assertLiveRecord(
     if (host.deviceWorkspace() || collabStore?.isSuperAdmin?.(currentAccountId())) return
     throw new Error('permission denied: INSUFFICIENT_PERMISSION')
   }
+  if (isBuiltinSkillOrTemplateRecord(spec, id, record)) {
+    if (action === 'resource:read' || action === 'resource:list') return
+    throw builtinReadOnlyForbiddenError(spec.path, id)
+  }
   if (host.tags.isDeleted(spec.path, id)) throw new Error(`unknown record: ${spec.path}/${id}`)
   if (authorization?.authorize && actor) {
     const target = resolveScopeTarget(spec.path, id, record)
@@ -326,6 +341,10 @@ export async function assertLiveRecordAsync(
     if (host.deviceWorkspace() || isAdmin) return
     throw new Error('permission denied: INSUFFICIENT_PERMISSION')
   }
+  if (isBuiltinSkillOrTemplateRecord(spec, id, record)) {
+    if (action === 'resource:read' || action === 'resource:list') return
+    throw builtinReadOnlyForbiddenError(spec.path, id)
+  }
   const isDel =
     typeof host.tags.isDeletedAsync === 'function'
       ? await host.tags.isDeletedAsync(spec.path, id)
@@ -375,6 +394,7 @@ export async function assertLiveRecordAsync(
 }
 
 export function shareRoleLabel(host: AccessPolicyHost, spec: CollectionSpec, record: DbRecord) {
+  if (isBuiltinReadOnlyRecord(spec, String(record.id ?? ''), record)) return '查看'
   const authorization = asSyncAuthz(host.authorization())
   const actor = authorization?.currentActor?.()
   if (!authorization?.authorize || !actor) return '管理'
@@ -395,6 +415,7 @@ export async function shareRoleLabelAsync(
   spec: CollectionSpec,
   record: DbRecord,
 ): Promise<string> {
+  if (isBuiltinReadOnlyRecord(spec, String(record.id ?? ''), record)) return '查看'
   const authorization = host.authorization()
   const actor = await cache.currentActorAsync(authorization)
   if (!authorization || !actor) return '管理'

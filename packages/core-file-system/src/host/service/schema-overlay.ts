@@ -22,7 +22,7 @@ import {
 } from '../../paths.ts'
 import { retainArchivedSchemaValue } from '../../shared/tag-value-compat.ts'
 import {
-  isBuiltinPluginRow,
+  isBuiltinReadOnlyRow,
   resolveScopeTarget,
   type DatabaseAccessPolicy,
 } from '../access-policy.ts'
@@ -266,7 +266,7 @@ export async function decorateRecordAsync(
   if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) {
     return maybeBanner(withMeta)
   }
-  if (isBuiltinPluginRow(spec.path, row)) {
+  if (isBuiltinReadOnlyRow(spec.path, row)) {
     return maybeBanner({
       ...withMeta,
       ...(!need || need.shareScope ? { shareScope: '共享' } : {}),

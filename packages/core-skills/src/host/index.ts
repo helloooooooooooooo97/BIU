@@ -491,7 +491,7 @@ export class SkillsService extends Service {
     skill: SkillRecord & { builtin?: boolean },
   ): SkillRecord & { activationScope?: string; builtin?: boolean } {
     const view = this.resolveSkillViewerActivation(skill)
-    const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
+    const builtin = isBuiltinSkill(skill.id)
     return { ...skill, enabled: view.enabled, activationScope: view.summary, ...(builtin ? { builtin: true } : {}) }
   }
 
@@ -499,7 +499,7 @@ export class SkillsService extends Service {
     skill: SkillRecord & { builtin?: boolean },
   ): Promise<SkillRecord & { activationScope?: string; builtin?: boolean }> {
     const view = await this.resolveSkillViewerActivationAsync(skill)
-    const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
+    const builtin = isBuiltinSkill(skill.id)
     return { ...skill, enabled: view.enabled, activationScope: view.summary, ...(builtin ? { builtin: true } : {}) }
   }
 

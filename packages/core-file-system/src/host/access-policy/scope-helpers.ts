@@ -1,11 +1,13 @@
 import { isRegisteredBuiltinPlugin } from '@biu/host-runtime/ports'
 import type { CollectionSpec } from '@biu/type-file-system'
 import {
+  AGENT_TEMPLATES_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   EDITOR_BLOCKS_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
   splitResourcePath,
@@ -57,6 +59,17 @@ export function isRecordInWorkspace(membership: WorkspaceMembership, collection:
   return membership.active === membership.home
 }
 
+const BUILTIN_SKILL_IDS: ReadonlySet<string> = new Set(['biu-orchestrate'])
+const BUILTIN_AGENT_TEMPLATE_IDS: ReadonlySet<string> = new Set(['minimal', 'file', 'standard', 'plan'])
+
+export function isKnownBuiltinReadOnlyId(collection: string, id: string): boolean {
+  const clean = String(id ?? '').trim()
+  if (!clean) return false
+  if (collection === SKILLS_COLLECTION_PATH) return BUILTIN_SKILL_IDS.has(clean)
+  if (collection === AGENT_TEMPLATES_COLLECTION_PATH) return BUILTIN_AGENT_TEMPLATE_IDS.has(clean)
+  return false
+}
+
 export function isBuiltinPluginRow(collection: string, row?: Record<string, unknown> | null): boolean {
   return collection === PLUGINS_COLLECTION_PATH && row?.builtin === true
 }
@@ -66,6 +79,41 @@ export function isBuiltinPluginRecord(spec: CollectionSpec, id: string, record?:
   return record?.builtin === true || isRegisteredBuiltinPlugin(id)
 }
 
+export function isBuiltinSkillOrTemplateRow(
+  collection: string,
+  row?: Record<string, unknown> | null,
+): boolean {
+  if (collection !== SKILLS_COLLECTION_PATH && collection !== AGENT_TEMPLATES_COLLECTION_PATH) {
+    return false
+  }
+  if (row?.builtin === true) return true
+  const id = String(row?.id ?? '').trim()
+  return Boolean(id && isKnownBuiltinReadOnlyId(collection, id))
+}
+
+export function isBuiltinSkillOrTemplateRecord(
+  spec: CollectionSpec,
+  id: string,
+  record?: Record<string, unknown> | null,
+): boolean {
+  if (spec.path !== SKILLS_COLLECTION_PATH && spec.path !== AGENT_TEMPLATES_COLLECTION_PATH) {
+    return false
+  }
+  return record?.builtin === true || isKnownBuiltinReadOnlyId(spec.path, id)
+}
+
+export function isBuiltinReadOnlyRow(collection: string, row?: Record<string, unknown> | null): boolean {
+  return isBuiltinPluginRow(collection, row) || isBuiltinSkillOrTemplateRow(collection, row)
+}
+
+export function isBuiltinReadOnlyRecord(
+  spec: CollectionSpec,
+  id: string,
+  record?: Record<string, unknown> | null,
+): boolean {
+  return isBuiltinPluginRecord(spec, id, record) || isBuiltinSkillOrTemplateRecord(spec, id, record)
+}
+
 export function isNonPushdownCollection(collection: string): boolean {
   return (
     collection === COMMENTS_COLLECTION_PATH ||
@@ -73,7 +121,10 @@ export function isNonPushdownCollection(collection: string): boolean {
     collection === TRASH_COLLECTION_PATH ||
     collection === TAGS_COLLECTION_PATH ||
     collection === DATA_COLLECTION_PATH ||
-    collection === CHANNELS_COLLECTION_PATH
+    collection === CHANNELS_COLLECTION_PATH ||
+    collection === PLUGINS_COLLECTION_PATH ||
+    collection === SKILLS_COLLECTION_PATH ||
+    collection === AGENT_TEMPLATES_COLLECTION_PATH
   )
 }
 

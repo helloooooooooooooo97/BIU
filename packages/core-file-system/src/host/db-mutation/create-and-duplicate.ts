@@ -324,7 +324,7 @@ export async function duplicateRecord(
       continue
     }
     if (value === undefined) continue
-    if (key === 'banner' || key === 'emoji' || schema.fields[key]) {
+    if (key === 'banner' || key === 'emoji' || (schema.fields[key]?.writable && !schema.fields[key]?.computed)) {
       payload[key] = value
     }
   }

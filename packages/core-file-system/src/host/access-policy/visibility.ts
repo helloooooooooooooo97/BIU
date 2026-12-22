@@ -7,7 +7,7 @@ import {
   TAGS_COLLECTION_PATH,
 } from '../../paths.ts'
 import type { AccessPolicyCacheStore } from './cache-store.ts'
-import { isBuiltinPluginRow, isRecordInWorkspace, resolveScopeTarget } from './scope-helpers.ts'
+import { isBuiltinReadOnlyRow, isRecordInWorkspace, resolveScopeTarget } from './scope-helpers.ts'
 import {
   asSyncAuthz,
   type AccessPolicyHost,
@@ -96,7 +96,7 @@ export function visibleRecords<T extends ScopedRecordRow>(
           return true
         }
       }
-      if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+      if (isBuiltinReadOnlyRow(collection, row)) {
         return action === 'resource:read' || action === 'resource:list'
       }
       const target = resolveScopeTarget(collection, rowId, row)
@@ -121,7 +121,7 @@ export function visibleRecords<T extends ScopedRecordRow>(
   if (rbac && authorization && !actor) {
     return rows.filter(
       (row) =>
-        isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+        isBuiltinReadOnlyRow(collection, row) &&
         (action === 'resource:read' || action === 'resource:list'),
     )
   }
@@ -130,7 +130,7 @@ export function visibleRecords<T extends ScopedRecordRow>(
     if (rbac) {
       return rows.filter(
         (row) =>
-          isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+          isBuiltinReadOnlyRow(collection, row) &&
           (action === 'resource:read' || action === 'resource:list'),
       )
     }
@@ -138,7 +138,7 @@ export function visibleRecords<T extends ScopedRecordRow>(
   }
   return rows.filter((row) => {
     if (collection === CHANNELS_COLLECTION_PATH) return true
-    if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+    if (isBuiltinReadOnlyRow(collection, row)) {
       return action === 'resource:read' || action === 'resource:list'
     }
     const target = resolveScopeTarget(collection, String(row.id ?? ''), row)
@@ -285,7 +285,7 @@ export async function visibleRecordsAsync<T extends ScopedRecordRow>(
           }
         }
       }
-      if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+      if (isBuiltinReadOnlyRow(collection, row)) {
         if (action === 'resource:read' || action === 'resource:list') out.push(row)
         continue
       }
@@ -324,7 +324,7 @@ export async function visibleRecordsAsync<T extends ScopedRecordRow>(
   if (rbac && authorization && !actor) {
     return rows.filter(
       (row) =>
-        isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+        isBuiltinReadOnlyRow(collection, row) &&
         (action === 'resource:read' || action === 'resource:list'),
     )
   }
@@ -333,7 +333,7 @@ export async function visibleRecordsAsync<T extends ScopedRecordRow>(
     if (rbac) {
       return rows.filter(
         (row) =>
-          isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+          isBuiltinReadOnlyRow(collection, row) &&
           (action === 'resource:read' || action === 'resource:list'),
       )
     }
@@ -345,7 +345,7 @@ export async function visibleRecordsAsync<T extends ScopedRecordRow>(
       out.push(row)
       continue
     }
-    if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+    if (isBuiltinReadOnlyRow(collection, row)) {
       if (action === 'resource:read' || action === 'resource:list') out.push(row)
       continue
     }

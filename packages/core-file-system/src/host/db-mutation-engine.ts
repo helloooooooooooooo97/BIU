@@ -11,6 +11,7 @@ import {
   SKILLS_COLLECTION_PATH,
   normalizeCollectionPath,
 } from '../paths.ts'
+import { isBuiltinSkillOrTemplateRow } from './access-policy.ts'
 import { overviewRecord } from './data-collection.ts'
 import {
   isEditorContentSpec,
@@ -105,6 +106,7 @@ export class DatabaseMutationEngine {
     const rawKeys = Object.keys(raw)
     const personalEnableOnly =
       (spec.path === SKILLS_COLLECTION_PATH || spec.path === MCP_COLLECTION_PATH) &&
+      !isBuiltinSkillOrTemplateRow(spec.path, current) &&
       rawKeys.length > 0 &&
       rawKeys.every((key) => key === 'enabled')
     this.host.tags.ensureDriver()
