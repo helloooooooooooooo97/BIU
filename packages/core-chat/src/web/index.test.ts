@@ -166,3 +166,32 @@ test('chat-ui registers heavy chat panels as lazy slots for fast first paint', a
   assert.equal(trajEntry?.Component.name, 'LazySlot')
   assert.equal(bubbleEntry?.Component, ChatSelectBubble)
 })
+
+test('chat-ui decorates /agents with trajectory detailTab via databaseUi', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  await ctx.plugin(appModules)
+  await ctx.plugin(sessionView)
+  await ctx.plugin(projectView)
+  await ctx.plugin(snapshot)
+  const decorated = new Map<string, { detailTabs?: Array<{ id: string; kind?: string }> }>()
+  ctx.provide('databaseUi', {
+    decorate(path: string, chrome: { detailTabs?: Array<{ id: string; kind?: string }> }) {
+      decorated.set(path, chrome)
+      return { dispose: () => undefined }
+    },
+    registerContentView() {
+      return { dispose: () => undefined }
+    },
+  })
+  await ctx.plugin(chat)
+
+  await waitFor(() => {
+    assert.ok(decorated.has('/agents'))
+  })
+  const agentsChrome = decorated.get('/agents')
+  assert.deepEqual(
+    agentsChrome?.detailTabs?.map((tab) => ({ id: tab.id, kind: tab.kind })),
+    [{ id: 'trajectory', kind: 'custom' }],
+  )
+})

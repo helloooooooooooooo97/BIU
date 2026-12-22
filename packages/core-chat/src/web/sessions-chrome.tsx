@@ -13,9 +13,10 @@ import { runWithFinally } from '@biu/web-client/async-utils'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChatDockStack, ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
+import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { MASCOT_COLOR_NAME, MASCOT_EYE_NAME, MASCOT_SHAPE_NAME } from '@biu/types/session'
-import type { CollectionChrome, FsCellProps, FsContentProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsCellProps, FsContentProps, FsDetailTabProps } from '@biu/type-file-system/ui'
 import type { DbRecord } from '@biu/type-file-system'
 import { SlotOutlet, useCordisService, type SlotKind, type SlotsService } from '@biu/web-slots'
 import type { SessionProjectMeta } from '@biu/web-slots/project-view'
@@ -55,6 +56,7 @@ export function chatViewLabel(): string {
 
 const ChatNodeList = lazy(() => import('./thread.tsx').then((m) => ({ default: m.ChatNodeList })))
 const EmbeddedChatComposer = lazy(() => import('./composer.tsx').then((m) => ({ default: m.EmbeddedChatComposer })))
+const ScopedTrajectoryView = lazy(() => import('./trajectory.tsx').then((m) => ({ default: m.ScopedTrajectoryView })))
 
 /** 打开代理详情页时仅拉取最近若干回合，其余历史按上滑懒加载。 */
 export const RECORD_CHAT_FETCH_TURNS = 12
@@ -1192,7 +1194,33 @@ export function SessionRecordChat({
   )
 }
 
-export function sessionsChrome(): CollectionChrome {
+export function SessionRecordTrajectory({
+  record,
+  active,
+  snapshot,
+}: FsDetailTabProps & { snapshot?: SessionSnapshotBus }) {
+  const agentId = String(record.id ?? '').trim()
+  if (!active || !agentId) return null
+  return (
+    <div
+      className="sessions-traj-panel"
+      data-testid="session-record-trajectory"
+      data-agent-id={agentId}
+    >
+      <Suspense fallback={null}>
+        <ScopedTrajectoryView targetAgentId={agentId} snapshot={snapshot} />
+      </Suspense>
+    </div>
+  )
+}
+
+export function sessionsChrome(opts?: { snapshot?: SessionSnapshotBus }): CollectionChrome {
+  const snapshot = opts?.snapshot
+  const TrajectoryTabPanel = snapshot
+    ? function BoundSessionRecordTrajectory(props: FsDetailTabProps) {
+        return <SessionRecordTrajectory {...props} snapshot={snapshot} />
+      }
+    : SessionRecordTrajectory
   return {
     Title: SessionTitle,
     Icon: SessionIcon,
@@ -1202,6 +1230,16 @@ export function sessionsChrome(): CollectionChrome {
       mascotColor: MascotColorCell,
       mascotEye: MascotEyeCell,
     },
+    detailTabs: [
+      {
+        id: 'trajectory',
+        label: () => tChat('traj.tabLabel'),
+        Icon: TimelineGanttIcon,
+        when: (record) => Boolean(String(record.id ?? '').trim()),
+        kind: 'custom',
+        Panel: TrajectoryTabPanel,
+      },
+    ],
   }
 }
 
@@ -1212,6 +1250,7 @@ if (typeof document !== 'undefined') {
     style.id = id
     style.textContent = `
 .sessions-title-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--biu-font-weight-medium)}
+.sessions-traj-panel{display:flex;flex-direction:column;width:100%;min-height:420px;height:clamp(460px,65vh,820px);border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:var(--biu-radius-lg);overflow:hidden;container-type:inline-size;container-name:sessions-traj}
 `
     document.head.appendChild(style)
   }

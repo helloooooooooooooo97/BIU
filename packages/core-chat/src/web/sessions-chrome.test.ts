@@ -3,15 +3,18 @@ import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { ensureNamespaceLoaded, setLocalePreference } from '@biu/public-i18n'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { applyHostAgentState, clearAgentStatusesForTests, getAgentStatus } from '@biu/web-client/agent-status'
 import type { SessionViewService, SessionViewState } from '@biu/web-session-view'
 import { afterEach, test, vi } from 'vitest'
+import { CHAT_I18N_NS } from './locales/index.ts'
 import { RECORD_CHAT_FETCH_TURNS, SessionRecordChat, sessionsChrome } from './sessions-chrome.tsx'
 
 afterEach(() => {
   cleanup()
   clearAgentStatusesForTests()
+  setLocalePreference('zh-CN')
   vi.restoreAllMocks()
 })
 
@@ -64,6 +67,32 @@ test('sessionsChrome renders standalone mascot icon, plain title label, and form
     createElement(EyeCell, { field: 'mascotEye', spec: { type: 'number' }, value: 'not-a-number', record, fallback: '' }),
   )
   assert.equal(invalidEye.container.textContent, '—')
+})
+
+test('sessionsChrome registers trajectory detailTab with TimelineGanttIcon and localized label', async () => {
+  const chrome = sessionsChrome()
+  assert.equal(chrome.detailTabs?.length, 1)
+  const tab = chrome.detailTabs?.[0]
+  assert.ok(tab)
+  assert.equal(tab.id, 'trajectory')
+  assert.equal(tab.kind, 'custom')
+  assert.equal(typeof tab.Icon, 'function')
+  assert.equal(typeof tab.Panel, 'function')
+  assert.equal(tab.when?.({ id: 'agent-1' }), true)
+  assert.equal(tab.when?.({ id: '' }), false)
+
+  const iconView = render(createElement(tab.Icon!))
+  assert.equal(iconView.container.querySelector('svg')?.getAttribute('data-icon'), 'trajectory-timeline')
+  iconView.unmount()
+
+  setLocalePreference('zh-CN')
+  const zhLabel = typeof tab.label === 'function' ? tab.label({ id: 'agent-1' }) : tab.label
+  assert.equal(zhLabel, '轨迹')
+
+  await ensureNamespaceLoaded(CHAT_I18N_NS, 'en-US')
+  setLocalePreference('en-US')
+  const enLabel = typeof tab.label === 'function' ? tab.label({ id: 'agent-1' }) : tab.label
+  assert.equal(enLabel, 'Trajectory')
 })
 
 test('SessionRecordChat fetches recent turns with no-store and subscribes to live sessionView updates', async () => {
