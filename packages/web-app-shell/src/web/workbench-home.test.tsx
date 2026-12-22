@@ -1014,4 +1014,9 @@ test('home notices widget badge displays authoritative unread total (38) while k
   } finally {
     setNoticesUnreadCount(null)
   }
+
+  const homeCss = readFileSync(resolve(process.cwd(), 'packages/web-app-shell/src/web/workbench-home.css'), 'utf8')
+  expect(homeCss).toMatch(/\.workbench-home-unread-dot\s*\{[^}]*background:\s*var\(--biu-color-emphasis\);/)
+  expect(homeCss).toMatch(/\.workbench-home-unread-dot\s*\{[^}]*color:\s*var\(--biu-color-on-emphasis\);/)
+  expect(homeCss).not.toMatch(/\.workbench-home-unread-dot\s*\{[^}]*(?:--biu-color-ink-red|--biu-color-danger)/)
 })

@@ -2271,10 +2271,11 @@
   height: 16px;
   padding: 0 4px;
   border-radius: var(--biu-radius-full);
-  background: color-mix(in srgb, var(--biu-color-ink-red) 20%, transparent);
-  color: var(--biu-color-ink-red);
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis);
   font-size: 10px;
   font-weight: var(--biu-font-weight-bold);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 

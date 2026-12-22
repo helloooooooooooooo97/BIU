@@ -452,7 +452,7 @@
   height: 16px;
   padding: 0 5px;
   border-radius: var(--biu-radius-full);
-  background: var(--biu-color-danger);
+  background: var(--biu-color-emphasis);
   color: var(--biu-color-on-emphasis);
   font-size: 10px;
   font-weight: var(--biu-font-weight-bold);
