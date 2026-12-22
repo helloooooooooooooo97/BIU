@@ -15,9 +15,11 @@ import {
   type StarredViewItem,
 } from '../workbench-nav-rail.tsx'
 import type { WorkbenchTabMeta } from '../workbench-stage-pane.tsx'
+import { getNoticesUnreadCount, subscribeNoticesUnreadCount } from '../notice-open.ts'
 import {
   createHomePageRequest,
   fetchHomeFeedSnapshot,
+  fetchHomeNoticesSummary,
   fetchStarredRecordMeta,
 } from './helpers.ts'
 import type {
@@ -61,6 +63,8 @@ export function useHomeData({
   const [recentPages, setRecentPages] = useState<RecentPageRow[]>([])
   const [recentViews, setRecentViews] = useState<RecentViewRow[]>([])
   const [recentNotices, setRecentNotices] = useState<RecentNoticeRow[]>([])
+  const [fetchedUnreadNoticeCount, setFetchedUnreadNoticeCount] = useState<number | null>(null)
+  const [sharedUnreadNoticeCount, setSharedUnreadNoticeCount] = useState<number | null>(() => getNoticesUnreadCount())
   const [agentBanners, setAgentBanners] = useState<Record<string, RecentCardBanner>>({})
   const [starredViews, setStarredViews] = useState<StarredViewItem[]>([])
   const [starredRecords, setStarredRecords] = useState<StarredRecordItem[]>([])
@@ -68,11 +72,34 @@ export function useHomeData({
   const [starredMeta, setStarredMeta] = useState<Record<string, StarredRecordMeta>>({})
   const [reloadTick, setReloadTick] = useState(0)
 
+  useEffect(() => subscribeNoticesUnreadCount(setSharedUnreadNoticeCount), [])
+
   useEffect(() => {
+    let noticeTimer = 0
+    let noticeAc: AbortController | null = null
     const offFsdb = onAppEvent('fsdb:change', () => startTransition(() => setReloadTick((tick) => tick + 1)))
     const offWorkspace = onAppEvent('biu:workspace-switch', () =>
-      startTransition(() => setReloadTick((tick) => tick + 1)),
+      startTransition(() => {
+        setFetchedUnreadNoticeCount(null)
+        setSharedUnreadNoticeCount(getNoticesUnreadCount())
+        setReloadTick((tick) => tick + 1)
+      }),
     )
+    const offNotices = onAppEvent('biu:notices-change', () => {
+      window.clearTimeout(noticeTimer)
+      noticeTimer = window.setTimeout(() => {
+        noticeAc?.abort()
+        const ac = new AbortController()
+        noticeAc = ac
+        void fetchHomeNoticesSummary(ac.signal).then((summary) => {
+          if (!summary || ac.signal.aborted) return
+          startTransition(() => {
+            if (summary.recentNotices) setRecentNotices(summary.recentNotices)
+            if (summary.unreadNoticeCount !== undefined) setFetchedUnreadNoticeCount(summary.unreadNoticeCount)
+          })
+        })
+      }, 200)
+    })
     const offStarred = onAppEvent('biu:starred-change', (detail) => {
       if (!detail || detail.source === 'workbench-home') return
       startTransition(() => {
@@ -82,8 +109,11 @@ export function useHomeData({
       })
     })
     return () => {
+      window.clearTimeout(noticeTimer)
+      noticeAc?.abort()
       offFsdb()
       offWorkspace()
+      offNotices()
       offStarred()
     }
   }, [])
@@ -97,6 +127,7 @@ export function useHomeData({
         if (snap.recentPages) setRecentPages(snap.recentPages)
         if (snap.recentViews) setRecentViews(snap.recentViews)
         if (snap.recentNotices) setRecentNotices(snap.recentNotices)
+        if (snap.unreadNoticeCount !== undefined) setFetchedUnreadNoticeCount(snap.unreadNoticeCount)
         if (snap.agentBanners) setAgentBanners(snap.agentBanners)
         if (snap.starredViews) setStarredViews(snap.starredViews)
         if (snap.starredRecords) setStarredRecords(snap.starredRecords)
@@ -107,6 +138,11 @@ export function useHomeData({
       ac.abort()
     }
   }, [reloadTick])
+
+  const unreadNoticeCount =
+    sharedUnreadNoticeCount ??
+    fetchedUnreadNoticeCount ??
+    recentNotices.filter((item) => !item.read).length
 
   // Hydrate title, emoji, and banner for starred records not already in recentPages
   const starredRecordsSig = useMemo(
@@ -587,6 +623,7 @@ export function useHomeData({
     recentPages,
     recentViews,
     recentNotices,
+    unreadNoticeCount,
     enrichedOffers,
     groupedOffers,
     favoriteCards,

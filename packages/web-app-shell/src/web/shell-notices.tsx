@@ -15,7 +15,14 @@ import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { formatDateTimeIntl, getLocale, type Locale } from '@biu/public-i18n'
 import { chromeIcon } from './chrome-icon.ts'
-import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
+import {
+  applyNoticeClick,
+  formatUnreadNoticeBadge,
+  isActionableApprovalNotice,
+  markAllNoticesRead,
+  noticeIdOf,
+  setNoticesUnreadCount,
+} from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import { getAccountMe, isLandingPreview, readAccountToken } from './shell-account-api.ts'
 import { openDefaultWorkbench, useWorkbenchState } from './workbench-store.ts'
@@ -310,6 +317,7 @@ function NoticeBell({
   const navigate = useNavigate()
   const location = useLocation()
   const [rows, setRows] = useState<NoticeRow[]>([])
+  const [loaded, setLoaded] = useState(false)
 
   const load = useCallback(() => {
     void callApi(FSDB_CONTRACTS.list, {
@@ -317,7 +325,7 @@ function NoticeBell({
         path: '/notices',
         sort: 'updatedAt',
         dir: 'desc',
-        limit: 40,
+        limit: 80,
         columns: 'id,title,body,kind,level,read,href,sourceKey,createdAt,updatedAt',
       },
     })
@@ -344,8 +352,12 @@ function NoticeBell({
             }]
           }),
         )
+        setLoaded(true)
       })
-      .catch(() => setRows([]))
+      .catch(() => {
+        setRows([])
+        setLoaded(true)
+      })
   }, [])
 
   // 首屏即拉取未读通知，切回或打开弹窗时同步刷新
@@ -366,6 +378,8 @@ function NoticeBell({
       timer = window.setTimeout(load, 200)
     }
     const onTenantChange = () => {
+      setLoaded(false)
+      setNoticesUnreadCount(null)
       setRows([])
       load()
     }
@@ -380,7 +394,18 @@ function NoticeBell({
 
   const unread = rows.filter((row) => row.read !== true && !noticeIsForActiveRoute(row, location.pathname))
   const inbox = rows.filter((row) => row.read !== true)
-  const badge = unread.length > 99 ? '99+' : unread.length ? String(unread.length) : ''
+  const badge = formatUnreadNoticeBadge(unread.length)
+
+  useEffect(() => {
+    if (!loaded) return
+    setNoticesUnreadCount(unread.length)
+  }, [loaded, unread.length])
+
+  useEffect(() => {
+    return () => {
+      setNoticesUnreadCount(null)
+    }
+  }, [])
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const [approvalNotice, setApprovalNotice] = useState<NoticeRow | null>(null)
   const [expandedIds, setExpandedIds] = useState<Record<string, true>>({})

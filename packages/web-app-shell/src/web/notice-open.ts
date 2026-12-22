@@ -109,3 +109,30 @@ export async function markAllNoticesRead(
   )
   return results.some((item) => item.status === 'fulfilled' && item.value.ok)
 }
+
+let currentNoticesUnreadCount: number | null = null
+const unreadCountListeners = new Set<(count: number | null) => void>()
+
+export function formatUnreadNoticeBadge(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return ''
+  return count > 99 ? '99+' : String(Math.floor(count))
+}
+
+export function getNoticesUnreadCount(): number | null {
+  return currentNoticesUnreadCount
+}
+
+export function setNoticesUnreadCount(count: number | null): void {
+  const normalized =
+    typeof count === 'number' && Number.isFinite(count) && count >= 0 ? Math.floor(count) : null
+  if (normalized === currentNoticesUnreadCount) return
+  currentNoticesUnreadCount = normalized
+  for (const listener of unreadCountListeners) listener(normalized)
+}
+
+export function subscribeNoticesUnreadCount(listener: (count: number | null) => void): () => void {
+  unreadCountListeners.add(listener)
+  return () => {
+    unreadCountListeners.delete(listener)
+  }
+}

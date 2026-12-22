@@ -112,6 +112,7 @@ export function useHomeWidgetBoard({
     recentPages,
     recentViews,
     recentNotices,
+    unreadNoticeCount,
     enrichedOffers,
     groupedOffers,
     favoriteCards,
@@ -194,12 +195,13 @@ export function useHomeWidgetBoard({
     () => (
       <ActivityWidget
         recentNotices={recentNotices}
+        unreadNoticeCount={unreadNoticeCount}
         recentViews={recentViews}
         onOpenNotice={handleOpenNotice}
         onOpenCollection={openCollectionByPath}
       />
     ),
-    [handleOpenNotice, openCollectionByPath, recentNotices, recentViews],
+    [handleOpenNotice, openCollectionByPath, recentNotices, recentViews, unreadNoticeCount],
   )
 
   const renderActiveAgentsWidget = useCallback(

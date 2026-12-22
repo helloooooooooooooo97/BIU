@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerHomeWidget, unregisterHomeWidget } from './home-widgets.ts'
+import { setNoticesUnreadCount } from './notice-open.ts'
 import { clearRecentVisits, resetRecentVisitsCache } from './recent-visits.ts'
 import { WorkbenchDirectoryView, WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
@@ -938,5 +939,79 @@ test('最近更新 includes non-excluded collections from /data while filtering 
     })
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
+})
+
+test('home notices widget badge displays authoritative unread total (38) while keeping 5 preview rows and syncing live with sidebar', async () => {
+  setNoticesUnreadCount(null)
+  let totalUnread = 38
+  const previewRows = Array.from({ length: 5 }, (_, idx) => ({
+    id: `n-${idx + 1}`,
+    title: `通知 ${idx + 1}`,
+    read: false,
+    updatedAt: Date.now() - idx * 60_000,
+  }))
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    const decoded = decodeURIComponent(url)
+    if (url.includes('path=%2Fnotices') && decoded.includes('"read":false')) {
+      return new Response(
+        JSON.stringify({
+          items: [previewRows[0]],
+          total: totalUnread,
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fnotices')) {
+      return new Response(
+        JSON.stringify({
+          items: previewRows,
+          total: 52,
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], total: 0, schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-unread"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={() => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      const widget = view.getByTestId('workbench-home-activity-widget')
+      expect(widget.querySelectorAll('.workbench-home-widget-row').length).toBe(5)
+      expect(view.getByTestId('workbench-home-unread-badge').textContent).toBe('38')
+    })
+
+    // Sidebar optimistic mark-read sync updates the home badge immediately
+    setNoticesUnreadCount(37)
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-unread-badge').textContent).toBe('37')
+    })
+
+    // Clearing sidebar override and emitting biu:notices-change refreshes authoritative total from host
+    totalUnread = 41
+    setNoticesUnreadCount(null)
+    emitAppEvent('biu:notices-change')
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-unread-badge').textContent).toBe('41')
+    })
+  } finally {
+    setNoticesUnreadCount(null)
   }
 })
