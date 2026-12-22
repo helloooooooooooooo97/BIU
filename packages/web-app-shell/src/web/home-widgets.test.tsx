@@ -200,6 +200,21 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
 
   expect(view.getByTestId('workbench-home-pomodoro-widget')).toBeTruthy()
   expect(view.getByTestId('workbench-home-pomodoro-time').textContent).toBe('25:00')
+  expect(view.getByTestId('workbench-home-pomodoro-meta').textContent).toBe('今日已完成 0 次')
+  // Mode switching, start/pause, and reset stay wired
+  const pomoWidget = view.getByTestId('workbench-home-pomodoro-widget')
+  const pomoTabs = pomoWidget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+  expect(pomoTabs.length).toBe(3)
+  fireEvent.click(pomoTabs[1]!)
+  expect(view.getByTestId('workbench-home-pomodoro-time').textContent).toBe('05:00')
+  fireEvent.click(pomoTabs[0]!)
+  expect(view.getByTestId('workbench-home-pomodoro-time').textContent).toBe('25:00')
+  const pomoToggle = view.getByTestId('workbench-home-pomodoro-toggle')
+  expect(pomoToggle.textContent).toContain('开始')
+  fireEvent.click(pomoToggle)
+  expect(pomoToggle.textContent).toContain('暂停')
+  fireEvent.click(pomoWidget.querySelector('.workbench-home-pomo-reset')!)
+  expect(pomoToggle.textContent).toContain('开始')
   expect(view.getByTestId('workbench-home-agents-widget').textContent).toContain('核心代理')
 
   // Quick Note auto-persists input
@@ -241,6 +256,12 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
     /@container quick-access \(max-width:\s*1199px\)\s*\{[\s\S]*?\.workbench-home-shortcut-groups-row\s*\{[^}]*flex-direction:\s*column;[\s\S]*?\.workbench-home-shortcut-group\s*\{[^}]*flex:\s*none;[\s\S]*?\.workbench-home-shortcuts\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*132px\),\s*1fr\)\);/s,
   )
   expect(css).not.toMatch(/@container \(max-width:\s*680px\)\s*\{[\s\S]*?\.workbench-home-shortcuts\s*\{/s)
+  // Focus Timer uses container-responsive symmetric layout, segmented tabs, and theme tokens
+  expect(css).toMatch(/\.workbench-home-pomo-card\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*pomo-card;/s)
+  expect(css).toMatch(/@container pomo-card \(min-width:\s*520px\)\s*\{[\s\S]*?\.workbench-home-pomo-body\s*\{[^}]*flex-direction:\s*row;[^}]*justify-content:\s*center;/s)
+  expect(css).toMatch(/\.workbench-home-pomo-progress-fill\s*\{[^}]*background:\s*var\(--biu-color-emphasis\);/s)
+  expect(css).toMatch(/\.workbench-home-pomo-primary\s*\{[^}]*background:\s*var\(--biu-color-text\);[^}]*color:\s*var\(--biu-color-bg\);/s)
+  expect(css).toMatch(/\.workbench-home-pomo-reset\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px;[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(/\.workbench-home-recent-card\s*\{[^}]*border:\s*0;/s)
   expect(css).not.toMatch(/\.workbench-home-recent-card:hover\s*\{[^}]*border-color:/s)
   expect(css).not.toMatch(/\.workbench-home-recent-card\.is-new\s*\{[^}]*border-style:/s)

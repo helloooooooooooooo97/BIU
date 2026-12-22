@@ -1597,86 +1597,227 @@
 }
 
 /* Focus Timer (Pomodoro) */
+.workbench-home-pomo-card {
+  container-type: inline-size;
+  container-name: pomo-card;
+}
+
+.workbench-home-pomo-seg {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+}
+
+.workbench-home-pomo-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.workbench-home-pomo-seg-btn:hover {
+  color: var(--biu-color-text);
+}
+
+.workbench-home-pomo-seg-btn.is-active {
+  background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+}
+
+.workbench-home-pomo-seg-btn:focus-visible,
+.workbench-home-pomo-primary:focus-visible,
+.workbench-home-pomo-reset:focus-visible {
+  outline: 2px solid var(--biu-color-emphasis-border);
+  outline-offset: 1px;
+}
+
 .workbench-home-pomo-body {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 18px;
-  padding: 12px 16px 16px;
+  justify-content: center;
+  gap: 14px;
+  padding: 16px 18px 20px;
   min-height: 152px;
+  flex: 1;
 }
 
-.workbench-home-pomo-ring-wrap {
-  position: relative;
-  width: 78px;
-  height: 78px;
-  flex: none;
-  display: grid;
-  place-items: center;
-}
-
-.workbench-home-pomo-ring {
-  width: 78px;
-  height: 78px;
-  transform: rotate(-90deg);
-}
-
-.workbench-home-pomo-track {
-  fill: none;
-  stroke: var(--biu-color-bg-muted);
-  stroke-width: 4.5;
-}
-
-.workbench-home-pomo-progress {
-  fill: none;
-  stroke: var(--biu-color-emphasis);
-  stroke-width: 4.5;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 300ms ease;
+.workbench-home-pomo-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 184px;
 }
 
 .workbench-home-pomo-time {
-  position: absolute;
-  font-size: 15px;
+  font-size: 38px;
   font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.03em;
+  line-height: 1;
   color: var(--biu-color-text);
   font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-pomo-progress {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+  overflow: hidden;
+}
+
+.workbench-home-pomo-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--biu-color-emphasis);
+  transition: width 320ms linear;
+}
+
+.workbench-home-pomo-divider {
+  display: none;
+  width: 1px;
+  height: 48px;
+  flex: none;
+  background: var(--biu-color-border);
 }
 
 .workbench-home-pomo-controls {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
 .workbench-home-pomo-btns {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .workbench-home-pomo-primary {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 12px;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 88px;
+  padding: 0 16px;
   border: 0;
   border-radius: var(--biu-radius-full);
-  background: var(--biu-color-emphasis);
-  color: var(--biu-color-on-emphasis);
-  font-size: 12px;
-  font-weight: var(--biu-font-weight-semibold);
+  background: var(--biu-color-text);
+  color: var(--biu-color-bg);
+  font-size: 12.5px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .workbench-home-pomo-primary:hover {
-  filter: brightness(1.06);
+  opacity: 0.88;
+}
+
+.workbench-home-pomo-primary.is-running {
+  background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-text);
+  box-shadow: inset 0 0 0 var(--biu-stroke-width) var(--biu-color-border-strong);
+}
+
+.workbench-home-pomo-primary.is-running:hover {
+  opacity: 1;
+  background: var(--biu-color-bg-hover);
+}
+
+.workbench-home-pomo-reset {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.workbench-home-pomo-reset:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
 }
 
 .workbench-home-pomo-meta {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: var(--biu-font-weight-medium);
   color: var(--biu-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.workbench-home-pomo-meta-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 24%, transparent);
+  flex: none;
+}
+
+.workbench-home-pomo-meta.has-activity .workbench-home-pomo-meta-dot {
+  background: var(--biu-color-emphasis);
+}
+
+@container pomo-card (min-width: 520px) {
+  .workbench-home-pomo-seg-btn {
+    padding: 0 11px;
+  }
+
+  .workbench-home-pomo-body {
+    flex-direction: row;
+    justify-content: center;
+    gap: 32px;
+    padding: 18px 28px 22px;
+  }
+
+  .workbench-home-pomo-display {
+    width: auto;
+    min-width: 168px;
+  }
+
+  .workbench-home-pomo-time {
+    font-size: 42px;
+  }
+
+  .workbench-home-pomo-divider {
+    display: block;
+  }
+
+  .workbench-home-pomo-controls {
+    align-items: flex-start;
+  }
 }
 
 /* Quick Note Scratchpad */
