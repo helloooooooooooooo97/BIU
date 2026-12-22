@@ -1,30 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
 import {
-  ArrowPathIcon,
   CalendarDaysIcon,
   ClockIcon,
   DocumentPlusIcon,
   FireIcon,
-  PauseIcon,
   PencilSquareIcon,
-  PlayIcon,
 } from '@heroicons/react/16/solid'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import type { HomeWidgetContext, HomeWidgetSpan } from './home-widgets.ts'
+import { localDateKey, pad2 } from './home-wellness/kit.ts'
 
 const QUICK_NOTE_STORAGE_KEY = 'biu:home-widget-quick-note:v1'
-const POMODORO_DONE_STORAGE_KEY = 'biu:home-widget-pomodoro-done:v1'
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
-}
-
-function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-}
 
 function parseTimestamp(raw: unknown): number {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -366,162 +355,6 @@ export function HomeActivityHeatmapWidget({
             <span className="workbench-home-heatmap-cell is-lv-3" />
             <span className="workbench-home-heatmap-cell is-lv-4" />
             <span>{t('workbench.home.widgets.heatmapMore')}</span>
-          </span>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-type PomodoroPreset = 'focus' | 'short' | 'long'
-
-const POMODORO_SECONDS: Record<PomodoroPreset, number> = {
-  focus: 25 * 60,
-  short: 5 * 60,
-  long: 15 * 60,
-}
-
-function readTodayPomodoroCount(): number {
-  const today = localDateKey(new Date())
-  try {
-    const raw = readStorageString(POMODORO_DONE_STORAGE_KEY, { area: 'local', scope: 'workspace' })
-    if (!raw) return 0
-    const parsed = JSON.parse(raw) as { date?: string; count?: number }
-    return parsed.date === today && typeof parsed.count === 'number' ? parsed.count : 0
-  } catch {
-    return 0
-  }
-}
-
-function writeTodayPomodoroCount(count: number): void {
-  const today = localDateKey(new Date())
-  try {
-    writeStorageString(POMODORO_DONE_STORAGE_KEY, JSON.stringify({ date: today, count }), {
-      area: 'local',
-      scope: 'workspace',
-    })
-  } catch {
-    /* ignore */
-  }
-}
-
-/** 3. Focus Pomodoro Timer Widget */
-export function HomePomodoroWidget() {
-  const { t } = useI18n('shell')
-  const [preset, setPreset] = useState<PomodoroPreset>('focus')
-  const [remaining, setRemaining] = useState(POMODORO_SECONDS.focus)
-  const [running, setRunning] = useState(false)
-  const [doneToday, setDoneToday] = useState(() => readTodayPomodoroCount())
-
-  useEffect(() => {
-    if (!running) return
-    const timer = window.setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          setRunning(false)
-          if (preset === 'focus') {
-            setDoneToday((count) => {
-              const next = count + 1
-              writeTodayPomodoroCount(next)
-              return next
-            })
-          }
-          return 0
-        }
-        return prev - 1
-      })
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [preset, running])
-
-  const total = POMODORO_SECONDS[preset]
-  const progress = total > 0 ? Math.min(1, Math.max(0, (total - remaining) / total)) : 0
-  const progressPct = Math.round(progress * 100)
-
-  const selectPreset = (next: PomodoroPreset) => {
-    setPreset(next)
-    setRunning(false)
-    setRemaining(POMODORO_SECONDS[next])
-  }
-
-  return (
-    <div
-      className={`workbench-home-widget workbench-home-pomo-card${running ? ' is-running' : ''}`}
-      data-testid="workbench-home-pomodoro-widget"
-    >
-      <div className="workbench-home-widget-head">
-        <span className="workbench-home-section-label">
-          <FireIcon className="size-3.5 shrink-0" />
-          <span>{t('workbench.home.widgets.pomodoroTitle')}</span>
-        </span>
-        <div className="workbench-home-pomo-seg" role="tablist" aria-label={t('workbench.home.widgets.pomodoroTitle')}>
-          {(['focus', 'short', 'long'] as const).map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={preset === id}
-              className={`workbench-home-pomo-seg-btn${preset === id ? ' is-active' : ''}`}
-              onClick={() => selectPreset(id)}
-            >
-              {t(`workbench.home.widgets.pomo_${id}`)}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="workbench-home-pomo-body">
-        <div className="workbench-home-pomo-display">
-          <span className="workbench-home-pomo-time" data-testid="workbench-home-pomodoro-time">
-            {pad2(Math.floor(remaining / 60))}:{pad2(remaining % 60)}
-          </span>
-          <div
-            className="workbench-home-pomo-progress"
-            role="progressbar"
-            aria-label={t('workbench.home.widgets.pomodoroTitle')}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progressPct}
-          >
-            <div
-              className="workbench-home-pomo-progress-fill"
-              style={{ width: `${progress * 100}%` }}
-            />
-          </div>
-        </div>
-        <span className="workbench-home-pomo-divider" aria-hidden />
-        <div className="workbench-home-pomo-controls">
-          <div className="workbench-home-pomo-btns">
-            <button
-              type="button"
-              className={`workbench-home-pomo-primary${running ? ' is-running' : ''}`}
-              data-testid="workbench-home-pomodoro-toggle"
-              onClick={() => {
-                if (remaining === 0) setRemaining(total)
-                setRunning((prev) => !prev)
-              }}
-            >
-              {running ? <PauseIcon className="size-3.5 shrink-0" /> : <PlayIcon className="size-3.5 shrink-0" />}
-              <span>{running ? t('workbench.home.widgets.pomoPause') : t('workbench.home.widgets.pomoStart')}</span>
-            </button>
-            <button
-              type="button"
-              className="workbench-home-pomo-reset"
-              title={t('workbench.home.widgets.reset')}
-              aria-label={t('workbench.home.widgets.reset')}
-              onClick={() => {
-                setRunning(false)
-                setRemaining(total)
-              }}
-            >
-              <ArrowPathIcon className="size-3.5 shrink-0" />
-            </button>
-          </div>
-          <span
-            className={`workbench-home-pomo-meta${doneToday > 0 || running ? ' has-activity' : ''}`}
-            data-testid="workbench-home-pomodoro-meta"
-          >
-            <span className="workbench-home-pomo-meta-dot" aria-hidden />
-            <span>{t('workbench.home.widgets.pomoDoneToday', { count: doneToday })}</span>
           </span>
         </div>
       </div>
