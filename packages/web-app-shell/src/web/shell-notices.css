@@ -156,6 +156,12 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.shell-notify-list::-webkit-scrollbar {
+  display: none;
 }
 
 .shell-notify-row {

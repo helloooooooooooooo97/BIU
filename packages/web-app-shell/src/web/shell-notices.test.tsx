@@ -280,6 +280,8 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
     )
     assert.match(css, /\.shell-notify-pop[\s\S]*overflow:\s*hidden;/)
     assert.match(css, /\.shell-notify-list[\s\S]*overflow-x:\s*hidden;/)
+    assert.match(css, /\.shell-notify-list[\s\S]*scrollbar-width:\s*none;/)
+    assert.match(css, /\.shell-notify-list::-webkit-scrollbar\s*\{\s*display:\s*none;\s*\}/)
     assert.match(css, /\.shell-notify-list[\s\S]*gap:\s*0;/)
     assert.match(css, /\.shell-notify-row[\s\S]*border-bottom:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border\);/)
     assert.match(css, /\.shell-notify-card[\s\S]*background:\s*transparent;/)
