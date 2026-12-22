@@ -1025,15 +1025,24 @@ test('ChatSidebar renders 4-level Racing tree coexisting with 3-level regular wo
   }
 })
 
-test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints (1/2), topology button without switching chat, and coexists with Racing', async () => {
+test('ChatSidebar promotes only pipeline/ branches to 3-level flat pipelines without redundant pipelineTitle nesting, keeps non-pipeline/ branches plain, and renders blocked prereq hints', async () => {
   useSidebarCollapseStore.setState({ collapsed: {} })
-  const wtNeon = {
-    name: 'race-pipe-neon',
-    path: '/Users/me/biu/.worktrees/race-pipe-neon',
+  const wtPipe = {
+    name: 'pipeline-release',
+    path: '/Users/me/biu/.worktrees/pipeline-release',
     repoRoot: '/Users/me/biu',
     isWorktree: true,
-    worktreeName: 'race-pipe-neon',
-    branch: 'race/pipe/neon',
+    worktreeName: 'pipeline-release',
+    branch: 'pipeline/release',
+    boundAt: 1,
+  }
+  const wtFeat = {
+    name: 'feat-plain',
+    path: '/Users/me/biu/.worktrees/feat-plain',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'feat-plain',
+    branch: 'feat/plain',
     boundAt: 1,
   }
   const sessions: SessionListItem[] = [
@@ -1042,7 +1051,7 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       title: '需求拆解',
       eventCount: 4,
       updatedAt: 450,
-      project: wtNeon,
+      project: wtPipe,
       pipelineTitle: '上线流水线',
       lastTurnEndReason: 'complete',
     },
@@ -1051,7 +1060,7 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       title: '后端开发',
       eventCount: 2,
       updatedAt: 460,
-      project: wtNeon,
+      project: wtPipe,
       dependsOn: ['p-1'],
       lastTurnEndReason: 'complete',
     },
@@ -1060,7 +1069,7 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       title: '前端开发',
       eventCount: 2,
       updatedAt: 470,
-      project: wtNeon,
+      project: wtPipe,
       dependsOn: ['p-1'],
     },
     {
@@ -1068,21 +1077,37 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       title: '联调验收',
       eventCount: 1,
       updatedAt: 480,
-      project: wtNeon,
+      project: wtPipe,
       dependsOn: ['p-2a', 'p-2b'],
     },
     {
-      id: 'solo-neon',
+      id: 'solo-pipe',
       title: '临时排查',
       eventCount: 1,
       updatedAt: 400,
-      project: wtNeon,
+      project: wtPipe,
+    },
+    // Non-pipeline branch with dependsOn must stay plain worktree (no pipeline styling)
+    {
+      id: 'feat-1',
+      title: '普通甲',
+      eventCount: 1,
+      updatedAt: 350,
+      project: wtFeat,
+    },
+    {
+      id: 'feat-2',
+      title: '普通乙',
+      eventCount: 1,
+      updatedAt: 360,
+      project: wtFeat,
+      dependsOn: ['feat-1'],
     },
   ]
 
   const state = {
     sessions,
-    agentId: 'solo-neon',
+    agentId: 'solo-pipe',
     agentStates: {
       'p-1': 'idle',
       'p-2a': 'idle',
@@ -1114,26 +1139,34 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
   try {
     const view = render(
       <MemoryRouter>
-        <ChatSidebar routeAgentId="solo-neon" useSessionView={useSessionView} sessionView={sessionView} />
+        <ChatSidebar routeAgentId="solo-pipe" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
 
-    // Coexists inside race -> worktree -> pipeline
-    const raceEl = view.container.querySelector('[data-testid="sidebar-race-group"]')!
-    assert.ok(raceEl)
-    assert.equal(raceEl.getAttribute('data-race-status'), 'working')
-    assert.equal(raceEl.querySelector(':scope > .sidebar-race-head .sidebar-chat-count')?.textContent, '5')
+    // Only pipeline/release is promoted to pipeline branch row (no redundant nested pipelineTitle group!)
+    const pipeWtEl = view.container.querySelector('[data-pipeline-branch="true"]')!
+    assert.ok(pipeWtEl)
+    assert.equal(view.container.querySelectorAll('[data-pipeline-branch="true"]').length, 1)
+    assert.equal(view.container.querySelector('[data-testid="sidebar-pipeline-group"]'), null)
+    const expectedWtKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/pipeline-release')
+    assert.equal(pipeWtEl.getAttribute('data-worktree-key'), expectedWtKey)
+    assert.equal(pipeWtEl.getAttribute('data-pipeline-status'), 'working')
+    assert.equal(pipeWtEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, 'pipeline/release')
+    // Right count column strictly renders a single plain integer (5 total agents in branch)
+    const pipeCountText = pipeWtEl.querySelector(':scope > .sidebar-group-head .sidebar-chat-count')?.textContent?.trim()
+    assert.equal(pipeCountText, '5')
+    assert.match(pipeCountText!, /^\d+$/)
 
-    const pipeEl = raceEl.querySelector('[data-testid="sidebar-pipeline-group"]')!
-    assert.ok(pipeEl)
-    const expectedKey = pipelineGroupKey('/Users/me/biu/.worktrees/race-pipe-neon', 'p-1')
-    assert.equal(pipeEl.getAttribute('data-pipeline-key'), expectedKey)
-    assert.equal(pipeEl.getAttribute('data-pipeline-status'), 'working')
-    assert.equal(pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, '上线流水线')
-    assert.equal(pipeEl.querySelector('[data-testid="sidebar-pipeline-progress"]')?.textContent, '2/4')
+    // Non-pipeline branch feat/plain remains a plain worktree with zero pipeline step badges
+    const featWtEl = view.container.querySelector(
+      `[data-worktree-key="${worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/feat-plain')}"]`,
+    )!
+    assert.ok(featWtEl)
+    assert.equal(featWtEl.getAttribute('data-pipeline-branch'), null)
+    assert.equal(featWtEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'), null)
 
-    // All 4 steps rendered flat inside ONE [data-testid="sidebar-pipeline-steps"] container (no recursive nesting)
-    const stepContainers = pipeEl.querySelectorAll('[data-testid="sidebar-pipeline-steps"]')
+    // All 4 steps rendered directly inside pipeline/release (3 levels: repo -> pipeline/release -> steps)
+    const stepContainers = pipeWtEl.querySelectorAll('[data-testid="sidebar-pipeline-steps"]')
     assert.equal(stepContainers.length, 1)
     const stepRows = Array.from(stepContainers[0]!.querySelectorAll('[data-biu-kind="agent"]'))
     assert.deepEqual(
@@ -1151,8 +1184,8 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       ],
     )
 
-    // Pipeline group header uses a distinct workflow-box SVG (rects, not worktree circles)
-    const pipeHeadFaceSvg = pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"] .sidebar-group-fold-face svg')
+    // Pipeline branch header uses workflow-box SVG (rects, not worktree circles)
+    const pipeHeadFaceSvg = pipeWtEl.querySelector('[data-testid="sidebar-pipeline-toggle"] .sidebar-group-fold-face svg')
     assert.ok(pipeHeadFaceSvg)
     assert.equal(pipeHeadFaceSvg.querySelectorAll('rect').length, 2)
     assert.equal(pipeHeadFaceSvg.querySelectorAll('circle').length, 0)
@@ -1163,54 +1196,43 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
     assert.equal(p3Row.querySelector('[data-testid="sidebar-pipeline-blocked"]')?.textContent, '待前置 (1/2)')
     assert.equal(p3Row.querySelector('[data-testid="sidebar-session-status-hint"]'), null)
 
-    // Every pipeline child row restores the standard Mascot on the left (not replaced by ✓)
-    // and places the numeric layer pill immediately to the left of the right-side engine icon
     const badges = stepRows.map((row) => {
       const mainEl = row.querySelector('.chat-session-row-main')!
       assert.ok(mainEl.querySelector('.sidebar-mascot'), 'pipeline step row must render Mascot on left')
-      assert.equal(
-        mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'),
-        null,
-        'step layer badge must not sit inside left main area',
-      )
+      assert.equal(mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'), null)
       const badge = row.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
       assert.ok(badge)
       const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
-      assert.equal(
-        badge.nextElementSibling,
-        engineBtn,
-        'step layer badge must sit immediately to the left of the right-side engine icon',
-      )
+      assert.equal(badge.nextElementSibling, engineBtn)
       return badge.textContent
     })
     assert.deepEqual(badges, ['1', '2', '2', '3'])
 
     // Clicking topology details button opens right workbench DAG tab without switching left main chat
-    const dagBtn = pipeEl.querySelector('[data-testid="sidebar-pipeline-open-dag"]') as HTMLButtonElement
+    const dagBtn = pipeWtEl.querySelector('[data-testid="sidebar-pipeline-open-dag"]') as HTMLButtonElement
     assert.ok(dagBtn)
     await act(async () => {
       fireEvent.click(dagBtn)
     })
     assert.equal(openedTabs.length, 1)
     assert.equal(openedTabs[0]!.rootAgentId, 'p-1')
-    assert.equal(openedTabs[0]!.pipelineKey, expectedKey)
+    assert.equal(openedTabs[0]!.pipelineKey, pipelineGroupKey('/Users/me/biu/.worktrees/pipeline-release', 'p-1'))
     assert.equal(openedAgents.length, 0, 'opening topology tab must not switch left chat')
 
-    // Collapsing pipeline hides its steps while keeping standalone session in the same worktree visible
+    // Collapsing pipeline/release hides its steps & standalone session
     await act(async () => {
-      fireEvent.click(pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')!)
+      fireEvent.click(pipeWtEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')!)
     })
-    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedKey], true)
+    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedWtKey], true)
     assert.equal(view.container.querySelector('[data-biu-id="p-1"]'), null)
-    assert.ok(view.container.querySelector('[data-biu-id="solo-neon"]'))
 
-    // Navigating to a step inside the collapsed pipeline auto-expands it
+    // Navigating to a step inside the collapsed pipeline branch auto-expands it
     view.rerender(
       <MemoryRouter>
         <ChatSidebar routeAgentId="p-3" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
-    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedKey], false)
+    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedWtKey], false)
     assert.ok(view.container.querySelector('[data-biu-id="p-3"]'))
   } finally {
     offPipe()
@@ -1224,12 +1246,12 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
   useSidebarCollapseStore.setState({ collapsed: {} })
   setLocalePreference('zh-CN')
   const wt = {
-    name: 'pipe-mode-wt',
-    path: '/Users/me/biu/.worktrees/pipe-mode-wt',
+    name: 'pipeline-mode',
+    path: '/Users/me/biu/.worktrees/pipeline-mode',
     repoRoot: '/Users/me/biu',
     isWorktree: true,
-    worktreeName: 'pipe-mode-wt',
-    branch: 'feat/pipe-mode',
+    worktreeName: 'pipeline-mode',
+    branch: 'pipeline/mode',
     boundAt: 1,
   }
   const sessions: SessionListItem[] = [
@@ -1335,10 +1357,10 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
       </MemoryRouter>,
     )
 
-    const pipeEl = view.container.querySelector('[data-testid="sidebar-pipeline-group"]')!
+    const pipeEl = view.container.querySelector('[data-pipeline-branch="true"]')!
     assert.ok(pipeEl)
     const toggleHead = pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')!
-    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 2 自动 · 1 半自动')
+    assert.equal(toggleHead.getAttribute('title'), '流水线 pipeline/mode · 2/4 · 2 自动 · 1 半自动')
 
     const badgeOf = (id: string) =>
       pipeEl.querySelector(`[data-biu-id="${id}"] [data-testid="sidebar-pipeline-step-badge"]`)!
@@ -1393,7 +1415,7 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
       setLocalePreference('en-US')
     })
     await waitFor(() => {
-      assert.equal(toggleHead.getAttribute('title'), 'Pipeline 发布流 · 2/4 · 2 auto · 1 manual')
+      assert.equal(toggleHead.getAttribute('title'), 'Pipeline pipeline/mode · 2/4 · 2 auto · 1 manual')
     })
     assert.equal(b1.getAttribute('title'), 'Layer 1')
     assert.equal(b2a.getAttribute('title'), 'Layer 2 · Auto: starts automatically after upstream completes')
@@ -1417,7 +1439,7 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
       </MemoryRouter>,
     )
     assert.equal(badgeOf('m-2b').classList.contains('is-auto'), true)
-    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 3 自动 · 0 半自动')
+    assert.equal(toggleHead.getAttribute('title'), '流水线 pipeline/mode · 2/4 · 3 自动 · 0 半自动')
 
     // Failed PATCH rolls back optimistic toggle
     nextPatchOk = false
@@ -1426,7 +1448,7 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
     })
     assert.equal(patchCalls.length, 2)
     assert.equal(badgeOf('m-2b').classList.contains('is-auto'), true)
-    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 3 自动 · 0 半自动')
+    assert.equal(toggleHead.getAttribute('title'), '流水线 pipeline/mode · 2/4 · 3 自动 · 0 半自动')
   } finally {
     fetchSpy.mockRestore()
     offAgent()
@@ -1709,6 +1731,163 @@ test('Display menu toggles optional tree guides (default off) and persists in lo
     const afterOff = JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}') as Record<string, unknown>
     assert.equal(afterOff.showTreeGuides, false)
   } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar renders 4-level Loop branch (repo -> pipeline/<name> -> round folds -> steps), expands only latest round by default, and enforces single plain integer right counts', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  setLocalePreference('zh-CN')
+  const wtLoop = {
+    name: 'pipeline-dag-loop',
+    path: '/Users/me/biu/.worktrees/pipeline-dag-loop',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'pipeline-dag-loop',
+    branch: 'pipeline/dag-loop',
+    boundAt: 1,
+  }
+  const loopMeta = {
+    loopRunId: 'loop-42',
+    iteration: 2,
+    maxIterations: 5,
+    loopMode: 'manual' as const,
+    status: 'running' as const,
+    currentIteration: 2,
+  }
+  const sessions: SessionListItem[] = [
+    {
+      id: 'l-r1-1',
+      title: '架构规划',
+      eventCount: 2,
+      updatedAt: 100,
+      project: wtLoop,
+      loopRunId: 'loop-42',
+      loopIteration: 1,
+      loopMeta: { ...loopMeta, iteration: 1 },
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'l-r1-2',
+      title: '编码实现',
+      eventCount: 2,
+      updatedAt: 110,
+      project: wtLoop,
+      dependsOn: ['l-r1-1'],
+      loopRunId: 'loop-42',
+      loopIteration: 1,
+      loopMeta: { ...loopMeta, iteration: 1 },
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'l-r2-1',
+      title: '架构规划',
+      eventCount: 2,
+      updatedAt: 200,
+      project: wtLoop,
+      loopRunId: 'loop-42',
+      loopIteration: 2,
+      loopMeta,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'l-r2-2',
+      title: '编码实现',
+      eventCount: 2,
+      updatedAt: 210,
+      project: wtLoop,
+      dependsOn: ['l-r2-1'],
+      loopRunId: 'loop-42',
+      loopIteration: 2,
+      loopMeta,
+    },
+  ]
+
+  const state = {
+    sessions,
+    agentId: 'l-r2-2',
+    agentStates: {
+      'l-r1-1': 'idle',
+      'l-r1-2': 'idle',
+      'l-r2-1': 'idle',
+      'l-r2-2': 'working',
+    } as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="l-r2-2" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // 4-level structure: repo -> pipeline/dag-loop (no redundant pipelineTitle layer) -> round folds -> steps
+    const branchEl = view.container.querySelector('[data-pipeline-branch="true"][data-loop-run-id="loop-42"]')!
+    assert.ok(branchEl)
+    assert.equal(branchEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, 'pipeline/dag-loop')
+
+    const iters = Array.from(branchEl.querySelectorAll('[data-testid="sidebar-pipeline-loop-iter"]'))
+    assert.equal(iters.length, 2)
+    // Latest round 2 on top (expanded by default), historical round 1 below (collapsed by default)
+    assert.equal(iters[0]!.getAttribute('data-loop-iteration'), '2')
+    assert.equal(iters[0]!.getAttribute('data-loop-latest'), 'true')
+    assert.equal(iters[0]!.querySelector('[data-testid="sidebar-pipeline-loop-iter-toggle"]')?.getAttribute('aria-expanded'), 'true')
+    assert.ok(iters[0]!.querySelector('[data-biu-id="l-r2-1"]'))
+    assert.ok(iters[0]!.querySelector('[data-biu-id="l-r2-2"]'))
+
+    assert.equal(iters[1]!.getAttribute('data-loop-iteration'), '1')
+    assert.equal(iters[1]!.getAttribute('data-loop-latest'), 'false')
+    assert.equal(iters[1]!.querySelector('[data-testid="sidebar-pipeline-loop-iter-toggle"]')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(iters[1]!.querySelector('[data-biu-id="l-r1-1"]'), null, 'historical round 1 must be collapsed by default')
+
+    // HARD CONSTRAINT: every right-side .sidebar-chat-count on branch head and iteration heads is strictly a single plain integer
+    const branchCount = branchEl.querySelector(':scope > .sidebar-group-head .sidebar-chat-count')?.textContent?.trim() ?? ''
+    assert.equal(branchCount, '4')
+    assert.match(branchCount, /^\d+$/)
+    for (const iterEl of iters) {
+      const iterCount = iterEl.querySelector(':scope > .sidebar-group-head .sidebar-chat-count')?.textContent?.trim() ?? ''
+      assert.equal(iterCount, '2')
+      assert.match(iterCount, /^\d+$/)
+      assert.ok(!iterCount.includes('/'))
+      assert.ok(!iterCount.includes('['))
+      assert.ok(!iterCount.includes('✓'))
+    }
+
+    // Clicking historical round 1 expands it manually
+    await act(async () => {
+      fireEvent.click(iters[1]!.querySelector('[data-testid="sidebar-pipeline-loop-iter-toggle"]')!)
+    })
+    assert.ok(iters[1]!.querySelector('[data-biu-id="l-r1-1"]'))
+
+    // Collapse round 1 again, then navigate routeAgentId into round 1 -> auto-expands round 1
+    await act(async () => {
+      fireEvent.click(iters[1]!.querySelector('[data-testid="sidebar-pipeline-loop-iter-toggle"]')!)
+    })
+    assert.equal(iters[1]!.querySelector('[data-biu-id="l-r1-1"]'), null)
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="l-r1-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.ok(iters[1]!.querySelector('[data-biu-id="l-r1-1"]'))
+  } finally {
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
     useSidebarCollapseStore.setState({ collapsed: {} })
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }

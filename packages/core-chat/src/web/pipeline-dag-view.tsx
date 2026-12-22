@@ -1,13 +1,32 @@
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ArrowPathIcon, ArrowTopRightOnSquareIcon, PlayIcon, PlusIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowPathIcon,
+  ArrowTopRightOnSquareIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  PlayIcon,
+  PlusIcon,
+  StopIcon,
+  XMarkIcon,
+} from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { useI18n } from '@biu/public-i18n/react'
-import { isPipelineNodeCompleted, localizeSessionMascotTitle, type PipelineHandoffMode } from '@biu/types/session'
+import {
+  PIPELINE_LOOP_DEFAULT_MAX_ITERATIONS,
+  PIPELINE_LOOP_MAX_ITERATIONS,
+  PIPELINE_LOOP_MIN_ITERATIONS,
+  isPipelineNodeCompleted,
+  localizeSessionMascotTitle,
+  type PipelineHandoffMode,
+  type PipelineLoopDagInfo,
+  type PipelineLoopMode,
+  type PipelineLoopStopReason,
+} from '@biu/types/session'
 import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
   bindSessionView,
   useSessionViewValue,
@@ -16,6 +35,7 @@ import {
 } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/web-slots'
 import { CHAT_I18N_NS } from './locales/index.ts'
+import { getPipelineTabTarget } from './pipeline-tab-target.ts'
 import './pipeline-dag.css'
 
 export interface PipelineDagNodeDto {
@@ -48,6 +68,8 @@ export interface PipelineDagResponseDto {
   pipelineKey: string
   worktreeKey: string
   worktreePath?: string
+  branch?: string
+  isPipelineBranch?: boolean
   rootAgentId: string
   title: string
   completedCount: number
@@ -56,6 +78,7 @@ export interface PipelineDagResponseDto {
   gitSummary?: string
   nodes: PipelineDagNodeDto[]
   edges: Array<{ from: string; to: string }>
+  loop?: PipelineLoopDagInfo
 }
 
 const NODE_W = 228
@@ -124,7 +147,16 @@ export function extractRootAgentIdFromPaneId(paneId?: string): string {
   if (!paneId) return ''
   const idx = paneId.indexOf('::')
   if (idx < 0) return ''
-  return paneId.slice(idx + 2).trim()
+  const raw = paneId.slice(idx + 2).trim()
+  if (raw.startsWith('loop:')) return ''
+  return raw
+}
+
+export function extractLoopRunIdFromPaneId(paneId?: string): string {
+  if (!paneId) return ''
+  const prefix = 'pipeline::loop:'
+  if (!paneId.startsWith(prefix)) return ''
+  return paneId.slice(prefix.length).trim()
 }
 
 function buildPreviewHandoffPacket(
@@ -154,10 +186,12 @@ function buildPreviewHandoffPacket(
 
 async function fetchPipelineJson(
   agentId: string,
+  iteration: number | undefined,
   fallbackError: (status: number) => string,
 ): Promise<{ data?: PipelineDagResponseDto; error?: string }> {
   try {
-    const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/pipeline`)
+    const query = iteration && iteration >= 1 ? `?iteration=${iteration}` : ''
+    const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/pipeline${query}`)
     const body = (await res.json().catch(() => null)) as (PipelineDagResponseDto & { error?: string }) | null
     if (!res.ok || !body || !Array.isArray(body.nodes)) {
       return { error: body?.error || fallbackError(res.status) }
@@ -165,6 +199,68 @@ async function fetchPipelineJson(
     return { data: body }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postEnablePipelineLoop(
+  agentId: string,
+  payload: {
+    maxIterations: number
+    loopMode: PipelineLoopMode
+    stopOnNoChange: boolean
+    seedPrompt?: string
+  },
+  fallbackError: (status: number) => string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/pipeline/loop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    if (!res.ok) return { ok: false, error: body?.error || fallbackError(res.status) }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function patchPipelineLoopMode(
+  loopRunId: string,
+  loopMode: PipelineLoopMode,
+  fallbackError: (status: number) => string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/api/pipeline-loops/${encodeURIComponent(loopRunId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ loopMode }),
+    })
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    if (!res.ok) return { ok: false, error: body?.error || fallbackError(res.status) }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postPipelineLoopAction(
+  loopRunId: string,
+  action: 'continue' | 'stop',
+  fallbackError: (status: number) => string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/api/pipeline-loops/${encodeURIComponent(loopRunId)}/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    if (!res.ok) return { ok: false, error: body?.error || fallbackError(res.status) }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
 
@@ -225,53 +321,100 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
     getAgentStatusesSnapshot,
   )
 
-  const targetAgentId = extractRootAgentIdFromPaneId(paneId) || activeAgentId || ''
+  const paneHint = getPipelineTabTarget(paneId)
+  const paneLoopRunId = extractLoopRunIdFromPaneId(paneId)
+  const loopSessionAnchor = useMemo(() => {
+    if (!paneLoopRunId) return ''
+    const matching = sessions
+      .filter((s) => s.loopRunId === paneLoopRunId)
+      .sort((a, b) => (b.loopIteration ?? 0) - (a.loopIteration ?? 0))
+    return matching[0]?.id ?? ''
+  }, [paneLoopRunId, sessions])
+
+  const targetAgentId =
+    extractRootAgentIdFromPaneId(paneId) ||
+    paneHint?.rootAgentId ||
+    loopSessionAnchor ||
+    activeAgentId ||
+    ''
+  const [requestedIteration, setRequestedIteration] = useState<number | undefined>(() => paneHint?.iteration)
   const [data, setData] = useState<PipelineDagResponseDto | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string>('')
   const [startingId, setStartingId] = useState<string | null>(null)
   const [updatingModeId, setUpdatingModeId] = useState<string | null>(null)
+  const [loopActionBusy, setLoopActionBusy] = useState<'mode' | 'continue' | 'stop' | null>(null)
+  const [enableDialogOpen, setEnableDialogOpen] = useState(false)
+  const [enableMaxIterations, setEnableMaxIterations] = useState(PIPELINE_LOOP_DEFAULT_MAX_ITERATIONS)
+  const [enableLoopMode, setEnableLoopMode] = useState<PipelineLoopMode>('manual')
+  const [enableStopOnNoChange, setEnableStopOnNoChange] = useState(true)
+  const [enableSeedPrompt, setEnableSeedPrompt] = useState('')
+  const [enablingLoop, setEnablingLoop] = useState(false)
+
+  useEffect(() => {
+    return onAppEvent('biu:open-pipeline-tab', (detail) => {
+      if (!detail) return
+      const matchesLoop = Boolean(paneLoopRunId && detail.loopRunId === paneLoopRunId)
+      const matchesRoot = Boolean(!paneLoopRunId && targetAgentId && detail.rootAgentId === targetAgentId)
+      if (!matchesLoop && !matchesRoot) return
+      if (typeof detail.iteration === 'number' && detail.iteration >= 1) {
+        setRequestedIteration(detail.iteration)
+      }
+    })
+  }, [paneLoopRunId, targetAgentId])
 
   const sessionsSig = useMemo(
     () =>
       sessions
-        .map((s) => `${s.id}:${s.updatedAt}:${s.dependsOn?.join(',') ?? ''}:${s.handoffMode ?? ''}:${s.agentState?.state ?? ''}:${s.agentState?.lastTurnEndReason ?? ''}`)
+        .map(
+          (s) =>
+            `${s.id}:${s.updatedAt}:${s.dependsOn?.join(',') ?? ''}:${s.handoffMode ?? ''}:${s.agentState?.state ?? ''}:${s.agentState?.lastTurnEndReason ?? ''}:${s.loopRunId ?? ''}:${s.loopIteration ?? ''}:${s.loopMeta?.status ?? ''}:${s.loopMeta?.currentIteration ?? ''}`,
+        )
         .join('|'),
     [sessions],
   )
 
-  const fetchPipeline = useCallback(async () => {
-    if (!targetAgentId) {
-      setData(null)
-      return
-    }
-    setLoading(true)
-    setError(null)
-    await runWithFinally(
-      async () => {
-        const res = await fetchPipelineJson(targetAgentId, (status) =>
-          t('pipeline.loadFailed', { status }),
-        )
-        if (res.error || !res.data) {
-          setError(res.error ?? t('pipeline.loadFailed', { status: 500 }))
-          return
-        }
-        const body = res.data
-        setData(body)
-        setSelectedId((prev) =>
-          prev && body.nodes.some((n) => n.id === prev) ? prev : (body.nodes[0]?.id ?? ''),
-        )
-        if (paneId.startsWith('pipeline::')) {
-          emitAppEvent('biu:inspector-caption', {
-            id: paneId,
-            label: body.title || t('pipeline.tabLabel'),
-          })
-        }
-      },
-      () => setLoading(false),
-    )
-  }, [paneId, t, targetAgentId])
+  const fetchPipeline = useCallback(
+    async (iterOverride?: number | 'latest') => {
+      if (!targetAgentId) {
+        setData(null)
+        return
+      }
+      const iterToFetch =
+        iterOverride === 'latest'
+          ? undefined
+          : typeof iterOverride === 'number'
+            ? iterOverride
+            : requestedIteration
+      setLoading(true)
+      setError(null)
+      await runWithFinally(
+        async () => {
+          const res = await fetchPipelineJson(targetAgentId, iterToFetch, (status) =>
+            t('pipeline.loadFailed', { status }),
+          )
+          if (res.error || !res.data) {
+            setError(res.error ?? t('pipeline.loadFailed', { status: 500 }))
+            return
+          }
+          const body = res.data
+          setData(body)
+          setSelectedId((prev) =>
+            prev && body.nodes.some((n) => n.id === prev) ? prev : (body.nodes[0]?.id ?? ''),
+          )
+          if (paneId.startsWith('pipeline::')) {
+            emitAppEvent('biu:inspector-caption', {
+              id: paneId,
+              label: body.title || t('pipeline.tabLabel'),
+            })
+          }
+        },
+        () => setLoading(false),
+      )
+    },
+    [paneId, requestedIteration, t, targetAgentId],
+  )
 
   useEffect(() => {
     if (!active && data) return
@@ -387,6 +530,151 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
     )
   }
 
+  const loopInfo = data?.loop ?? null
+  const viewedIterationRecord = useMemo(() => {
+    if (!loopInfo) return null
+    return (
+      loopInfo.iterations.find((it) => it.iteration === loopInfo.viewedIteration) ??
+      loopInfo.iterations[loopInfo.iterations.length - 1] ??
+      null
+    )
+  }, [loopInfo])
+
+  const loopStatusLabel = (status: PipelineLoopDagInfo['status'], stopReason?: PipelineLoopStopReason): string => {
+    if (status === 'completed' && stopReason === 'converged') {
+      return t('pipeline.loop.reason.converged')
+    }
+    return t(`pipeline.loop.status.${status}`)
+  }
+
+  const loopStopReasonLabel = (reason?: PipelineLoopStopReason): string => {
+    if (!reason) return ''
+    return t(`pipeline.loop.reason.${reason}`)
+  }
+
+  const openEnableLoopDialog = () => {
+    const entryNode = liveNodes.find((n) => n.dependsOn.length === 0) ?? liveNodes[0]
+    setEnableMaxIterations(PIPELINE_LOOP_DEFAULT_MAX_ITERATIONS)
+    setEnableLoopMode('manual')
+    setEnableStopOnNoChange(true)
+    setEnableSeedPrompt(entryNode?.pipelinePrompt?.trim() || '')
+    setEnableDialogOpen(true)
+  }
+
+  const handleSubmitEnableLoop = async () => {
+    if (enablingLoop || !data) return
+    setEnablingLoop(true)
+    setError(null)
+    await runWithFinally(
+      async () => {
+        const clampedMax = Math.min(
+          PIPELINE_LOOP_MAX_ITERATIONS,
+          Math.max(PIPELINE_LOOP_MIN_ITERATIONS, Math.floor(Number(enableMaxIterations) || PIPELINE_LOOP_DEFAULT_MAX_ITERATIONS)),
+        )
+        const res = await postEnablePipelineLoop(
+          data.rootAgentId || targetAgentId,
+          {
+            maxIterations: clampedMax,
+            loopMode: enableLoopMode,
+            stopOnNoChange: enableStopOnNoChange,
+            ...(enableSeedPrompt.trim() ? { seedPrompt: enableSeedPrompt.trim() } : {}),
+          },
+          (status) => t('pipeline.loop.enableFailed', { status }),
+        )
+        if (!res.ok) {
+          setError(res.error ?? t('pipeline.loop.enableFailed', { status: 500 }))
+          return
+        }
+        setEnableDialogOpen(false)
+        setRequestedIteration(undefined)
+        await sessionView?.refreshSessions?.({ refresh: true })
+        await fetchPipeline('latest')
+      },
+      () => setEnablingLoop(false),
+    )
+  }
+
+  const handleLoopModeChange = async (nextMode: PipelineLoopMode) => {
+    if (!loopInfo || loopActionBusy || loopInfo.loopMode === nextMode) return
+    setLoopActionBusy('mode')
+    setError(null)
+    await runWithFinally(
+      async () => {
+        const res = await patchPipelineLoopMode(loopInfo.loopRunId, nextMode, (status) =>
+          t('pipeline.loop.actionFailed', { status }),
+        )
+        if (!res.ok) {
+          setError(res.error ?? t('pipeline.loop.actionFailed', { status: 500 }))
+          return
+        }
+        await sessionView?.refreshSessions?.({ refresh: true })
+        await fetchPipeline()
+      },
+      () => setLoopActionBusy(null),
+    )
+  }
+
+  const handleLoopContinue = async () => {
+    if (!loopInfo || loopActionBusy) return
+    setLoopActionBusy('continue')
+    setError(null)
+    await runWithFinally(
+      async () => {
+        const res = await postPipelineLoopAction(loopInfo.loopRunId, 'continue', (status) =>
+          t('pipeline.loop.actionFailed', { status }),
+        )
+        if (!res.ok) {
+          setError(res.error ?? t('pipeline.loop.actionFailed', { status: 500 }))
+          return
+        }
+        setRequestedIteration(undefined)
+        await sessionView?.refreshSessions?.({ refresh: true })
+        await fetchPipeline('latest')
+      },
+      () => setLoopActionBusy(null),
+    )
+  }
+
+  const handleLoopStop = async () => {
+    if (!loopInfo || loopActionBusy) return
+    setLoopActionBusy('stop')
+    setError(null)
+    await runWithFinally(
+      async () => {
+        const res = await postPipelineLoopAction(loopInfo.loopRunId, 'stop', (status) =>
+          t('pipeline.loop.actionFailed', { status }),
+        )
+        if (!res.ok) {
+          setError(res.error ?? t('pipeline.loop.actionFailed', { status: 500 }))
+          return
+        }
+        await sessionView?.refreshSessions?.({ refresh: true })
+        await fetchPipeline()
+      },
+      () => setLoopActionBusy(null),
+    )
+  }
+
+  const handleSelectIteration = (iteration: number) => {
+    setRequestedIteration(iteration)
+    void fetchPipeline(iteration)
+  }
+
+  const canContinueLoop = Boolean(
+    loopInfo &&
+      (loopInfo.status === 'paused_manual' || loopInfo.status === 'stopped') &&
+      loopInfo.currentIteration < loopInfo.maxIterations,
+  )
+  const canStopLoop = Boolean(
+    loopInfo && (loopInfo.status === 'running' || loopInfo.status === 'paused_manual'),
+  )
+  const isViewingHistory = Boolean(
+    loopInfo && loopInfo.viewedIteration < loopInfo.currentIteration,
+  )
+  const activeStopReason =
+    viewedIterationRecord?.stopReason ??
+    (loopInfo && loopInfo.viewedIteration === loopInfo.currentIteration ? loopInfo.stopReason : undefined)
+
   return (
     <div className="pipeline-dag-root" data-testid="pipeline-dag-view" data-pipeline-root={data?.rootAgentId ?? targetAgentId}>
       <div className="pipeline-dag-toolbar">
@@ -394,6 +682,77 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
           <h2 className="pipeline-dag-title" data-testid="pipeline-dag-title">
             {data?.title || t('pipeline.tabLabel')}
           </h2>
+          {loopInfo ? (
+            <span
+              className={`pipeline-dag-loop-pill is-${loopInfo.status}`}
+              data-testid="pipeline-dag-loop-badge"
+              data-loop-status={loopInfo.status}
+            >
+              {t('pipeline.loop.badge', {
+                current: loopInfo.currentIteration,
+                max: loopInfo.maxIterations,
+                status: loopStatusLabel(loopInfo.status, loopInfo.stopReason),
+              })}
+            </span>
+          ) : null}
+          {loopInfo && loopInfo.iterations.length > 0 ? (
+            loopInfo.iterations.length <= 6 ? (
+              <div
+                className="pipeline-dag-segment"
+                role="tablist"
+                aria-label={t('pipeline.loop.roundLabel', { n: loopInfo.viewedIteration })}
+                data-testid="pipeline-dag-round-switcher"
+              >
+                {loopInfo.iterations.map((it) => {
+                  const isActiveRound = it.iteration === loopInfo.viewedIteration
+                  return (
+                    <button
+                      key={it.iteration}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveRound}
+                      className={`pipeline-dag-segment-btn${isActiveRound ? ' is-active' : ''}`}
+                      data-testid={`pipeline-dag-round-${it.iteration}`}
+                      onClick={() => handleSelectIteration(it.iteration)}
+                    >
+                      {t('pipeline.loop.roundLabel', { n: it.iteration })}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="pipeline-dag-segment" data-testid="pipeline-dag-round-switcher">
+                <button
+                  type="button"
+                  className="pipeline-dag-segment-btn"
+                  data-testid="pipeline-dag-round-prev"
+                  aria-label={t('pipeline.loop.prevRound')}
+                  disabled={loopInfo.viewedIteration <= 1}
+                  onClick={() => handleSelectIteration(Math.max(1, loopInfo.viewedIteration - 1))}
+                >
+                  <ChevronLeftIcon className="size-3.5" aria-hidden />
+                </button>
+                <span className="pipeline-dag-round-range" data-testid="pipeline-dag-round-range">
+                  {t('pipeline.loop.roundRange', {
+                    current: loopInfo.viewedIteration,
+                    total: loopInfo.currentIteration,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  className="pipeline-dag-segment-btn"
+                  data-testid="pipeline-dag-round-next"
+                  aria-label={t('pipeline.loop.nextRound')}
+                  disabled={loopInfo.viewedIteration >= loopInfo.currentIteration}
+                  onClick={() =>
+                    handleSelectIteration(Math.min(loopInfo.currentIteration, loopInfo.viewedIteration + 1))
+                  }
+                >
+                  <ChevronRightIcon className="size-3.5" aria-hidden />
+                </button>
+              </div>
+            )
+          ) : null}
           {data ? (
             <span className="pipeline-dag-meta-pill" data-testid="pipeline-dag-progress">
               {completedCount}/{liveNodes.length}
@@ -406,6 +765,77 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
           ) : null}
         </div>
         <div className="pipeline-dag-toolbar-actions">
+          {loopInfo ? (
+            <>
+              <div
+                className="pipeline-dag-segment"
+                role="radiogroup"
+                aria-label={t('pipeline.loop.modeLabel')}
+                data-testid="pipeline-dag-loop-mode-group"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={loopInfo.loopMode === 'manual'}
+                  className={`pipeline-dag-segment-btn${loopInfo.loopMode === 'manual' ? ' is-active' : ''}`}
+                  data-testid="pipeline-dag-loop-mode-manual"
+                  disabled={loopActionBusy !== null}
+                  onClick={() => void handleLoopModeChange('manual')}
+                >
+                  {t('pipeline.mode.manualShort')}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={loopInfo.loopMode === 'auto'}
+                  className={`pipeline-dag-segment-btn${loopInfo.loopMode === 'auto' ? ' is-active' : ''}`}
+                  data-testid="pipeline-dag-loop-mode-auto"
+                  disabled={loopActionBusy !== null}
+                  onClick={() => void handleLoopModeChange('auto')}
+                >
+                  {t('pipeline.mode.autoShort')}
+                </button>
+              </div>
+              {canContinueLoop ? (
+                <button
+                  type="button"
+                  className="pipeline-dag-btn is-primary"
+                  data-testid="pipeline-dag-loop-continue"
+                  disabled={loopActionBusy !== null}
+                  onClick={() => void handleLoopContinue()}
+                >
+                  <PlayIcon className="size-3.5" aria-hidden />
+                  <span>
+                    {loopActionBusy === 'continue'
+                      ? t('pipeline.loop.continuing')
+                      : t('pipeline.loop.continueNext', { next: loopInfo.currentIteration + 1 })}
+                  </span>
+                </button>
+              ) : null}
+              {canStopLoop ? (
+                <button
+                  type="button"
+                  className="pipeline-dag-btn is-danger"
+                  data-testid="pipeline-dag-loop-stop"
+                  disabled={loopActionBusy !== null}
+                  onClick={() => void handleLoopStop()}
+                >
+                  <StopIcon className="size-3.5" aria-hidden />
+                  <span>{loopActionBusy === 'stop' ? t('pipeline.loop.stopping') : t('pipeline.loop.stop')}</span>
+                </button>
+              ) : null}
+            </>
+          ) : liveNodes.length >= 2 && data?.isPipelineBranch !== false ? (
+            <button
+              type="button"
+              className="pipeline-dag-btn"
+              data-testid="pipeline-dag-enable-loop"
+              onClick={openEnableLoopDialog}
+            >
+              <ArrowPathIcon className="size-3.5" aria-hidden />
+              <span>{t('pipeline.loop.enable')}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="pipeline-dag-btn"
@@ -418,6 +848,38 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
           </button>
         </div>
       </div>
+
+      {isViewingHistory && loopInfo ? (
+        <div className="pipeline-dag-history-banner" data-testid="pipeline-dag-history-banner">
+          <span>{t('pipeline.loop.historyBanner', { viewed: loopInfo.viewedIteration })}</span>
+          <button
+            type="button"
+            className="pipeline-dag-btn is-sm"
+            data-testid="pipeline-dag-return-latest"
+            onClick={() => handleSelectIteration(loopInfo.currentIteration)}
+          >
+            {t('pipeline.loop.returnLatest', { latest: loopInfo.currentIteration })}
+          </button>
+        </div>
+      ) : null}
+
+      {loopInfo && (viewedIterationRecord?.ledgerSummary || activeStopReason) ? (
+        <div className="pipeline-dag-ledger-bar" data-testid="pipeline-dag-ledger-bar">
+          <div className="pipeline-dag-ledger-head">
+            <span>{t('pipeline.loop.ledgerTitle', { iteration: loopInfo.viewedIteration })}</span>
+            {activeStopReason ? (
+              <span className="pipeline-dag-meta-pill" data-testid="pipeline-dag-stop-reason">
+                {loopStopReasonLabel(activeStopReason)}
+              </span>
+            ) : null}
+          </div>
+          {viewedIterationRecord?.ledgerSummary ? (
+            <pre className="pipeline-dag-ledger-text" data-testid="pipeline-dag-ledger-text">
+              {viewedIterationRecord.ledgerSummary}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <div className="pipeline-dag-error" role="alert" data-testid="pipeline-dag-error">
@@ -671,6 +1133,116 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
                 {buildPreviewHandoffPacket(selectedNode, liveNodeById, data?.gitSummary ?? '') ||
                   t('pipeline.noHandoffPacket')}
               </pre>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {enableDialogOpen ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!enablingLoop) setEnableDialogOpen(false)
+          }}
+        >
+          <div
+            className="modal-card handoff-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('pipeline.loop.enableTitle')}
+            data-testid="pipeline-loop-enable-dialog"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-head">
+              <span className="modal-title">{t('pipeline.loop.enableTitle')}</span>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label={t('pipeline.loop.cancel')}
+                disabled={enablingLoop}
+                onClick={() => setEnableDialogOpen(false)}
+              >
+                <XMarkIcon className="size-4" aria-hidden />
+              </button>
+            </div>
+            <div className="handoff-dialog-body">
+              <label className="handoff-field">
+                <span className="handoff-field-label">{t('pipeline.loop.maxIterationsLabel')}</span>
+                <input
+                  type="number"
+                  min={PIPELINE_LOOP_MIN_ITERATIONS}
+                  max={PIPELINE_LOOP_MAX_ITERATIONS}
+                  value={enableMaxIterations}
+                  className="handoff-input"
+                  data-testid="pipeline-loop-max-input"
+                  onChange={(event) => setEnableMaxIterations(Number(event.target.value))}
+                />
+              </label>
+
+              <div className="handoff-field">
+                <span className="handoff-field-label">{t('pipeline.loop.modeLabel')}</span>
+                <div className="handoff-mode-group">
+                  <button
+                    type="button"
+                    className={`handoff-mode-option${enableLoopMode === 'manual' ? ' is-active' : ''}`}
+                    data-testid="pipeline-loop-mode-manual"
+                    onClick={() => setEnableLoopMode('manual')}
+                  >
+                    <span className="handoff-mode-option-title">{t('pipeline.mode.manualShort')}</span>
+                    <span className="handoff-mode-option-desc">{t('pipeline.loop.modeManualDesc')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`handoff-mode-option${enableLoopMode === 'auto' ? ' is-active' : ''}`}
+                    data-testid="pipeline-loop-mode-auto"
+                    onClick={() => setEnableLoopMode('auto')}
+                  >
+                    <span className="handoff-mode-option-title">{t('pipeline.mode.autoShort')}</span>
+                    <span className="handoff-mode-option-desc">{t('pipeline.loop.modeAutoDesc')}</span>
+                  </button>
+                </div>
+              </div>
+
+              <label className="handoff-check-row">
+                <input
+                  type="checkbox"
+                  checked={enableStopOnNoChange}
+                  data-testid="pipeline-loop-stop-no-change"
+                  onChange={(event) => setEnableStopOnNoChange(event.target.checked)}
+                />
+                <span>{t('pipeline.loop.stopOnNoChange')}</span>
+              </label>
+
+              <label className="handoff-field">
+                <span className="handoff-field-label">{t('pipeline.loop.seedPromptLabel')}</span>
+                <textarea
+                  className="handoff-textarea"
+                  value={enableSeedPrompt}
+                  placeholder={t('pipeline.loop.seedPromptPlaceholder')}
+                  data-testid="pipeline-loop-seed-input"
+                  onChange={(event) => setEnableSeedPrompt(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="handoff-dialog-foot">
+              <button
+                type="button"
+                className="pipeline-dag-btn"
+                disabled={enablingLoop}
+                onClick={() => setEnableDialogOpen(false)}
+              >
+                {t('pipeline.loop.cancel')}
+              </button>
+              <button
+                type="button"
+                className="pipeline-dag-btn is-primary"
+                data-testid="pipeline-loop-enable-submit"
+                disabled={enablingLoop}
+                onClick={() => void handleSubmitEnableLoop()}
+              >
+                {enablingLoop ? t('pipeline.loop.enabling') : t('pipeline.loop.enableSubmit')}
+              </button>
             </div>
           </div>
         </div>

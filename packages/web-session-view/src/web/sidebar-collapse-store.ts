@@ -7,6 +7,7 @@ export type SidebarCollapseState = {
   collapsed: Record<string, boolean>
   toggle: (key: string) => void
   expand: (key: string) => void
+  setCollapsed: (key: string, collapsed: boolean) => void
 }
 
 export const useSidebarCollapseStore = create<SidebarCollapseState>()(
@@ -21,6 +22,11 @@ export const useSidebarCollapseStore = create<SidebarCollapseState>()(
         set((state) => {
           if (!state.collapsed[key]) return state
           return { collapsed: { ...state.collapsed, [key]: false } }
+        }),
+      setCollapsed: (key, collapsed) =>
+        set((state) => {
+          if (key in state.collapsed && Boolean(state.collapsed[key]) === collapsed) return state
+          return { collapsed: { ...state.collapsed, [key]: collapsed } }
         }),
     }),
     {

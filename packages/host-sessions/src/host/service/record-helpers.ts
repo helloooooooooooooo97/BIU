@@ -45,6 +45,8 @@ export type SessionConfigPatch = Omit<
   | 'pipelinePrompt'
   | 'handoffMode'
   | 'handoffTriggeredFrom'
+  | 'loopRunId'
+  | 'loopIteration'
 > & {
   title?: string | null
   runtime?: SessionRuntime | null
@@ -58,6 +60,8 @@ export type SessionConfigPatch = Omit<
   pipelinePrompt?: string | null
   handoffMode?: SessionConfig['handoffMode'] | null
   handoffTriggeredFrom?: Record<string, number> | null
+  loopRunId?: string | null
+  loopIteration?: number | null
 }
 
 export interface SessionCacheStats {

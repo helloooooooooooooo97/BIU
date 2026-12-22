@@ -143,6 +143,45 @@ export function PipelineFlowGlyph({ className }: { className?: string }) {
   )
 }
 
+export function PipelineLoopGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
+    >
+      <path d="M3 7.5A4.75 4.75 0 0 1 11.2 4.3" />
+      <path d="M9.75 4.45h2v-2" />
+      <path d="M13 8.5a4.75 4.75 0 0 1-8.2 3.2" />
+      <path d="M6.25 11.55h-2v2" />
+      <circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function PipelineLoopIterGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
+    >
+      <circle cx="8" cy="8" r="3.75" />
+      <circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 export function PipelineTopologyGlyph({ className }: { className?: string }) {
   return (
     <svg
@@ -726,6 +765,46 @@ export const PipelineFoldGlyph = memo(function PipelineFoldGlyph({
     <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
       <span className="sidebar-group-fold-face">
         <PipelineFlowGlyph className={chromeIconClass()} />
+      </span>
+      <span className="sidebar-group-fold-chevron">
+        <ChevronRightIcon
+          className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+        />
+      </span>
+    </span>
+  )
+})
+
+/** Loop 根组折叠头的「循环箭环图标 + 折叠箭头」。 */
+export const PipelineLoopFoldGlyph = memo(function PipelineLoopFoldGlyph({
+  collapsed,
+}: {
+  collapsed: boolean
+}) {
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        <PipelineLoopGlyph className={chromeIconClass()} />
+      </span>
+      <span className="sidebar-group-fold-chevron">
+        <ChevronRightIcon
+          className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+        />
+      </span>
+    </span>
+  )
+})
+
+/** Loop 轮次折叠头的「轮次圆点图标 + 折叠箭头」。 */
+export const PipelineLoopIterFoldGlyph = memo(function PipelineLoopIterFoldGlyph({
+  collapsed,
+}: {
+  collapsed: boolean
+}) {
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        <PipelineLoopIterGlyph className={chromeIconClass('opacity-80')} />
       </span>
       <span className="sidebar-group-fold-chevron">
         <ChevronRightIcon

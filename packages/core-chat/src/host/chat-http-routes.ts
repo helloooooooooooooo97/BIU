@@ -84,6 +84,13 @@ import {
   triggerAgentHandoff,
   validateAgentDependsOnCycle,
 } from './pipeline-handoff.ts'
+import {
+  PipelineLoopError,
+  continuePipelineLoop,
+  enablePipelineLoop,
+  patchPipelineLoop,
+  stopPipelineLoop,
+} from './pipeline-loop.ts'
 
 export function createSessionAccessHelpers(ctx: Context) {
   const isInWorkspace = async (id: string): Promise<boolean> => {
@@ -978,6 +985,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
             accountId || undefined,
           )
         : new Map<string, number>()
+    if (
+      chat.pipelineLoopStore &&
+      items.some((item) => item.config?.loopRunId && !chat.pipelineLoopStore.peek(item.config.loopRunId))
+    ) {
+      await chat.pipelineLoopStore.hydrateAsync().catch(() => undefined)
+    }
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
@@ -992,6 +1005,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           item.project && gitInfoByPath
             ? applyGitWorktreeInfo(item.project, gitInfoByPath.get(item.project.path.trim()) ?? null)
             : item.project
+        const loopRunId = item.config?.loopRunId
+        const loopIteration = item.config?.loopIteration
+        const loopMeta =
+          loopRunId && chat.pipelineLoopStore
+            ? chat.pipelineLoopStore.peekBrief(loopRunId, loopIteration) ??
+              (project?.path ? chat.pipelineLoopStore.peekBriefByWorktree(project.path, loopIteration) : null)
+            : null
         return {
           id: item.id,
           version: item.version,
@@ -1017,6 +1037,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ...(item.config?.handoffTriggeredFrom && Object.keys(item.config.handoffTriggeredFrom).length
             ? { handoffTriggeredFrom: item.config.handoffTriggeredFrom }
             : {}),
+          ...(loopRunId ? { loopRunId } : {}),
+          ...(loopIteration !== undefined ? { loopIteration } : {}),
+          ...(loopMeta ? { loopMeta } : {}),
         }
       }),
     })
@@ -1085,9 +1108,128 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents/:id/pipeline', async (route) => {
     const record = await visibleSession(route.params.id)
     if (!record) return route.send(404, { error: 'unknown session' })
-    const summary = await buildPipelineDagSummary(ctx, route.params.id)
+    const iterRaw = route.query.get('iteration')?.trim()
+    const iteration: number | 'latest' | undefined =
+      iterRaw === 'latest'
+        ? 'latest'
+        : iterRaw && /^\d+$/.test(iterRaw)
+          ? Number(iterRaw)
+          : undefined
+    const summary = await buildPipelineDagSummary(ctx, route.params.id, {
+      loopStore: chat.pipelineLoopStore,
+      ...(iteration !== undefined ? { iteration } : {}),
+    })
     if (!summary) return route.send(404, { error: 'unknown session' })
     route.send(200, summary)
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/pipeline/loop', async (route) => {
+    const record = await requireManageableSession(route.params.id, route)
+    if (!record) return
+    await chat.activateAccount()
+    chat.syncRuntimeLlm?.()
+    const payload = ((await route.json().catch(() => ({}))) ?? {}) as {
+      maxIterations?: unknown
+      loopMode?: unknown
+      stopOnNoChange?: unknown
+      seedPrompt?: unknown
+      title?: unknown
+    }
+    try {
+      const loop = await enablePipelineLoop(ctx, chat.pipelineLoopStore, route.params.id, {
+        ...(typeof payload.maxIterations === 'number' ? { maxIterations: payload.maxIterations } : {}),
+        ...(payload.loopMode === 'manual' || payload.loopMode === 'auto' ? { loopMode: payload.loopMode } : {}),
+        ...(typeof payload.stopOnNoChange === 'boolean' ? { stopOnNoChange: payload.stopOnNoChange } : {}),
+        ...(typeof payload.seedPrompt === 'string' ? { seedPrompt: payload.seedPrompt } : {}),
+        ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+      })
+      route.send(201, { ok: true, loop })
+    } catch (error) {
+      if (error instanceof PipelineLoopError) {
+        return route.send(error.status, { error: error.message, code: error.code })
+      }
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  const resolveVisibleLoopRoot = async (loopRunId: string) => {
+    const run = await chat.pipelineLoopStore.getAsync(loopRunId)
+    if (!run) return null
+    for (let i = run.iterations.length - 1; i >= 0; i -= 1) {
+      const iter = run.iterations[i]!
+      for (const nodeId of iter.nodeIds) {
+        const rec = await visibleSession(nodeId)
+        if (rec) return { run, anchorAgentId: nodeId }
+      }
+    }
+    return null
+  }
+
+  ctx.http.route('GET', '/api/pipeline-loops/:loopRunId', async (route) => {
+    const found = await resolveVisibleLoopRoot(route.params.loopRunId)
+    if (!found) return route.send(404, { error: 'unknown pipeline loop' })
+    route.send(200, { loop: found.run })
+  })
+
+  ctx.http.route('PATCH', '/api/pipeline-loops/:loopRunId', async (route) => {
+    const found = await resolveVisibleLoopRoot(route.params.loopRunId)
+    if (!found) return route.send(404, { error: 'unknown pipeline loop' })
+    if (!(await requireWritableSession(found.anchorAgentId, route))) return
+    const payload = ((await route.json().catch(() => ({}))) ?? {}) as {
+      loopMode?: unknown
+      maxIterations?: unknown
+      stopOnNoChange?: unknown
+      seedPrompt?: unknown
+    }
+    try {
+      const loop = await patchPipelineLoop(chat.pipelineLoopStore, route.params.loopRunId, {
+        ...(payload.loopMode === 'manual' || payload.loopMode === 'auto' ? { loopMode: payload.loopMode } : {}),
+        ...(typeof payload.maxIterations === 'number' ? { maxIterations: payload.maxIterations } : {}),
+        ...(typeof payload.stopOnNoChange === 'boolean' ? { stopOnNoChange: payload.stopOnNoChange } : {}),
+        ...(typeof payload.seedPrompt === 'string' ? { seedPrompt: payload.seedPrompt } : {}),
+      })
+      route.send(200, { ok: true, loop })
+    } catch (error) {
+      if (error instanceof PipelineLoopError) {
+        return route.send(error.status, { error: error.message, code: error.code })
+      }
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/pipeline-loops/:loopRunId/continue', async (route) => {
+    const found = await resolveVisibleLoopRoot(route.params.loopRunId)
+    if (!found) return route.send(404, { error: 'unknown pipeline loop' })
+    if (!(await requireManageableSession(found.anchorAgentId, route))) return
+    await chat.activateAccount()
+    chat.syncRuntimeLlm?.()
+    const payload = ((await route.json().catch(() => ({}))) ?? {}) as { seedPrompt?: unknown }
+    try {
+      const loop = await continuePipelineLoop(ctx, chat.pipelineLoopStore, route.params.loopRunId, {
+        ...(typeof payload.seedPrompt === 'string' ? { seedPrompt: payload.seedPrompt } : {}),
+      })
+      route.send(200, { ok: true, loop })
+    } catch (error) {
+      if (error instanceof PipelineLoopError) {
+        return route.send(error.status, { error: error.message, code: error.code })
+      }
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/pipeline-loops/:loopRunId/stop', async (route) => {
+    const found = await resolveVisibleLoopRoot(route.params.loopRunId)
+    if (!found) return route.send(404, { error: 'unknown pipeline loop' })
+    if (!(await requireManageableSession(found.anchorAgentId, route))) return
+    try {
+      const loop = await stopPipelineLoop(ctx, chat.pipelineLoopStore, route.params.loopRunId)
+      route.send(200, { ok: true, loop })
+    } catch (error) {
+      if (error instanceof PipelineLoopError) {
+        return route.send(error.status, { error: error.message, code: error.code })
+      }
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
   })
 
   ctx.http.route('POST', '/api/agents/:id/handoff', async (route) => {

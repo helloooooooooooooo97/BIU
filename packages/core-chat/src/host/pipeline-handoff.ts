@@ -8,6 +8,7 @@ import {
   PIPELINE_UNGROUPED_WORKTREE_KEY,
   buildWorktreePipelines,
   detectDependsOnCycle,
+  isPipelineBranch,
   isPipelineNodeCompleted,
   isPipelineTurnComplete,
   normalizeDependsOnList,
@@ -16,12 +17,15 @@ import {
   type HostAgentStateSnapshot,
   type MessageSender,
   type PipelineHandoffMode,
+  type PipelineLoopDagInfo,
   type PipelineNodeInput,
   type SessionEvent,
   type SessionRecord,
   type SessionSummary,
 } from '@biu/types/session'
 import { readAgentStateSnapshot } from './chat-runtime.ts'
+import type { PipelineLoopStore } from './pipeline-loop-store.ts'
+import { buildPipelineLoopDagInfo } from './pipeline-loop.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -255,6 +259,8 @@ export interface PipelineDagSummary {
   pipelineKey: string
   worktreeKey: string
   worktreePath?: string
+  branch?: string
+  isPipelineBranch?: boolean
   rootAgentId: string
   title: string
   completedCount: number
@@ -263,6 +269,7 @@ export interface PipelineDagSummary {
   gitSummary: string
   nodes: PipelineDagNodeSummary[]
   edges: Array<{ from: string; to: string }>
+  loop?: PipelineLoopDagInfo
 }
 
 function readPipelineNodeSnapshot(ctx: Context, summary: SessionSummary): HostAgentStateSnapshot {
@@ -301,6 +308,8 @@ export async function buildPipelineDagSummary(
   agentId: string,
   opts?: {
     gitSummaryLoader?: (cwd?: string | null) => Promise<string>
+    loopStore?: PipelineLoopStore
+    iteration?: number | 'latest'
   },
 ): Promise<PipelineDagSummary | null> {
   const summaries = await ctx.sessions.listSummaries()
@@ -309,24 +318,71 @@ export async function buildPipelineDagSummary(
 
   const worktreeKey = summaryWorktreeKey(target)
   const sameWorktree = summaries.filter((row) => summaryWorktreeKey(row) === worktreeKey)
-  const { pipelines } = buildWorktreePipelines(sameWorktree.map(summaryToPipelineInput), worktreeKey)
-  const matched = pipelines.find((p) => p.nodes.some((n) => n.id === agentId))
+  const branch =
+    target.project?.branch?.trim() ||
+    sameWorktree.find((row) => row.project?.branch?.trim())?.project?.branch?.trim()
+  const branchIsPipeline = isPipelineBranch(branch)
+
+  const loopStore =
+    opts?.loopStore ??
+    (typeof ctx.get === 'function'
+      ? (ctx.get('chat' as never) as { pipelineLoopStore?: PipelineLoopStore } | undefined)?.pipelineLoopStore
+      : undefined)
+  const loopRunId = target.config?.loopRunId?.trim()
+  const loopRun = loopStore
+    ? (loopRunId ? await loopStore.getAsync(loopRunId).catch(() => null) : null) ??
+      (await loopStore.getByWorktreeAsync(worktreeKey).catch(() => null))
+    : null
+
+  let effectiveTarget = target
+  let loopInfo: PipelineLoopDagInfo | undefined
+  let candidateItems = sameWorktree
+
+  if (loopRun) {
+    const requestedIter =
+      opts?.iteration === 'latest'
+        ? loopRun.currentIteration
+        : typeof opts?.iteration === 'number' && Number.isInteger(opts.iteration) && opts.iteration >= 1
+          ? opts.iteration
+          : (target.config?.loopIteration ?? loopRun.currentIteration)
+    const iterRecord =
+      loopRun.iterations.find((it) => it.iteration === requestedIter) ??
+      loopRun.iterations[loopRun.iterations.length - 1]
+    if (iterRecord) {
+      loopInfo = buildPipelineLoopDagInfo(loopRun, iterRecord.iteration)
+      const iterNodeSet = new Set(iterRecord.nodeIds)
+      const iterSummaries = sameWorktree.filter((row) => iterNodeSet.has(row.id))
+      if (iterSummaries.length > 0) {
+        candidateItems = iterSummaries
+        effectiveTarget =
+          iterSummaries.find((row) => row.id === iterRecord.rootAgentId) ??
+          iterSummaries.find((row) => row.id === target.id) ??
+          iterSummaries[0]!
+      }
+    }
+  }
+
+  const { pipelines } = buildWorktreePipelines(candidateItems.map(summaryToPipelineInput), worktreeKey)
+  const matched = pipelines.find((p) => p.nodes.some((n) => n.id === effectiveTarget.id))
 
   const topoNodes = matched
     ? matched.nodes
     : [
         {
-          item: summaryToPipelineInput(target),
-          id: target.id,
+          item: summaryToPipelineInput(effectiveTarget),
+          id: effectiveTarget.id,
           layer: 1,
           dependsOn: [] as string[],
           dependents: [] as string[],
         },
       ]
   const edges = matched ? matched.edges : []
-  const rootAgentId = matched ? matched.rootAgentId : target.id
+  const rootAgentId = matched ? matched.rootAgentId : effectiveTarget.id
   const pipelineKey = matched ? matched.key : `pipeline:${worktreeKey}:${rootAgentId}`
-  const title = matched ? matched.title : target.config?.pipelineTitle?.trim() || target.title || target.id
+  const title =
+    (branchIsPipeline && branch ? branch : '') ||
+    loopRun?.title ||
+    (matched ? matched.title : effectiveTarget.config?.pipelineTitle?.trim() || effectiveTarget.title || effectiveTarget.id)
 
   const snapshotById = new Map<string, HostAgentStateSnapshot>()
   const lastReplyById = new Map<string, string>()
@@ -410,6 +466,8 @@ export async function buildPipelineDagSummary(
     pipelineKey,
     worktreeKey,
     ...(worktreePath ? { worktreePath } : {}),
+    ...(branch ? { branch } : {}),
+    ...(branch ? { isPipelineBranch: branchIsPipeline } : {}),
     rootAgentId,
     title,
     completedCount,
@@ -418,6 +476,7 @@ export async function buildPipelineDagSummary(
     gitSummary,
     nodes,
     edges,
+    ...(loopInfo ? { loop: loopInfo } : {}),
   }
 }
 

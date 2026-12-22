@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { ArgError, flagBool, flagList, flagString } from '../args.ts'
+import { ArgError, flagBool, flagInt, flagList, flagString } from '../args.ts'
 import type { AcpPresetInfo, BiuClient, CreateAgentInput } from '../client.ts'
 import { printJson, requirePositional, type CommandContext } from '../context.ts'
 import { readAll, writeLine } from '../io.ts'
@@ -625,4 +625,110 @@ export async function cmdSpawn(ctx: CommandContext, deps: SpawnDeps = {}): Promi
     writeLine(ctx.io.stdout, `  ${ctx.pal.dim(`queued initial prompt to ${agentId}`)}`)
   }
   return 0
+}
+
+/**
+ * `biu loop <start|status|continue|stop> ...`
+ * Manages bounded outer loops over acyclic same-worktree pipeline DAGs.
+ */
+export async function cmdLoop(ctx: CommandContext): Promise<number> {
+  const sub = requirePositional(ctx.args, 1, 'loop subcommand (start|status|continue|stop)')
+  const asJson = flagBool(ctx.args, 'json')
+
+  if (sub === 'start') {
+    const rawAgentId = requirePositional(ctx.args, 2, 'agentId')
+    const agentId = normalizeAgentId(rawAgentId)
+    const maxIterations = flagInt(ctx.args, 'max-iterations')
+    if (maxIterations !== undefined && (maxIterations < 1 || maxIterations > 20)) {
+      throw new ArgError('--max-iterations must be between 1 and 20')
+    }
+    const rawMode = flagString(ctx.args, 'mode')?.trim()
+    if (rawMode && rawMode !== 'manual' && rawMode !== 'auto') {
+      throw new ArgError(`--mode must be "manual" or "auto", got "${rawMode}"`)
+    }
+    const loopMode = rawMode === 'manual' || rawMode === 'auto' ? rawMode : undefined
+    const stopOnNoChange =
+      ctx.args.flags['stop-on-no-change'] === false ? false : undefined
+    const title = flagString(ctx.args, 'title')?.trim() || undefined
+    const promptFlag = flagString(ctx.args, 'prompt')
+    const fileFlag = flagString(ctx.args, 'file')
+    const useStdin = flagBool(ctx.args, 'stdin')
+    let seedPrompt: string | undefined
+    if (fileFlag) {
+      seedPrompt = readFileSync(fileFlag, 'utf8').trim()
+    } else if (useStdin) {
+      seedPrompt = (await readAll(ctx.io.stdin)).trim()
+    } else if (promptFlag !== undefined) {
+      seedPrompt = promptFlag.trim()
+    }
+
+    const res = await ctx.client.createPipelineLoop(agentId, {
+      ...(maxIterations !== undefined ? { maxIterations } : {}),
+      ...(loopMode ? { loopMode } : {}),
+      ...(stopOnNoChange !== undefined ? { stopOnNoChange } : {}),
+      ...(seedPrompt ? { seedPrompt } : {}),
+      ...(title ? { title } : {}),
+    })
+    const loop = res.loop
+    if (asJson) {
+      printJson(ctx.io, loop)
+      return 0
+    }
+    writeLine(
+      ctx.io.stdout,
+      `${ctx.pal.green('✓')} Loop ${ctx.pal.bold(String(loop.loopRunId ?? ''))} started (${String(loop.currentIteration ?? 1)}/${String(loop.maxIterations ?? 3)} · ${String(loop.status ?? 'running')})`,
+    )
+    return 0
+  }
+
+  if (sub === 'status') {
+    const loopRunId = requirePositional(ctx.args, 2, 'loopRunId').trim()
+    const res = await ctx.client.getPipelineLoop(loopRunId)
+    const loop = res.loop
+    if (asJson) {
+      printJson(ctx.io, loop)
+      return 0
+    }
+    const reason = loop.stopReason ? ` (${String(loop.stopReason)})` : ''
+    writeLine(
+      ctx.io.stdout,
+      `${ctx.pal.bold(String(loop.title ?? loopRunId))} [${String(loop.loopRunId ?? loopRunId)}]  round ${String(loop.currentIteration ?? 1)}/${String(loop.maxIterations ?? 3)}  mode=${String(loop.loopMode ?? 'manual')}  status=${String(loop.status ?? '')}${reason}`,
+    )
+    return 0
+  }
+
+  if (sub === 'continue') {
+    const loopRunId = requirePositional(ctx.args, 2, 'loopRunId').trim()
+    const promptFlag = flagString(ctx.args, 'prompt')?.trim()
+    const res = await ctx.client.continuePipelineLoop(loopRunId, {
+      ...(promptFlag ? { seedPrompt: promptFlag } : {}),
+    })
+    const loop = res.loop
+    if (asJson) {
+      printJson(ctx.io, loop)
+      return 0
+    }
+    writeLine(
+      ctx.io.stdout,
+      `${ctx.pal.green('✓')} Continued loop ${ctx.pal.bold(loopRunId)} -> round ${String(loop.currentIteration ?? '')}/${String(loop.maxIterations ?? '')}`,
+    )
+    return 0
+  }
+
+  if (sub === 'stop') {
+    const loopRunId = requirePositional(ctx.args, 2, 'loopRunId').trim()
+    const res = await ctx.client.stopPipelineLoop(loopRunId)
+    const loop = res.loop
+    if (asJson) {
+      printJson(ctx.io, loop)
+      return 0
+    }
+    writeLine(
+      ctx.io.stdout,
+      `${ctx.pal.green('✓')} Stopped loop ${ctx.pal.bold(loopRunId)} (${String(loop.stopReason ?? 'user_stopped')})`,
+    )
+    return 0
+  }
+
+  throw new ArgError(`unknown loop subcommand "${sub}" (expected start, status, continue, or stop)`)
 }

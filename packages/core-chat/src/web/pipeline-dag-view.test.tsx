@@ -284,3 +284,217 @@ test('PipelineDagView renders layered SVG DAG, previews node without switching l
     globalThis.fetch = prevFetch
   }
 })
+
+test('PipelineDagView renders top Loop controls: enable dialog, Loop progress pill, round switcher with history banner/ledger, mode toggle, continue & stop', async () => {
+  const prevFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = []
+  let loopEnabled = false
+  let loopMode: 'manual' | 'auto' = 'manual'
+  let loopStatus: 'running' | 'paused_manual' | 'completed' | 'stopped' = 'paused_manual'
+  let currentIteration = 2
+
+  const makeDag = (viewedIteration: number): PipelineDagResponseDto => ({
+    pipelineKey: 'pipeline:/repo/.worktrees/pipeline-dag-loop:r1-a',
+    worktreeKey: '/repo/.worktrees/pipeline-dag-loop',
+    worktreePath: '/repo/.worktrees/pipeline-dag-loop',
+    branch: 'pipeline/dag-loop',
+    isPipelineBranch: true,
+    rootAgentId: viewedIteration === 1 ? 'r1-a' : 'r2-a',
+    title: 'pipeline/dag-loop',
+    completedCount: viewedIteration === 1 ? 2 : 1,
+    totalCount: 2,
+    nodes: [
+      {
+        id: viewedIteration === 1 ? 'r1-a' : 'r2-a',
+        title: '规划',
+        layer: 1,
+        dependsOn: [],
+        dependents: [viewedIteration === 1 ? 'r1-b' : 'r2-b'],
+        state: 'idle',
+        lastTurnEndReason: 'complete',
+        completed: true,
+        blocked: false,
+        ready: false,
+        prereqCompleted: 0,
+        prereqTotal: 0,
+        handoffMode: 'manual',
+        lastReplySummary: `round ${viewedIteration} plan`,
+        runtime: 'native',
+        updatedAt: 100,
+      },
+      {
+        id: viewedIteration === 1 ? 'r1-b' : 'r2-b',
+        title: '编码',
+        layer: 2,
+        dependsOn: [viewedIteration === 1 ? 'r1-a' : 'r2-a'],
+        dependents: [],
+        state: 'idle',
+        ...(viewedIteration === 1 ? { lastTurnEndReason: 'complete' } : {}),
+        completed: viewedIteration === 1,
+        blocked: false,
+        ready: viewedIteration !== 1,
+        prereqCompleted: 1,
+        prereqTotal: 1,
+        handoffMode: 'auto',
+        lastReplySummary: `round ${viewedIteration} code`,
+        runtime: 'native',
+        updatedAt: 110,
+      },
+    ],
+    edges: [{ from: viewedIteration === 1 ? 'r1-a' : 'r2-a', to: viewedIteration === 1 ? 'r1-b' : 'r2-b' }],
+    ...(loopEnabled
+      ? {
+          loop: {
+            loopRunId: 'loop-99',
+            status: loopStatus,
+            loopMode,
+            maxIterations: 5,
+            stopOnNoChange: true,
+            currentIteration,
+            viewedIteration,
+            seedPrompt: '持续打磨质量',
+            iterations: [
+              {
+                iteration: 1,
+                status: 'completed',
+                rootAgentId: 'r1-a',
+                nodeCount: 2,
+                startedAt: 1,
+                endedAt: 2,
+                ledgerSummary: '第1轮完成了基础实现',
+              },
+              {
+                iteration: 2,
+                status: loopStatus === 'stopped' ? 'stopped' : 'completed',
+                rootAgentId: 'r2-a',
+                nodeCount: 2,
+                startedAt: 3,
+                ...(loopStatus === 'stopped' ? { stopReason: 'user_stopped' } : {}),
+                ledgerSummary: '第2轮补充了边界测试',
+              },
+            ],
+          },
+        }
+      : {}),
+  })
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined
+    calls.push({ url, method, body })
+
+    if (url.includes('/api/agents/') && url.includes('/pipeline/loop') && method === 'POST') {
+      loopEnabled = true
+      if (body?.loopMode === 'auto' || body?.loopMode === 'manual') loopMode = body.loopMode
+      return new Response(JSON.stringify({ ok: true, loop: { loopRunId: 'loop-99' } }), { status: 201 })
+    }
+    if (url.includes('/api/agents/') && url.includes('/pipeline')) {
+      const m = /[?&]iteration=(\d+)/.exec(url)
+      const iter = m ? Number(m[1]) : currentIteration
+      return new Response(JSON.stringify(makeDag(iter)), { status: 200 })
+    }
+    if (url.includes('/api/pipeline-loops/loop-99') && method === 'PATCH') {
+      if (body?.loopMode === 'auto' || body?.loopMode === 'manual') loopMode = body.loopMode
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    if (url.includes('/api/pipeline-loops/loop-99/continue') && method === 'POST') {
+      currentIteration = 3
+      loopStatus = 'running'
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    if (url.includes('/api/pipeline-loops/loop-99/stop') && method === 'POST') {
+      loopStatus = 'stopped'
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }) as typeof fetch
+
+  const state = {
+    agentId: 'r2-a',
+    agentStates: {},
+    sessions: [],
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    refreshSessions: async () => undefined,
+  } as unknown as SessionViewService
+
+  try {
+    render(
+      <PipelineDagView
+        paneId="pipeline::r2-a"
+        active
+        useSessionView={useSessionView}
+        sessionView={sessionView}
+        renderSlot={() => null}
+      />,
+    )
+
+    // 1. Ordinary pipeline/ branch shows "开启 Loop" button and submits enable modal
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('pipeline-dag-enable-loop'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-enable-loop'))
+    })
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('pipeline-loop-enable-dialog'))
+    })
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('pipeline-loop-max-input'), { target: { value: '5' } })
+      fireEvent.change(screen.getByTestId('pipeline-loop-seed-input'), { target: { value: '持续打磨质量' } })
+      fireEvent.click(screen.getByTestId('pipeline-loop-enable-submit'))
+    })
+
+    // 2. Switches to Loop top toolbar with badge, round switcher, mode toggle, continue & stop
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('pipeline-dag-loop-badge'))
+    })
+    assert.equal(document.querySelectorAll('select').length, 0)
+    assert.ok((screen.getByTestId('pipeline-dag-loop-badge').textContent ?? '').includes('2/5'))
+
+    // Switch to historical round 1 -> fetches ?iteration=1, displays history banner & round 1 ledger
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-round-1'))
+    })
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('pipeline-dag-history-banner'))
+    })
+    assert.ok(calls.some((c) => c.url.includes('?iteration=1')))
+    assert.ok((screen.getByTestId('pipeline-dag-ledger-text').textContent ?? '').includes('第1轮完成了基础实现'))
+
+    // Return to latest round
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-return-latest'))
+    })
+    await waitFor(() => {
+      assert.equal(screen.queryByTestId('pipeline-dag-history-banner'), null)
+    })
+
+    // Toggle loop mode manual -> auto
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-loop-mode-auto'))
+    })
+    assert.ok(calls.some((c) => c.method === 'PATCH' && c.url.includes('/api/pipeline-loops/loop-99') && c.body?.loopMode === 'auto'))
+
+    // Continue next round
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-loop-continue'))
+    })
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/api/pipeline-loops/loop-99/continue')))
+
+    // Stop loop
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('pipeline-dag-loop-stop'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-dag-loop-stop'))
+    })
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/api/pipeline-loops/loop-99/stop')))
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+})

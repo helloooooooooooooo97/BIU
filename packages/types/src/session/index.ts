@@ -20,19 +20,39 @@ export {
 export { isSessionCompactPoint, sessionCompactSummaryText } from './compact-point.ts'
 export { formatLiveUiContext, sanitizeLiveUiContext, type LiveUiContext } from './live-ui-context.ts'
 export {
+  PIPELINE_LOOP_DEFAULT_MAX_ITERATIONS,
+  PIPELINE_LOOP_MAX_ITERATIONS,
+  PIPELINE_LOOP_MIN_ITERATIONS,
   PIPELINE_UNGROUPED_WORKTREE_KEY,
   buildWorktreePipelines,
   detectDependsOnCycle,
+  isPipelineBranch,
   isPipelineNodeCompleted,
   isPipelineTurnComplete,
   normalizeDependsOnList,
   normalizeHandoffMode,
   normalizeHandoffTriggeredFrom,
+  normalizeLoopIteration,
+  normalizeLoopMaxIterations,
+  normalizePipelineLoopMode,
   normalizePipelineWorktreeKey,
+  parsePipelineBranchName,
   pipelineGroupKey,
+  pipelineLoopGroupKey,
+  pipelineLoopIterKey,
   type PipelineComponent,
   type PipelineEdge,
   type PipelineHandoffMode,
+  type PipelineLoopBrief,
+  type PipelineLoopDagInfo,
+  type PipelineLoopDagIterationSummary,
+  type PipelineLoopIterationRecord,
+  type PipelineLoopIterationStatus,
+  type PipelineLoopMode,
+  type PipelineLoopRun,
+  type PipelineLoopStatus,
+  type PipelineLoopStopReason,
+  type PipelineLoopTemplateNode,
   type PipelineNodeInput,
   type PipelineTopologyNode,
 } from './pipeline-dag.ts'
@@ -40,6 +60,7 @@ import {
   normalizeDependsOnList,
   normalizeHandoffMode,
   normalizeHandoffTriggeredFrom,
+  normalizeLoopIteration,
   type PipelineHandoffMode,
 } from './pipeline-dag.ts'
 export const SESSION_FORMAT_VERSION = 1
@@ -580,6 +601,10 @@ export interface SessionConfig {
   handoffMode?: PipelineHandoffMode
   /** 已触发过接棒的上游代理 ID -> 触发时间戳（ms），用于保证每条 (A, B) 边幂等只自动触发一次。 */
   handoffTriggeredFrom?: Record<string, number>
+  /** 所属外层有界 Loop 运行 ID（缺省表示普通单次 DAG 或独立会话）。 */
+  loopRunId?: string
+  /** 所属外层 Loop 的 1-indexed 轮次号。 */
+  loopIteration?: number
 }
 
 /** 检查器打开的页签和各栏库路径，跟这条 session 走。开合/宽度/跟随只记本机。 */
@@ -861,6 +886,11 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   if (handoffMode) next.handoffMode = handoffMode
   const handoffTriggeredFrom = normalizeHandoffTriggeredFrom(raw.handoffTriggeredFrom)
   if (handoffTriggeredFrom) next.handoffTriggeredFrom = handoffTriggeredFrom
+  if (typeof raw.loopRunId === 'string' && raw.loopRunId.trim()) {
+    next.loopRunId = raw.loopRunId.trim().slice(0, 128)
+  }
+  const loopIteration = normalizeLoopIteration(raw.loopIteration)
+  if (loopIteration !== undefined) next.loopIteration = loopIteration
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined
 }
@@ -888,6 +918,8 @@ export function mergeSessionConfig(
     | 'pipelinePrompt'
     | 'handoffMode'
     | 'handoffTriggeredFrom'
+    | 'loopRunId'
+    | 'loopIteration'
   > & {
     title?: string | null
     runtime?: SessionRuntime | null
@@ -908,6 +940,8 @@ export function mergeSessionConfig(
     pipelinePrompt?: string | null
     handoffMode?: PipelineHandoffMode | null
     handoffTriggeredFrom?: Record<string, number> | null
+    loopRunId?: string | null
+    loopIteration?: number | null
   },
 ): SessionConfig | undefined {
   const next: SessionConfig = { ...(base ?? {}) }
@@ -1105,6 +1139,19 @@ export function mergeSessionConfig(
       const triggered = normalizeHandoffTriggeredFrom(patch.handoffTriggeredFrom)
       if (triggered) next.handoffTriggeredFrom = triggered
       else delete next.handoffTriggeredFrom
+    }
+  }
+  if ('loopRunId' in patch) {
+    if (patch.loopRunId == null || !String(patch.loopRunId).trim()) delete next.loopRunId
+    else next.loopRunId = String(patch.loopRunId).trim().slice(0, 128)
+  }
+  if ('loopIteration' in patch) {
+    if (patch.loopIteration == null) {
+      delete next.loopIteration
+    } else {
+      const iter = normalizeLoopIteration(patch.loopIteration)
+      if (iter !== undefined) next.loopIteration = iter
+      else delete next.loopIteration
     }
   }
   delete (next as { tags?: unknown }).tags

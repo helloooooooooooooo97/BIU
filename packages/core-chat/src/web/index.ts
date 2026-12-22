@@ -17,6 +17,7 @@ import {
   setPendingViewTemplateSelection,
   viewTemplatesPaneId,
 } from './view-templates-api.ts'
+import { setPipelineTabTarget } from './pipeline-tab-target.ts'
 
 export const name = 'chat-ui'
 export const inject = ['slots', 'sessionView', 'projectView']
@@ -145,8 +146,14 @@ export function apply(ctx: Context) {
   ctx.effect(() => {
     return onAppEvent('biu:open-pipeline-tab', (detail) => {
       const rootId = detail?.rootAgentId?.trim()
-      if (!rootId) return
-      const paneId = `pipeline::${rootId}`
+      const loopRunId = detail?.loopRunId?.trim()
+      if (!rootId && !loopRunId) return
+      const paneId = loopRunId ? `pipeline::loop:${loopRunId}` : `pipeline::${rootId}`
+      setPipelineTabTarget(paneId, {
+        ...(rootId ? { rootAgentId: rootId } : {}),
+        ...(loopRunId ? { loopRunId } : {}),
+        ...(typeof detail.iteration === 'number' ? { iteration: detail.iteration } : {}),
+      })
       emitAppEvent('biu:inspector-caption', {
         id: paneId,
         label: detail.title?.trim() || tChat('pipeline.tabLabel'),

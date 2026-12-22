@@ -607,10 +607,100 @@ describe('biu spawn (AC-15)', () => {
     expect(badAcpOpt.err).toContain('--acp-option can only be used with an ACP')
   })
 
-  it('lists send and spawn in biu --help', async () => {
+  it('lists send, spawn, and loop in biu --help', async () => {
     const help = await cli(['--help'])
     expect(help.code).toBe(0)
     expect(help.out).toContain('send <agentId> [prompt]')
     expect(help.out).toContain('spawn <title> [options]')
+    expect(help.out).toContain('loop <start|status|continue|stop>')
+  })
+
+  it('supports biu loop start, status, continue, and stop with --json', async () => {
+    host.route('POST /api/agents/a1/pipeline/loop', (req) => ({
+      status: 201,
+      body: {
+        ok: true,
+        loop: {
+          loopRunId: 'loop-cli-1',
+          title: 'pipeline/demo',
+          status: 'running',
+          currentIteration: 1,
+          maxIterations: (req.body as { maxIterations?: number })?.maxIterations ?? 3,
+          loopMode: (req.body as { loopMode?: string })?.loopMode ?? 'manual',
+        },
+      },
+    }))
+    host.route('GET /api/pipeline-loops/loop-cli-1', () => ({
+      body: {
+        loop: {
+          loopRunId: 'loop-cli-1',
+          title: 'pipeline/demo',
+          status: 'paused_manual',
+          currentIteration: 1,
+          maxIterations: 5,
+          loopMode: 'manual',
+        },
+      },
+    }))
+    host.route('POST /api/pipeline-loops/loop-cli-1/continue', () => ({
+      body: {
+        ok: true,
+        loop: {
+          loopRunId: 'loop-cli-1',
+          status: 'running',
+          currentIteration: 2,
+          maxIterations: 5,
+        },
+      },
+    }))
+    host.route('POST /api/pipeline-loops/loop-cli-1/stop', () => ({
+      body: {
+        ok: true,
+        loop: {
+          loopRunId: 'loop-cli-1',
+          status: 'stopped',
+          stopReason: 'user_stopped',
+          currentIteration: 2,
+          maxIterations: 5,
+        },
+      },
+    }))
+
+    const startRes = await cli([
+      'loop',
+      'start',
+      'a1',
+      '--max-iterations',
+      '5',
+      '--mode',
+      'auto',
+      '--prompt',
+      'Iteratively refine',
+      '--no-stop-on-no-change',
+      '--json',
+    ])
+    expect(startRes.code).toBe(0)
+    expect(host.find('POST', '/api/agents/a1/pipeline/loop')[0]!.body).toEqual({
+      maxIterations: 5,
+      loopMode: 'auto',
+      stopOnNoChange: false,
+      seedPrompt: 'Iteratively refine',
+    })
+    expect(JSON.parse(startRes.out)).toMatchObject({ loopRunId: 'loop-cli-1', maxIterations: 5 })
+
+    const statusRes = await cli(['loop', 'status', 'loop-cli-1', '--json'])
+    expect(statusRes.code).toBe(0)
+    expect(JSON.parse(statusRes.out)).toMatchObject({ status: 'paused_manual' })
+
+    const contRes = await cli(['loop', 'continue', 'loop-cli-1', '--json'])
+    expect(contRes.code).toBe(0)
+    expect(JSON.parse(contRes.out)).toMatchObject({ currentIteration: 2, status: 'running' })
+
+    const stopRes = await cli(['loop', 'stop', 'loop-cli-1', '--json'])
+    expect(stopRes.code).toBe(0)
+    expect(JSON.parse(stopRes.out)).toMatchObject({ status: 'stopped', stopReason: 'user_stopped' })
+
+    const badMax = await cli(['loop', 'start', 'a1', '--max-iterations', '99'])
+    expect(badMax.code).toBe(2)
   })
 })

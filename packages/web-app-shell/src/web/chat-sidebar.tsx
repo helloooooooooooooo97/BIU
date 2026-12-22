@@ -28,11 +28,13 @@ import {
   countSidebarGroupSessions,
   countWorktreeGroupSessions,
   sessionAppPath,
+  summarizePipelineLoopProgress,
   summarizePipelineProgress,
   useSessionViewValue,
   useSidebarCollapseStore,
   type SessionListItem,
-  type SessionPipelineGroup,
+  type SessionPipelineLoopGroup,
+  type SessionPipelineLoopIteration,
   type SessionViewService,
   type SessionWorktreeGroup,
   type SidebarSection,
@@ -60,6 +62,8 @@ import {
   AgentSectionActions,
   GroupFoldGlyph,
   PipelineFoldGlyph,
+  PipelineLoopFoldGlyph,
+  PipelineLoopIterFoldGlyph,
   PipelineTopologyGlyph,
   RaceFoldGlyph,
   SessionRow,
@@ -489,6 +493,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const collapsedProjects = useSidebarCollapseStore((state) => state.collapsed)
   const toggleProjectGroup = useSidebarCollapseStore((state) => state.toggle)
   const expandProjectGroup = useSidebarCollapseStore((state) => state.expand)
+  const setProjectGroupCollapsed = useSidebarCollapseStore((state) => state.setCollapsed)
   const [agentPrefs, patchAgentPrefs, resetAgentPrefs] = useSidebarViewPrefs('biu.sidebar.agents.view', {
     groupBy: 'none',
     orderBy: 'updated',
@@ -562,26 +567,29 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
   }, [])
 
-  // 仅在「切到」另一会话时展开其所在组（含所属 race / worktree / pipeline 组）；列表刷新不会顶开用户刚折叠的组
+  // 仅在「切到」另一会话时展开其所在组（含所属 race / worktree / loop 轮次）；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
     const prev = prevRouteSessionRef.current
     prevRouteSessionRef.current = routeAgentId
     if (!routeAgentId || prev === routeAgentId) return
     const findInWorktree = (wt: SessionWorktreeGroup) => {
-      if (wt.sessions.some((row) => row.id === routeAgentId)) return { hit: true, pipelineKey: undefined }
-      const hitPipeline = wt.pipelines?.find((p) => p.steps.some((step) => step.session.id === routeAgentId))
-      if (hitPipeline) return { hit: true, pipelineKey: hitPipeline.key }
-      return { hit: false, pipelineKey: undefined }
+      if (wt.sessions.some((row) => row.id === routeAgentId)) {
+        return { hit: true, iterKey: undefined }
+      }
+      if (wt.pipeline?.steps.some((step) => step.session.id === routeAgentId)) {
+        return { hit: true, iterKey: undefined }
+      }
+      if (wt.pipelineLoop) {
+        const hitIter = wt.pipelineLoop.iterations.find((iter) =>
+          iter.steps.some((step) => step.session.id === routeAgentId),
+        )
+        if (hitIter) return { hit: true, iterKey: hitIter.key }
+      }
+      return { hit: false, iterKey: undefined }
     }
     for (const group of sections.flatMap((section) => section.groups ?? [])) {
       if (group.sessions.some((row) => row.id === routeAgentId)) {
         expandProjectGroup(group.key)
-        return
-      }
-      const groupPipeline = group.pipelines?.find((p) => p.steps.some((step) => step.session.id === routeAgentId))
-      if (groupPipeline) {
-        expandProjectGroup(group.key)
-        expandProjectGroup(groupPipeline.key)
         return
       }
       for (const race of group.races ?? []) {
@@ -591,7 +599,7 @@ export const ChatSidebar = memo(function ChatSidebar({
             expandProjectGroup(group.key)
             expandProjectGroup(race.key)
             expandProjectGroup(wt.key)
-            if (res.pipelineKey) expandProjectGroup(res.pipelineKey)
+            if (res.iterKey) setProjectGroupCollapsed(res.iterKey, false)
             return
           }
         }
@@ -601,12 +609,12 @@ export const ChatSidebar = memo(function ChatSidebar({
         if (res.hit) {
           expandProjectGroup(group.key)
           expandProjectGroup(wt.key)
-          if (res.pipelineKey) expandProjectGroup(res.pipelineKey)
+          if (res.iterKey) setProjectGroupCollapsed(res.iterKey, false)
           return
         }
       }
     }
-  }, [routeAgentId, sections, expandProjectGroup])
+  }, [routeAgentId, sections, expandProjectGroup, setProjectGroupCollapsed])
 
   const popover = Boolean(popoverClose)
   const highlightId = routeChannelId ? null : popover ? agentId : routeAgentId
@@ -814,142 +822,24 @@ export const ChatSidebar = memo(function ChatSidebar({
     [sessionView],
   )
 
-  const renderPipelineGroup = (pipeline: SessionPipelineGroup, depth: 2 | 3 | 4) => {
-    const pCollapsed = Boolean(collapsedProjects[pipeline.key])
-    const progress = summarizePipelineProgress(pipeline, agentStates, agentStatusSnapshots)
-    let autoCount = 0
-    let manualCount = 0
-    for (const step of pipeline.steps) {
-      if (step.dependsOn.length === 0) continue
-      const mode = handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'
-      if (mode === 'auto') autoCount += 1
-      else manualCount += 1
+  const loopIterationStatusText = (
+    loop: SessionPipelineLoopGroup,
+    iter: SessionPipelineLoopIteration,
+    iterProgress: ReturnType<typeof summarizePipelineProgress>,
+  ) => {
+    if (iterProgress.status === 'error') return t('sidebar.pipelineLoopIterError')
+    if (iterProgress.status === 'waiting') return t('sidebar.statusWaiting')
+    if (iterProgress.status === 'working') return t('sidebar.pipelineLoopIterRunning')
+    if (iter.isLatest) {
+      if (loop.status === 'paused_manual') return t('sidebar.pipelineLoopIterPaused')
+      if (loop.status === 'stopped') return t('sidebar.pipelineLoopIterStopped')
+      if (loop.status === 'completed') return t('sidebar.pipelineLoopIterCompleted')
+      if (iterProgress.completedCount >= iterProgress.totalCount && iterProgress.totalCount > 0) {
+        return t('sidebar.pipelineLoopIterCompleted')
+      }
+      return t('sidebar.pipelineLoopIterRunning')
     }
-    const pTooltip =
-      autoCount + manualCount > 0
-        ? t('sidebar.pipelineGroupTitleWithModes', {
-            title: pipeline.label,
-            completed: progress.completedCount,
-            total: progress.totalCount,
-            auto: autoCount,
-            manual: manualCount,
-          })
-        : t('sidebar.pipelineGroupTitle', {
-            title: pipeline.label,
-            completed: progress.completedCount,
-            total: progress.totalCount,
-          })
-    const openDagLabel = t('sidebar.pipelineOpenTopology', { title: pipeline.label })
-    return (
-      <div
-        key={pipeline.key}
-        className="min-w-0"
-        data-testid="sidebar-pipeline-group"
-        data-pipeline-key={pipeline.key}
-        data-pipeline-root={pipeline.rootAgentId}
-        data-pipeline-status={progress.status}
-        data-tree-depth={depth}
-      >
-        <div className="sidebar-group-head sidebar-pipeline-head">
-          <div
-            role="button"
-            tabIndex={0}
-            className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
-            title={pTooltip}
-            aria-expanded={!pCollapsed}
-            data-testid="sidebar-pipeline-toggle"
-            onClick={() => toggleProjectGroup(pipeline.key)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return
-              event.preventDefault()
-              toggleProjectGroup(pipeline.key)
-            }}
-          >
-            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
-              <PipelineFoldGlyph collapsed={pCollapsed} />
-            </span>
-            <span className="sidebar-label min-w-0 flex-1 truncate">{pipeline.label}</span>
-          </div>
-          {progress.status !== 'idle' ? (
-            <span
-              className={`sidebar-race-status-dot is-${progress.status}`}
-              data-testid="sidebar-pipeline-status"
-              data-pipeline-status={progress.status}
-              title={raceStatusLabel(progress.status)}
-              aria-label={raceStatusLabel(progress.status)}
-            />
-          ) : null}
-          <span
-            className="sidebar-chat-count sidebar-pipeline-progress"
-            data-testid="sidebar-pipeline-progress"
-            title={pTooltip}
-          >
-            <span className="sidebar-chat-count-num">
-              {progress.completedCount}/{progress.totalCount}
-            </span>
-          </span>
-          <button
-            type="button"
-            className="sidebar-add sidebar-pipeline-dag-btn"
-            title={openDagLabel}
-            aria-label={openDagLabel}
-            data-testid="sidebar-pipeline-open-dag"
-            onClick={(event) => {
-              event.stopPropagation()
-              emitAppEvent('biu:open-pipeline-tab', {
-                rootAgentId: pipeline.rootAgentId,
-                pipelineKey: pipeline.key,
-                title: pipeline.label,
-              })
-            }}
-          >
-            <PipelineTopologyGlyph {...chromeIcon} />
-          </button>
-        </div>
-        <SidebarFold
-          open={!pCollapsed}
-          className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
-        >
-          {!pCollapsed ? (
-            <div className="sidebar-pipeline-steps min-w-0" data-testid="sidebar-pipeline-steps">
-              {pipeline.steps.map((step) => {
-                const st = progress.stepStatuses.get(step.session.id)
-                const effectiveStatus = st?.effectiveState ?? 'idle'
-                return (
-                  <PipelineStepRow
-                    key={`${pipeline.key}:${step.session.id}`}
-                    item={step.session}
-                    active={step.session.id === highlightId}
-                    iconRail={iconRail}
-                    status={effectiveStatus}
-                    statusSummary={statusSummaries?.[step.session.id]}
-                    busy={!st?.blocked && isAgentStateActive(effectiveStatus)}
-                    dancing={dancing}
-                    creator={creatorOf?.(step.session) ?? null}
-                    showTime={agentPrefs.showTime}
-                    layer={step.layer}
-                    completed={Boolean(st?.completed)}
-                    blocked={Boolean(st?.blocked)}
-                    prereqCompleted={st?.prereqCompleted ?? 0}
-                    prereqTotal={st?.prereqTotal ?? step.dependsOn.length}
-                    handoffMode={handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'}
-                    togglingHandoffMode={Boolean(togglingModeIds[step.session.id])}
-                    onToggleHandoffMode={togglePipelineHandoffMode}
-                    onDelete={deleteChat}
-                    onPin={pinChat}
-                    onOpen={popover ? openSession : undefined}
-                    onConfig={configChat}
-                    onRename={renameChat}
-                    onAutoName={autoNameChat}
-                    autoNaming={Boolean(namingIds[step.session.id])}
-                  />
-                )
-              })}
-            </div>
-          ) : null}
-        </SidebarFold>
-      </div>
-    )
+    return t('sidebar.pipelineLoopIterCompleted')
   }
 
   const renderWorktreeGroup = (
@@ -959,12 +849,294 @@ export const ChatSidebar = memo(function ChatSidebar({
   ) => {
     const wtCollapsed = Boolean(collapsedProjects[wt.key])
     const wtTotalCount = countWorktreeGroupSessions(wt)
+    const isPipelineWt = Boolean(wt.isPipeline)
+
+    if (isPipelineWt) {
+      const loop = wt.pipelineLoop
+      const singlePipeline = wt.pipeline
+      const loopProgress = loop
+        ? summarizePipelineLoopProgress(loop, agentStates, agentStatusSnapshots)
+        : null
+      const singleProgress = singlePipeline
+        ? summarizePipelineProgress(singlePipeline, agentStates, agentStatusSnapshots)
+        : null
+      const pipelineStatus: AgentActivityState =
+        loopProgress?.status ?? singleProgress?.status ?? 'idle'
+
+      let wtTooltip = `${wt.label} · ${wt.path}`
+      if (loop) {
+        wtTooltip = t('sidebar.pipelineLoopGroupTitle', {
+          title: wt.label,
+          current: loop.currentIteration,
+          max: loop.maxIterations,
+        })
+      } else if (singlePipeline && singleProgress) {
+        let autoCount = 0
+        let manualCount = 0
+        for (const step of singlePipeline.steps) {
+          if (step.dependsOn.length === 0) continue
+          const mode = handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'
+          if (mode === 'auto') autoCount += 1
+          else manualCount += 1
+        }
+        wtTooltip =
+          autoCount + manualCount > 0
+            ? t('sidebar.pipelineGroupTitleWithModes', {
+                title: wt.label,
+                completed: singleProgress.completedCount,
+                total: singleProgress.totalCount,
+                auto: autoCount,
+                manual: manualCount,
+              })
+            : t('sidebar.pipelineGroupTitle', {
+                title: wt.label,
+                completed: singleProgress.completedCount,
+                total: singleProgress.totalCount,
+              })
+      }
+
+      const dagRootId =
+        loop?.latestRootAgentId || singlePipeline?.rootAgentId || wt.sessions[0]?.id || ''
+      const openDagLabel = t('sidebar.pipelineOpenTopology', { title: wt.label })
+      const iterStepDepth = Math.min(5, depth + 1) as 3 | 4 | 5
+
+      return (
+        <div
+          key={wt.key}
+          className="min-w-0"
+          data-testid="sidebar-worktree-group"
+          data-worktree-key={wt.key}
+          data-pipeline-branch="true"
+          data-pipeline-status={pipelineStatus}
+          {...(loop ? { 'data-loop-run-id': loop.loopRunId, 'data-loop-status': loop.status } : {})}
+          data-tree-depth={depth}
+        >
+          <div className={`sidebar-group-head sidebar-worktree-head sidebar-pipeline-head${loop ? ' sidebar-pipeline-loop-head' : ''}`}>
+            <div
+              role="button"
+              tabIndex={0}
+              className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
+              title={wtTooltip}
+              aria-expanded={!wtCollapsed}
+              data-testid="sidebar-pipeline-toggle"
+              onClick={() => toggleProjectGroup(wt.key)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                toggleProjectGroup(wt.key)
+              }}
+            >
+              <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
+                {loop ? (
+                  <PipelineLoopFoldGlyph collapsed={wtCollapsed} />
+                ) : (
+                  <PipelineFoldGlyph collapsed={wtCollapsed} />
+                )}
+              </span>
+              <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
+            </div>
+            {pipelineStatus !== 'idle' ? (
+              <span
+                className={`sidebar-race-status-dot is-${pipelineStatus}`}
+                data-testid="sidebar-pipeline-status"
+                data-pipeline-status={pipelineStatus}
+                title={raceStatusLabel(pipelineStatus)}
+                aria-label={raceStatusLabel(pipelineStatus)}
+              />
+            ) : null}
+            <ChatCount count={wtTotalCount} />
+            {dagRootId ? (
+              <button
+                type="button"
+                className="sidebar-add sidebar-pipeline-dag-btn"
+                title={openDagLabel}
+                aria-label={openDagLabel}
+                data-testid="sidebar-pipeline-open-dag"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  emitAppEvent('biu:open-pipeline-tab', {
+                    rootAgentId: dagRootId,
+                    pipelineKey: loop?.key ?? singlePipeline?.key ?? wt.key,
+                    ...(loop ? { loopRunId: loop.loopRunId, iteration: loop.currentIteration } : {}),
+                    title: wt.label,
+                  })
+                }}
+              >
+                <PipelineTopologyGlyph {...chromeIcon} />
+              </button>
+            ) : null}
+          </div>
+          <SidebarFold
+            open={!wtCollapsed}
+            className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
+          >
+            {!wtCollapsed ? (
+              <>
+                {loop && loopProgress ? (
+                  <div className="min-w-0" data-testid="sidebar-pipeline-loop-iterations">
+                    {loop.iterations.map((iter) => {
+                      const iterCollapsed =
+                        iter.key in collapsedProjects ? Boolean(collapsedProjects[iter.key]) : !iter.isLatest
+                      const iterProgress =
+                        loopProgress.iterationProgress.get(iter.iteration) ??
+                        summarizePipelineProgress(iter, agentStates, agentStatusSnapshots)
+                      const statusLabel = loopIterationStatusText(loop, iter, iterProgress)
+                      const iterLabel = t('sidebar.pipelineLoopIterLabel', {
+                        iteration: iter.iteration,
+                        status: statusLabel,
+                      })
+                      const iterOpenDagLabel = t('sidebar.pipelineLoopIterOpenTopology', {
+                        title: wt.label,
+                        iteration: iter.iteration,
+                      })
+                      return (
+                        <div
+                          key={iter.key}
+                          className="min-w-0"
+                          data-testid="sidebar-pipeline-loop-iter"
+                          data-loop-run-id={loop.loopRunId}
+                          data-loop-iteration={iter.iteration}
+                          data-loop-latest={iter.isLatest ? 'true' : 'false'}
+                          data-tree-depth={iterStepDepth}
+                        >
+                          <div className="sidebar-group-head sidebar-pipeline-loop-iter-head">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[12.5px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
+                              title={iterLabel}
+                              aria-expanded={!iterCollapsed}
+                              data-testid="sidebar-pipeline-loop-iter-toggle"
+                              onClick={() => setProjectGroupCollapsed(iter.key, !iterCollapsed)}
+                              onKeyDown={(event) => {
+                                if (event.key !== 'Enter' && event.key !== ' ') return
+                                event.preventDefault()
+                                setProjectGroupCollapsed(iter.key, !iterCollapsed)
+                              }}
+                            >
+                              <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
+                                <PipelineLoopIterFoldGlyph collapsed={iterCollapsed} />
+                              </span>
+                              <span className="sidebar-label min-w-0 flex-1 truncate">{iterLabel}</span>
+                            </div>
+                            {iterProgress.status !== 'idle' ? (
+                              <span
+                                className={`sidebar-race-status-dot is-${iterProgress.status}`}
+                                data-testid="sidebar-pipeline-loop-iter-status"
+                                data-pipeline-status={iterProgress.status}
+                                title={raceStatusLabel(iterProgress.status)}
+                                aria-label={raceStatusLabel(iterProgress.status)}
+                              />
+                            ) : null}
+                            <ChatCount count={iter.steps.length} />
+                            <button
+                              type="button"
+                              className="sidebar-add sidebar-pipeline-dag-btn"
+                              title={iterOpenDagLabel}
+                              aria-label={iterOpenDagLabel}
+                              data-testid="sidebar-pipeline-loop-iter-open-dag"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                emitAppEvent('biu:open-pipeline-tab', {
+                                  rootAgentId: iter.rootAgentId,
+                                  pipelineKey: loop.key,
+                                  loopRunId: loop.loopRunId,
+                                  iteration: iter.iteration,
+                                  title: wt.label,
+                                })
+                              }}
+                            >
+                              <PipelineTopologyGlyph {...chromeIcon} />
+                            </button>
+                          </div>
+                          <SidebarFold
+                            open={!iterCollapsed}
+                            className={`sidebar-session-list sidebar-tree-branch is-depth-${iterStepDepth} min-w-0`}
+                          >
+                            {!iterCollapsed ? (
+                              <div className="sidebar-pipeline-steps min-w-0" data-testid="sidebar-pipeline-loop-steps">
+                                {iter.steps.map((step) => {
+                                  const st = iterProgress.stepStatuses.get(step.session.id)
+                                  const effectiveStatus = st?.effectiveState ?? 'idle'
+                                  return (
+                                    <PipelineStepRow
+                                      key={`${iter.key}:${step.session.id}`}
+                                      item={step.session}
+                                      active={step.session.id === highlightId}
+                                      iconRail={iconRail}
+                                      status={effectiveStatus}
+                                      statusSummary={statusSummaries?.[step.session.id]}
+                                      busy={!st?.blocked && isAgentStateActive(effectiveStatus)}
+                                      dancing={dancing}
+                                      creator={creatorOf?.(step.session) ?? null}
+                                      showTime={agentPrefs.showTime}
+                                      layer={step.layer}
+                                      completed={Boolean(st?.completed)}
+                                      blocked={Boolean(st?.blocked)}
+                                      prereqCompleted={st?.prereqCompleted ?? 0}
+                                      prereqTotal={st?.prereqTotal ?? step.dependsOn.length}
+                                      handoffMode={handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'}
+                                      togglingHandoffMode={Boolean(togglingModeIds[step.session.id])}
+                                      onToggleHandoffMode={togglePipelineHandoffMode}
+                                      onDelete={deleteChat}
+                                      onPin={pinChat}
+                                      onOpen={popover ? openSession : undefined}
+                                    />
+                                  )
+                                })}
+                              </div>
+                            ) : null}
+                          </SidebarFold>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : singlePipeline && singleProgress ? (
+                  <div className="sidebar-pipeline-steps min-w-0" data-testid="sidebar-pipeline-steps">
+                    {singlePipeline.steps.map((step) => {
+                      const st = singleProgress.stepStatuses.get(step.session.id)
+                      const effectiveStatus = st?.effectiveState ?? 'idle'
+                      return (
+                        <PipelineStepRow
+                          key={`${wt.key}:${step.session.id}`}
+                          item={step.session}
+                          active={step.session.id === highlightId}
+                          iconRail={iconRail}
+                          status={effectiveStatus}
+                          statusSummary={statusSummaries?.[step.session.id]}
+                          busy={!st?.blocked && isAgentStateActive(effectiveStatus)}
+                          dancing={dancing}
+                          creator={creatorOf?.(step.session) ?? null}
+                          showTime={agentPrefs.showTime}
+                          layer={step.layer}
+                          completed={Boolean(st?.completed)}
+                          blocked={Boolean(st?.blocked)}
+                          prereqCompleted={st?.prereqCompleted ?? 0}
+                          prereqTotal={st?.prereqTotal ?? step.dependsOn.length}
+                          handoffMode={handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'}
+                          togglingHandoffMode={Boolean(togglingModeIds[step.session.id])}
+                          onToggleHandoffMode={togglePipelineHandoffMode}
+                          onDelete={deleteChat}
+                          onPin={pinChat}
+                          onOpen={popover ? openSession : undefined}
+                        />
+                      )
+                    })}
+                  </div>
+                ) : null}
+                {wt.sessions.length > 0 ? list(section, wt.key, wt.sessions) : null}
+              </>
+            ) : null}
+          </SidebarFold>
+        </div>
+      )
+    }
+
     const wtAddLabel = t('sidebar.addInGroup', { group: wt.label })
     const wtTooltip =
       wt.branch && wt.worktreeName && wt.branch !== wt.worktreeName
         ? `${wt.branch} (${wt.worktreeName}) · ${wt.path}`
         : `${wt.label} · ${wt.path}`
-    const pipelineDepth: 3 | 4 = depth === 2 ? 3 : 4
     return (
       <div
         key={wt.key}
@@ -1016,12 +1188,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           open={!wtCollapsed}
           className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
         >
-          {!wtCollapsed ? (
-            <>
-              {wt.pipelines?.map((pipeline) => renderPipelineGroup(pipeline, pipelineDepth))}
-              {wt.sessions.length > 0 ? list(section, wt.key, wt.sessions) : null}
-            </>
-          ) : null}
+          {!wtCollapsed && wt.sessions.length > 0 ? list(section, wt.key, wt.sessions) : null}
         </SidebarFold>
       </div>
     )
@@ -1243,7 +1410,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                             >
                               {!sectionCollapsed && !collapsed ? (
                                 <>
-                                  {group.pipelines?.map((pipeline) => renderPipelineGroup(pipeline, 2))}
                                   {group.sessions.length > 0 ? list(section, group.key, group.sessions) : null}
                                   {group.races?.map((race) => {
                                     const raceCollapsed = Boolean(collapsedProjects[race.key])

@@ -472,6 +472,58 @@ export class BiuClient {
     return this.request<Record<string, unknown>>('PATCH', `/api/agents/${encodeURIComponent(id)}/config`, { body: patch })
   }
 
+  createPipelineLoop(
+    agentId: string,
+    body: {
+      maxIterations?: number
+      loopMode?: 'manual' | 'auto'
+      stopOnNoChange?: boolean
+      seedPrompt?: string
+      title?: string
+    } = {},
+  ) {
+    return this.post<{ ok?: boolean; loop: Record<string, unknown> }>(
+      `/api/agents/${encodeURIComponent(agentId)}/pipeline/loop`,
+      body,
+    )
+  }
+
+  getPipelineLoop(loopRunId: string) {
+    return this.get<{ loop: Record<string, unknown> }>(
+      `/api/pipeline-loops/${encodeURIComponent(loopRunId)}`,
+    )
+  }
+
+  patchPipelineLoop(
+    loopRunId: string,
+    body: {
+      loopMode?: 'manual' | 'auto'
+      maxIterations?: number
+      stopOnNoChange?: boolean
+      seedPrompt?: string
+    },
+  ) {
+    return this.request<{ ok?: boolean; loop: Record<string, unknown> }>(
+      'PATCH',
+      `/api/pipeline-loops/${encodeURIComponent(loopRunId)}`,
+      { body },
+    )
+  }
+
+  continuePipelineLoop(loopRunId: string, body: { seedPrompt?: string } = {}) {
+    return this.post<{ ok?: boolean; loop: Record<string, unknown> }>(
+      `/api/pipeline-loops/${encodeURIComponent(loopRunId)}/continue`,
+      body,
+    )
+  }
+
+  stopPipelineLoop(loopRunId: string) {
+    return this.post<{ ok?: boolean; loop: Record<string, unknown> }>(
+      `/api/pipeline-loops/${encodeURIComponent(loopRunId)}/stop`,
+      {},
+    )
+  }
+
   getChatConfig() {
     return this.get<ChatConfigSummary>('/api/chat/config')
   }

@@ -319,6 +319,9 @@ export const SESSION_CONTRACTS = {
   pipeline: defineApiContract({
     method: 'GET',
     path: '/api/agents/:id/pipeline',
+    query: z.object({
+      iteration: z.optional(z.string()),
+    }),
     response: z.looseObject({
       pipelineKey: z.string(),
       worktreeKey: z.string(),
@@ -331,6 +334,76 @@ export const SESSION_CONTRACTS = {
       gitSummary: z.optional(z.string()),
       nodes: z.array(z.record(z.string(), z.unknown())),
       edges: z.array(z.object({ from: z.string(), to: z.string() })),
+      loop: z.optional(z.record(z.string(), z.unknown())),
+    }),
+  }),
+
+  createPipelineLoop: defineApiContract({
+    method: 'POST',
+    path: '/api/agents/:id/pipeline/loop',
+    body: z.optional(
+      z.object({
+        maxIterations: z.optional(z.number()),
+        loopMode: z.optional(z.enum(['manual', 'auto'])),
+        stopOnNoChange: z.optional(z.boolean()),
+        seedPrompt: z.optional(z.string()),
+        title: z.optional(z.string()),
+      }),
+    ),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      loop: z.optional(z.record(z.string(), z.unknown())),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  getPipelineLoop: defineApiContract({
+    method: 'GET',
+    path: '/api/pipeline-loops/:loopRunId',
+    response: z.looseObject({
+      loop: z.optional(z.record(z.string(), z.unknown())),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  patchPipelineLoop: defineApiContract({
+    method: 'PATCH',
+    path: '/api/pipeline-loops/:loopRunId',
+    body: z.object({
+      loopMode: z.optional(z.enum(['manual', 'auto'])),
+      maxIterations: z.optional(z.number()),
+      stopOnNoChange: z.optional(z.boolean()),
+      seedPrompt: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      loop: z.optional(z.record(z.string(), z.unknown())),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  continuePipelineLoop: defineApiContract({
+    method: 'POST',
+    path: '/api/pipeline-loops/:loopRunId/continue',
+    body: z.optional(
+      z.object({
+        seedPrompt: z.optional(z.string()),
+      }),
+    ),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      loop: z.optional(z.record(z.string(), z.unknown())),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  stopPipelineLoop: defineApiContract({
+    method: 'POST',
+    path: '/api/pipeline-loops/:loopRunId/stop',
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      loop: z.optional(z.record(z.string(), z.unknown())),
+      error: z.optional(z.string()),
     }),
   }),
 

@@ -82,6 +82,8 @@ export interface OpenTerminalTabEventDetail {
 export interface OpenPipelineTabEventDetail {
   rootAgentId: string
   pipelineKey?: string
+  loopRunId?: string
+  iteration?: number
   title?: string
   split?: 'right' | 'left' | 'down' | 'up'
 }

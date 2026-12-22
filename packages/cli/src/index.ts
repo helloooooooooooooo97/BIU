@@ -9,7 +9,7 @@ import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
 import { cmdHook } from './commands/hook.ts'
-import { cmdSend, cmdSpawn } from './commands/orchestrate.ts'
+import { cmdLoop, cmdSend, cmdSpawn } from './commands/orchestrate.ts'
 import { cmdDoctor, cmdLogin, cmdLogout, cmdNotify, cmdProfiles, cmdUse } from './commands/system.ts'
 
 export function cliVersion(): string {
@@ -40,6 +40,9 @@ Agent plane
       -m, --model <preset[:submodel]|model>  --acp-option <k=v>...  --template <id>
       --depends-on <id>...  --handoff-mode manual|auto  --pipeline-title <title>
       --prompt <text> | --file <file> | --stdin  --send-now  --wait
+  loop <start|status|continue|stop>  manage bounded outer loops over a pipeline DAG
+      loop start <agentId> [--max-iterations 3] [--mode manual|auto] [--prompt <text>] [--no-stop-on-no-change]
+      loop status|continue|stop <loopRunId> [--json]
   -p, --print [prompt]             headless prompt
       -a, --agent <id>             target agent (default: create a new BIU agent)
       -c, --continue               reuse the most recently active agent
@@ -116,6 +119,7 @@ const KNOWN_COMMANDS = new Set([
   'resume',
   'send',
   'spawn',
+  'loop',
   'acp',
   'login',
   'logout',
@@ -214,6 +218,8 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
         return await cmdSend(ctx)
       case 'spawn':
         return await cmdSpawn(ctx)
+      case 'loop':
+        return await cmdLoop(ctx)
       case 'acp':
         return await cmdAcp(ctx, cliVersion())
       case 'login':

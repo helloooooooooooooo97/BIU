@@ -62,6 +62,9 @@ export const FLAG_SPECS: Record<string, FlagSpec> = {
   'pipeline-title': { kind: 'string' },
   prompt: { kind: 'string' },
   'send-now': { kind: 'boolean' },
+  'max-iterations': { kind: 'string' },
+  mode: { kind: 'string' },
+  'stop-on-no-change': { kind: 'boolean' },
   // login
   email: { kind: 'string' },
   password: { kind: 'string' },

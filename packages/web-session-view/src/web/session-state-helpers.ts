@@ -3,6 +3,7 @@ import {
   mergeContentEditFiles,
   type HostAgentStateSnapshot,
   type PipelineHandoffMode,
+  type PipelineLoopBrief,
   type SessionAcpConfig,
   type SessionGoal,
   type SessionInspectorBind,
@@ -54,6 +55,12 @@ export interface SessionListItem {
   handoffMode?: PipelineHandoffMode
   /** 已自动触发过接棒的上游代理 ID -> 时间戳 */
   handoffTriggeredFrom?: Record<string, number>
+  /** 所属外层有界 Loop 运行 ID */
+  loopRunId?: string
+  /** 所属外层 Loop 的 1-indexed 轮次号 */
+  loopIteration?: number
+  /** 外层 Loop 轻量状态摘要 */
+  loopMeta?: PipelineLoopBrief
   /** 最近一次已完成回合的结束原因（用于流水线完成判定兜底） */
   lastTurnEndReason?: string
 }
@@ -258,6 +265,9 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       (left.pipelinePrompt ?? '') !== (right.pipelinePrompt ?? '') ||
       (left.handoffMode ?? 'manual') !== (right.handoffMode ?? 'manual') ||
       !jsonOptionalEqual(left.handoffTriggeredFrom, right.handoffTriggeredFrom) ||
+      (left.loopRunId ?? '') !== (right.loopRunId ?? '') ||
+      (left.loopIteration ?? 0) !== (right.loopIteration ?? 0) ||
+      !jsonOptionalEqual(left.loopMeta, right.loopMeta) ||
       (left.lastTurnEndReason ?? '') !== (right.lastTurnEndReason ?? '')
     ) {
       return false

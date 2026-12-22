@@ -206,11 +206,6 @@ export function groupSessionsForSidebar(
               groups: sec.groups.map((g) => ({
                 ...g,
                 sessions: sortRows(g.sessions),
-                ...(g.pipelines
-                  ? {
-                      pipelines: [...g.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
-                    }
-                  : {}),
                 ...(g.races
                   ? {
                       races: [...g.races]
@@ -220,11 +215,6 @@ export function groupSessionsForSidebar(
                             .map((wt) => ({
                               ...wt,
                               sessions: sortRows(wt.sessions),
-                              ...(wt.pipelines
-                                ? {
-                                    pipelines: [...wt.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
-                                  }
-                                : {}),
                             }))
                             .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
                         }))
@@ -237,11 +227,6 @@ export function groupSessionsForSidebar(
                         .map((wt) => ({
                           ...wt,
                           sessions: sortRows(wt.sessions),
-                          ...(wt.pipelines
-                            ? {
-                                pipelines: [...wt.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
-                              }
-                            : {}),
                         }))
                         .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
                     }
@@ -307,18 +292,16 @@ export function flattenRailSessions(sections: SidebarSection[]): SessionListItem
           flat.push(item)
         }
         for (const item of group.sessions) pushUnique(item)
-        if (group.pipelines) {
-          for (const pipeline of group.pipelines) {
-            for (const step of pipeline.steps) pushUnique(step.session)
-          }
-        }
         if (group.races) {
           for (const race of group.races) {
             for (const wt of race.worktrees) {
               for (const item of wt.sessions) pushUnique(item)
-              if (wt.pipelines) {
-                for (const pipeline of wt.pipelines) {
-                  for (const step of pipeline.steps) pushUnique(step.session)
+              if (wt.pipeline) {
+                for (const step of wt.pipeline.steps) pushUnique(step.session)
+              }
+              if (wt.pipelineLoop) {
+                for (const iter of wt.pipelineLoop.iterations) {
+                  for (const step of iter.steps) pushUnique(step.session)
                 }
               }
             }
@@ -327,9 +310,12 @@ export function flattenRailSessions(sections: SidebarSection[]): SessionListItem
         if (group.worktrees) {
           for (const wt of group.worktrees) {
             for (const item of wt.sessions) pushUnique(item)
-            if (wt.pipelines) {
-              for (const pipeline of wt.pipelines) {
-                for (const step of pipeline.steps) pushUnique(step.session)
+            if (wt.pipeline) {
+              for (const step of wt.pipeline.steps) pushUnique(step.session)
+            }
+            if (wt.pipelineLoop) {
+              for (const iter of wt.pipelineLoop.iterations) {
+                for (const step of iter.steps) pushUnique(step.session)
               }
             }
           }

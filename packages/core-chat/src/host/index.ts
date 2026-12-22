@@ -57,6 +57,11 @@ import {
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
 import { registerChatInspectorRoutes } from './inspector.ts'
 import { attachPipelineHandoffWatcher } from './pipeline-handoff.ts'
+import {
+  attachPipelineLoopWatcher,
+  reconcileRunningLoopsAsync,
+} from './pipeline-loop.ts'
+import { PipelineLoopStore } from './pipeline-loop-store.ts'
 
 export type {
   ChatProvider,
@@ -125,8 +130,41 @@ export {
   type TriggerHandoffResult,
 } from './pipeline-handoff.ts'
 
+export {
+  PipelineLoopStore,
+  normalizePipelineLoopRun,
+  pipelineLoopStorageKey,
+  toPipelineLoopBrief,
+  type PipelineLoopScopeOverride,
+} from './pipeline-loop-store.ts'
+export {
+  LOOP_CONVERGED_RE,
+  LOOP_CUMULATIVE_LEDGER_MAX_CHARS,
+  LOOP_LEDGER_ITER_MAX_CHARS,
+  LOOP_SEED_PROMPT_MAX_CHARS,
+  PipelineLoopError,
+  attachPipelineLoopWatcher,
+  buildCumulativeLedger,
+  buildLoopRoundSeedPacket,
+  buildPipelineLoopDagInfo,
+  collectWorktreeGitFingerprint,
+  continuePipelineLoop,
+  enablePipelineLoop,
+  evaluateIterationCompletion,
+  extractIterationLedger,
+  hasConvergedSignal,
+  patchPipelineLoop,
+  reconcileRunningLoopsAsync,
+  stopPipelineLoop,
+  withLoopLock,
+  type EnablePipelineLoopInput,
+  type PatchPipelineLoopInput,
+  type PipelineLoopRuntimeOptions,
+} from './pipeline-loop.ts'
+
 export class ChatService extends Service {
   readonly templatesStore = new AgentTemplatesStore()
+  readonly pipelineLoopStore = new PipelineLoopStore()
   private activeAccountId = ''
   private configs: TenantStateMap<ChatConfig>
   private loadingConfigs = new Map<string, Promise<ChatConfig>>()
@@ -156,19 +194,33 @@ export class ChatService extends Service {
     super(ctx, 'chat')
     this.configs = new TenantStateMap(ctx, { granularity: 'account' })
     this.templatesStore.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
+    this.pipelineLoopStore.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
     const initialDriver = getSqlDriverPort(ctx)
     if (initialDriver) {
       this.templatesStore.attachSqlDriver(initialDriver)
       void this.templatesStore.hydrateAsync().catch(() => undefined)
+      this.pipelineLoopStore.attachSqlDriver(initialDriver)
+      void this.pipelineLoopStore
+        .hydrateAsync()
+        .then(() => reconcileRunningLoopsAsync(this.ctx, this.pipelineLoopStore))
+        .catch(() => undefined)
     }
     ctx.inject(['sqlDriver'], (inner) => {
       const driver = getSqlDriverPort(inner)
       if (!driver) return
       this.templatesStore.attachSqlDriver(driver)
       void this.templatesStore.hydrateAsync().catch(() => undefined)
+      this.pipelineLoopStore.attachSqlDriver(driver)
+      void this.pipelineLoopStore
+        .hydrateAsync()
+        .then(() => reconcileRunningLoopsAsync(this.ctx, this.pipelineLoopStore))
+        .catch(() => undefined)
       return () => {
         if (this.templatesStore.sqlDriverPort() === driver) {
           this.templatesStore.attachSqlDriver(null)
+        }
+        if (this.pipelineLoopStore.sqlDriverPort() === driver) {
+          this.pipelineLoopStore.attachSqlDriver(null)
         }
       }
     })
@@ -306,9 +358,11 @@ export class ChatService extends Service {
     })
     ctx.on('workspace/deleted', (payload) => {
       void this.templatesStore.purgeWorkspaceAsync(payload.workspaceId).catch(() => undefined)
+      void this.pipelineLoopStore.purgeWorkspaceAsync(payload.workspaceId).catch(() => undefined)
     })
     ctx.effect(() => () => {
       this.templatesStore.dispose()
+      this.pipelineLoopStore.dispose()
     }, 'chat.templates.dispose')
 
     ctx.systemPrompt.register('chat.persona', () => {
@@ -571,6 +625,12 @@ export function apply(ctx: Context) {
       watcher.dispose()
     }
   }, 'chat.pipeline-handoff')
+  ctx.effect(() => {
+    const loopWatcher = attachPipelineLoopWatcher(ctx, chat.pipelineLoopStore)
+    return () => {
+      loopWatcher.dispose()
+    }
+  }, 'chat.pipeline-loop')
   ctx.inject(['http'], (httpCtx) => {
     const { visibleSession } = registerChatHttpRoutes(httpCtx, chat)
     registerChatInspectorRoutes(httpCtx, visibleSession)

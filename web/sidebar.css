@@ -994,6 +994,14 @@ html.dark .fsdb-views {
   padding-left: 64px;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-4 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+  padding-left: 64px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-5 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
+  padding-left: 80px;
+}
+
 /* 可选层级引导线：默认关闭，仅在显示菜单开启「层级引导线」(.has-tree-guides) 且非窄栏时渲染；
  * 1px 竖线中心精确落在父层 16px 图标正中心（8px 行左内距 + 8px 半图标宽 + (depth-1)*16px - 0.5px）。 */
 :is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch > .sidebar-fold-inner {
@@ -1022,6 +1030,10 @@ html.dark .fsdb-views {
 
 :is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-depth-4.is-open > .sidebar-fold-inner::before {
   left: 63.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-depth-5.is-open > .sidebar-fold-inner::before {
+  left: 79.5px;
 }
 
 .app-side-bar.is-narrow .has-tree-guides .sidebar-tree-branch > .sidebar-fold-inner::before {
