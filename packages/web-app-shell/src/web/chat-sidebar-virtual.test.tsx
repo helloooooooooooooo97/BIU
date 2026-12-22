@@ -1218,3 +1218,101 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
 })
+
+test('ChatSidebar direct-renders small grouped lists without attaching redundant virtualizers and toggles is-scrolling on [data-chat-scroll]', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  let observedScrollTargets = 0
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        if (el.hasAttribute('data-chat-scroll')) observedScrollTargets += 1
+        const rect = el.getBoundingClientRect()
+        this.cb(
+          [{ target: el, contentRect: rect } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        )
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+
+  const sessions: SessionListItem[] = [
+    {
+      id: 'ctrl',
+      title: '控制中心',
+      eventCount: 2,
+      updatedAt: 500,
+      runtime: 'acp',
+      acp: { preset: 'agy', command: 'agy' },
+      project: { name: 'biu', path: '/Users/me/biu', repoRoot: '/Users/me/biu', isWorktree: false, branch: 'main', boundAt: 1 },
+    },
+    ...['a', 'b', 'c', 'd'].map((lane, idx) => ({
+      id: `race-${lane}`,
+      title: `赛马选手 ${lane.toUpperCase()}`,
+      eventCount: 2,
+      updatedAt: 400 - idx,
+      runtime: 'acp' as const,
+      acp: { preset: 'agy', command: 'agy' },
+      project: {
+        name: `race-demo-${lane}`,
+        path: `/Users/me/biu/.worktrees/race-demo-${lane}`,
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: `race-demo-${lane}`,
+        branch: `race/demo/${lane}`,
+        boundAt: 2 + idx,
+      },
+    })),
+  ]
+
+  const state = { sessions, agentId: 'ctrl', agentStates: {} as Record<string, AgentActivityState> }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="ctrl" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // All 5 small sub-lists use direct rendering mode (0 per-group Virtualizer ResizeObservers on [data-chat-scroll])
+    const windows = Array.from(view.container.querySelectorAll('[data-session-window]'))
+    assert.equal(windows.length, 5)
+    assert.ok(windows.every((w) => w.getAttribute('data-session-window-mode') === 'direct'))
+    assert.equal(observedScrollTargets, 0)
+
+    // No SVG Gaussian blur filters exist in the sidebar rows (all agy icons use pure radial gradients)
+    assert.equal(view.container.querySelectorAll('feGaussianBlur').length, 0)
+    assert.equal(view.container.querySelectorAll('svg[data-acp-icon="agy"]').length, 5)
+
+    // Scrolling [data-chat-scroll] toggles .is-scrolling directly on the DOM node and clears on scrollend
+    const scroller = view.container.querySelector('[data-chat-scroll]') as HTMLElement
+    assert.ok(scroller)
+    assert.equal(scroller.classList.contains('is-scrolling'), false)
+    fireEvent.scroll(scroller)
+    assert.equal(scroller.classList.contains('is-scrolling'), true)
+    fireEvent(scroller, new Event('scrollend'))
+    assert.equal(scroller.classList.contains('is-scrolling'), false)
+  } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

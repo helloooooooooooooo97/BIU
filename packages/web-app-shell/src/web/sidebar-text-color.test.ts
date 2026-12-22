@@ -202,4 +202,19 @@ describe('sidebar text colors', () => {
     fireEvent.focusIn(screen.getByTestId('rail-item'))
     expect(screen.getByRole('tooltip').textContent).toBe('快捷入口')
   })
+
+  it('isolates [data-chat-scroll] onto a compositor layer without clipping row status rings', () => {
+    const sidebarOnly = readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(sidebarOnly).toMatch(
+      /\.app-side-bar \[data-chat-scroll\][\s\S]{0,80}\{[^}]*contain:\s*layout paint style;[^}]*will-change:\s*scroll-position;/s,
+    )
+    // Rows and mascots must NOT set contain: paint so outer orbital status rings are never clipped.
+    expect(sidebarOnly).toMatch(/\.chat-session-row\s*\{[^}]*contain:\s*layout style;/s)
+    expect(sidebarOnly).toMatch(/\.sidebar-mascot\s*\{[^}]*contain:\s*layout style;/s)
+    expect(sidebarOnly).not.toMatch(/\.chat-session-row\s*\{[^}]*contain:[^;]*paint/s)
+    expect(sidebarOnly).not.toMatch(/\.sidebar-mascot\s*\{[^}]*contain:[^;]*paint/s)
+    // Scrolling freezes non-active row hover layout churn without disabling pointer-events.
+    expect(sidebarOnly).toMatch(/\.app-side-bar \[data-chat-scroll\]\.is-scrolling/)
+    expect(sidebarOnly).not.toMatch(/\[data-chat-scroll\]\.is-scrolling[^{]*\{[^}]*pointer-events:\s*none/s)
+  })
 })

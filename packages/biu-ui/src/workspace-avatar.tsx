@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { memo, useId } from 'react'
 import { t as translate } from '@biu/public-i18n'
 import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 
@@ -93,7 +93,7 @@ export function detectWorkspaceAvatarPreset(avatarUrl: string): string | null {
   }
 }
 
-export function WorkspaceAvatar({
+export const WorkspaceAvatar = memo(function WorkspaceAvatar({
   presetId = DEFAULT_WORKSPACE_AVATAR_PRESET_ID,
   colors,
   size,
@@ -136,7 +136,7 @@ export function WorkspaceAvatar({
       </g>
     </svg>
   )
-}
+})
 
 /**
  * 与官网博客署名「BIU 团队」头像（site-article-avatar + BrandMark BRAND_DEFAULT）同源：
@@ -144,7 +144,7 @@ export function WorkspaceAvatar({
  */
 const OFFICIAL_AVATAR_MARK_R = 33.07
 
-export function BiuOfficialAvatar({
+export const BiuOfficialAvatar = memo(function BiuOfficialAvatar({
   size = 18,
   className,
   'data-testid': testId,
@@ -182,4 +182,4 @@ export function BiuOfficialAvatar({
       </g>
     </svg>
   )
-}
+})

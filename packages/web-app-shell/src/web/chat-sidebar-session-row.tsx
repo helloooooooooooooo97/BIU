@@ -1,4 +1,4 @@
-import { memo, type DragEvent, type MouseEvent } from 'react'
+import { memo, useMemo, type DragEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
@@ -50,11 +50,22 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   busy: boolean
   dancing: boolean
 }) {
+  const mascotShape = item.mascot?.shape
+  const mascotColor = item.mascot?.color
+  const mascotEye = item.mascot?.eye
+  const identity = useMemo(
+    () =>
+      resolveSessionMascot(
+        item.id,
+        mascotShape && mascotColor ? { shape: mascotShape, color: mascotColor, eye: mascotEye } : undefined,
+      ),
+    [item.id, mascotShape, mascotColor, mascotEye],
+  )
   return (
     <SidebarMascot
       size={size}
       agentId={item.id}
-      identity={resolveSessionMascot(item.id, item.mascot)}
+      identity={identity}
       status={status}
       busy={busy}
       animate={false}

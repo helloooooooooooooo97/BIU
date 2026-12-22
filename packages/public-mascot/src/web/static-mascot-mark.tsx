@@ -39,12 +39,16 @@ export const StaticMascotMark = memo(function StaticMascotMark({
   className,
   title = 'Session mascot',
 }: StaticMascotMarkProps) {
-  const [geo, setGeo] = useState<GeoSnapshot | null>(() => readGeo(identity))
+  const syncGeo = readGeo(identity)
+  const [loadedGeo, setLoadedGeo] = useState<GeoSnapshot | null>(syncGeo)
+  const geo = syncGeo ?? loadedGeo
   const rawId = useId()
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '')
   const mesh = useMemo(() => buildMascotMesh(identity.color, identity.shape), [identity.color, identity.shape])
 
   useEffect(() => {
+    // Already resolved synchronously from window.GROK_GEO; skip redundant microtask & re-render on mount.
+    if (syncGeo) return
     // LAN share listener intentionally does not expose workstation assets.
     // Render the bundled fallback below instead of requesting /grok-bot.
     if (typeof document !== 'undefined' && document.documentElement.classList.contains('share')) return
@@ -52,7 +56,7 @@ export const StaticMascotMark = memo(function StaticMascotMark({
     void loadGrokGeo()
       .then(() => {
         if (cancelled) return
-        setGeo(readGeo(identity))
+        setLoadedGeo(readGeo(identity))
       })
       .catch(() => {
         // The inline mark remains visible if optional geometry cannot load.
@@ -60,7 +64,7 @@ export const StaticMascotMark = memo(function StaticMascotMark({
     return () => {
       cancelled = true
     }
-  }, [identity.shape, identity.color, identity.eye])
+  }, [syncGeo, identity.shape, identity.eye])
 
   const resolved = resolveMascotStatus(status, busy)
   const isWorking = resolved === 'working'
@@ -374,12 +378,24 @@ export function mascotShapePath(shape: GrokShape): string {
   return FALLBACK_SHAPE_PATHS[shape] ?? FALLBACK_SHAPE_PATHS.blob
 }
 
+const geoSnapshotCache = new WeakMap<object, Map<string, GeoSnapshot | null>>()
+
 function readGeo(identity: SessionMascotIdentity): GeoSnapshot | null {
   const root = typeof window !== 'undefined' ? window.GROK_GEO : undefined
-  if (!root) return null
+  if (!root || typeof root !== 'object') return null
+  let byIdentity = geoSnapshotCache.get(root)
+  if (!byIdentity) {
+    byIdentity = new Map<string, GeoSnapshot | null>()
+    geoSnapshotCache.set(root, byIdentity)
+  }
+  const cacheKey = `${identity.shape}:${identity.eye | 0}`
+  if (byIdentity.has(cacheKey)) return byIdentity.get(cacheKey) ?? null
   const shape = root.shapes?.[identity.shape] ?? root.shapes?.blob
   const path = shape?.path ?? ''
-  if (!path) return null
+  if (!path) {
+    byIdentity.set(cacheKey, null)
+    return null
+  }
   const face = {
     ...DEFAULT_FACE,
     ...(shape && 'face' in shape && shape.face && typeof shape.face === 'object' ? shape.face : {}),
@@ -389,13 +405,15 @@ function readGeo(identity: SessionMascotIdentity): GeoSnapshot | null {
     frame && frame.length >= 2
       ? ([polyPath(frame[0]!), polyPath(frame[1]!)] as [string, string])
       : null
-  return {
+  const snapshot: GeoSnapshot = {
     path,
     eyePaths,
     face,
     Re: root.Re ?? 114.27,
     viewBox: root.viewBox ?? DEFAULT_VB,
   }
+  byIdentity.set(cacheKey, snapshot)
+  return snapshot
 }
 
 function polyPath(poly: number[][]) {

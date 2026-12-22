@@ -151,13 +151,14 @@ function getMinuteTickSnapshot(): number {
 }
 
 const noopMinuteTickSubscribe = () => () => {}
+const returnZero = () => 0
 
 /** 共享分钟级 ticker：仅在存在挂载订阅者且页面可见时触发更新，避免高频重渲染。 */
 export function useMinuteTick(enabled = true): number {
   return useSyncExternalStore(
     enabled ? subscribeMinuteTick : noopMinuteTickSubscribe,
-    enabled ? getMinuteTickSnapshot : () => 0,
-    () => 0,
+    enabled ? getMinuteTickSnapshot : returnZero,
+    returnZero,
   )
 }
 

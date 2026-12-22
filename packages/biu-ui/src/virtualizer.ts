@@ -31,6 +31,12 @@ export type CompilerSafeVirtualizerOptions<
   ) => number
   rangeExtractor?: (range: Range) => number[]
   remeasureKey?: unknown
+  /**
+   * Whether scroll-driven range changes flush synchronously via `flushSync`.
+   * Defaults to `true`; pass `false` for sidebars/lists where batching avoids
+   * blocking scroll events with synchronous React commits.
+   */
+  useFlushSync?: boolean
 }
 
 export type CompilerSafeVirtualizerResult<TItemElement extends Element = Element> = {
@@ -91,6 +97,8 @@ export function useCompilerSafeVirtualizer<
     scrollMargin: options.scrollMargin ?? 0,
   })
   const snapshotRef = useRef<VirtualSnapshot>(snapshot)
+  const useFlushSyncRef = useRef(options.useFlushSync ?? true)
+  useFlushSyncRef.current = options.useFlushSync ?? true
 
   const syncSnapshot = useCallback((instance: Virtualizer<TScrollElement, TItemElement>, sync: boolean) => {
     const next: VirtualSnapshot = {
@@ -101,7 +109,7 @@ export function useCompilerSafeVirtualizer<
     if (sameSnapshot(snapshotRef.current, next)) return
     snapshotRef.current = next
     const apply = () => setSnapshot((prev) => (sameSnapshot(prev, next) ? prev : next))
-    if (sync && !inEffectRef.current) flushSync(apply)
+    if (sync && useFlushSyncRef.current && !inEffectRef.current) flushSync(apply)
     else apply()
   }, [])
 
