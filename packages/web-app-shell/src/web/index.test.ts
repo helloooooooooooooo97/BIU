@@ -210,19 +210,27 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(css, /\.sidebar-section-head:hover \.sidebar-chat-count[\s\S]*?min-width: 24px/)
   assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head \.sidebar-chat-count \{[^}]*min-width: 24px;[^}]*padding: 0;[^}]*opacity: 1;/s)
   assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[\s\S]*?margin-right: 2px;/)
-  const sessionRowSrc = readFileSync(new URL('./chat-sidebar-session-row.tsx', import.meta.url), 'utf8')
+  const sessionRowSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar-session-row.tsx'), 'utf8')
   assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-acp-badge"/)
   assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-native-badge"/)
-  const chatSidebarSrc = readFileSync(new URL('./chat-sidebar.tsx', import.meta.url), 'utf8')
+  const chatSidebarSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
   assert.doesNotMatch(chatSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
+  // 4-level Racing tree tightened indentation (9/18/27px) and vertical indent guide lines (15/24/33px) without disturbing right-edge alignment
+  assert.match(css, /\.sidebar-tree-branch\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 15px;[^}]*width: 1px;/s)
+  assert.match(css, /\.sidebar-tree-branch\.is-depth-2\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 24px;/s)
+  assert.match(css, /\.sidebar-tree-branch\.is-depth-3\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 33px;/s)
+  assert.match(css, /\.sidebar-tree-branch\.is-depth-1 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 9px;/)
+  assert.match(css, /\.sidebar-tree-branch\.is-depth-2 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 18px;/)
+  assert.match(css, /\.sidebar-tree-branch\.is-depth-3 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main \{[^}]*padding-left: 27px;/s)
+  assert.match(css, /\.sidebar-race-status-dot \{/)
   const channelSidebarRowSrc = readFileSync(
-    new URL('../../../core-channels/src/web/channel-sidebar-row.tsx', import.meta.url),
+    resolve(import.meta.dirname, '../../../core-channels/src/web/channel-sidebar-row.tsx'),
     'utf8',
   )
   assert.match(channelSidebarRowSrc, /className="relative grid size-4 shrink-0 place-items-center" aria-hidden/)
   assert.match(channelSidebarRowSrc, /className="group\/fold relative grid size-4 shrink-0 cursor-pointer/)
   const channelSidebarSrc = readFileSync(
-    new URL('../../../core-channels/src/web/channel-sidebar.tsx', import.meta.url),
+    resolve(import.meta.dirname, '../../../core-channels/src/web/channel-sidebar.tsx'),
     'utf8',
   )
   assert.doesNotMatch(channelSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)

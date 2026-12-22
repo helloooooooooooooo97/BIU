@@ -16,6 +16,7 @@ const sessionProjectSchema = z.looseObject({
   isWorktree: z.optional(z.boolean()),
   worktreeName: z.optional(z.string()),
   branch: z.optional(z.string()),
+  raceId: z.optional(z.string()),
 })
 
 export const agentRuntimeKindSchema = z.enum(['native', 'acp', 'terminal-cli'])

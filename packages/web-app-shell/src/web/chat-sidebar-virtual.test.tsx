@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
+  raceGroupKey,
   useSidebarCollapseStore,
   worktreeGroupKey,
   type AgentActivityState,
@@ -718,6 +719,303 @@ test('ChatSidebar renders a 3-level repo -> worktree -> single-line agent tree w
     assert.equal(flatView.container.querySelectorAll('.sidebar-group-head').length, 0)
     assert.equal(flatView.container.querySelectorAll('[data-testid="sidebar-worktree-group"]').length, 0)
     assert.equal(flatView.container.querySelectorAll('.chat-session-row').length, 5)
+  } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar renders 4-level Racing tree coexisting with 3-level regular worktrees, preserves full branch names, aggregates status, and persists independent collapse', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  const created: Array<Record<string, unknown>> = []
+  const sessions: SessionListItem[] = [
+    {
+      id: 's-ctrl',
+      title: '控制中心',
+      eventCount: 2,
+      updatedAt: 600,
+      project: {
+        name: 'biu',
+        path: '/Users/me/biu',
+        repoRoot: '/Users/me/biu',
+        isWorktree: false,
+        branch: 'main',
+        boundAt: 1,
+      },
+    },
+    {
+      id: 's-neon-code',
+      title: '编码 · Neon',
+      eventCount: 2,
+      updatedAt: 520,
+      project: {
+        name: 'race-notices-ui-neon',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-neon',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-neon',
+        branch: 'race/notices-ui/neon',
+        boundAt: 2,
+      },
+    },
+    {
+      id: 's-neon-review',
+      title: 'Review · Opus',
+      eventCount: 2,
+      updatedAt: 500,
+      project: {
+        name: 'race-notices-ui-neon',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-neon',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-neon',
+        branch: 'race/notices-ui/neon',
+        boundAt: 3,
+      },
+    },
+    {
+      id: 's-helium-code',
+      title: '编码 · Helium',
+      eventCount: 2,
+      updatedAt: 460,
+      project: {
+        name: 'race-notices-ui-helium',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-helium',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-helium',
+        branch: 'race/notices-ui/helium',
+        boundAt: 4,
+      },
+    },
+    {
+      id: 's-helium-review',
+      title: 'Review · Opus',
+      eventCount: 1,
+      updatedAt: 440,
+      project: {
+        name: 'race-notices-ui-helium',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-helium',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-helium',
+        branch: 'race/notices-ui/helium',
+        boundAt: 5,
+      },
+    },
+    {
+      id: 's-regular',
+      title: '聊天与代理更多菜单补齐四项',
+      eventCount: 2,
+      updatedAt: 300,
+      project: {
+        name: 'feat-chat-more-prefs',
+        path: '/Users/me/biu/.worktrees/feat-chat-more-prefs',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-chat-more-prefs',
+        branch: 'feat/chat-more-prefs',
+        boundAt: 6,
+      },
+    },
+  ]
+
+  const listeners = new Set<() => void>()
+  let state = {
+    sessions,
+    agentId: 's-ctrl',
+    agentStates: {
+      's-neon-review': 'review',
+      's-helium-code': 'working',
+      's-regular': 'working',
+    } as Record<string, AgentActivityState>,
+  }
+  const updateState = (next: typeof state) => {
+    state = next
+    for (const listener of listeners) listener()
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    newSession: async (opts?: Record<string, unknown>) => {
+      created.push(opts ?? {})
+      return 's-new'
+    },
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-ctrl" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // Level 1: biu shows total count 6 (1 main + 4 race + 1 regular worktree)
+    const repoGroups = Array.from(view.container.querySelectorAll('[data-sidebar-group-key]'))
+    assert.equal(repoGroups.length, 1)
+    const biuHead = repoGroups[0]!.querySelector(':scope > .sidebar-group-head')!
+    assert.ok(biuHead.textContent?.includes('biu'))
+    assert.ok(biuHead.querySelector('.sidebar-chat-count')?.textContent?.includes('6'))
+
+    // Level 2: 1 race group `notices-ui` (count 4, aggregated status = working > review > idle)
+    const raceGroups = Array.from(repoGroups[0]!.querySelectorAll('[data-testid="sidebar-race-group"]'))
+    assert.equal(raceGroups.length, 1)
+    const raceEl = raceGroups[0]!
+    const raceKey = raceGroupKey('/Users/me/biu', 'notices-ui')
+    assert.equal(raceEl.getAttribute('data-race-key'), raceKey)
+    assert.equal(raceEl.getAttribute('data-race-status'), 'working')
+    const raceToggle = raceEl.querySelector('[data-testid="sidebar-race-toggle"]')!
+    assert.equal(raceToggle.textContent, 'notices-ui')
+    assert.equal(raceEl.querySelector(':scope > .sidebar-race-head .sidebar-chat-count')?.textContent, '4')
+    assert.equal(raceEl.querySelector('[data-testid="sidebar-race-status"]')?.getAttribute('data-race-status'), 'working')
+
+    // Level 3 inside race: FULL worktree branch names preserved (never trimmed!)
+    const raceWts = Array.from(raceEl.querySelectorAll('[data-testid="sidebar-worktree-group"]'))
+    assert.equal(raceWts.length, 2)
+    assert.equal(raceWts[0]!.getAttribute('data-tree-depth'), '3')
+    assert.equal(raceWts[1]!.getAttribute('data-tree-depth'), '3')
+    assert.equal(raceWts[0]!.querySelector('[data-testid="sidebar-worktree-toggle"]')?.textContent, 'race/notices-ui/neon')
+    assert.equal(raceWts[1]!.querySelector('[data-testid="sidebar-worktree-toggle"]')?.textContent, 'race/notices-ui/helium')
+    assert.equal(raceWts[0]!.querySelector('.sidebar-chat-count')?.textContent, '2')
+    assert.equal(raceWts[1]!.querySelector('.sidebar-chat-count')?.textContent, '2')
+    // Level 4 agent rows inside each race worktree
+    assert.ok(raceWts[0]!.querySelector('[data-biu-id="s-neon-code"]'))
+    assert.ok(raceWts[0]!.querySelector('[data-biu-id="s-neon-review"]'))
+    assert.ok(raceWts[1]!.querySelector('[data-biu-id="s-helium-code"]'))
+    assert.ok(raceWts[1]!.querySelector('[data-biu-id="s-helium-review"]'))
+
+    // Regular worktree stays at Level 2 (depth=2) outside the race group
+    const allWts = Array.from(repoGroups[0]!.querySelectorAll('[data-testid="sidebar-worktree-group"]'))
+    const regularWt = allWts.find((el) => el.getAttribute('data-tree-depth') === '2')
+    assert.ok(regularWt)
+    assert.equal(regularWt.querySelector('[data-testid="sidebar-worktree-toggle"]')?.textContent, 'feat/chat-more-prefs')
+    assert.equal(regularWt.querySelector('.sidebar-chat-count')?.textContent, '1')
+    assert.ok(regularWt.querySelector('[data-biu-id="s-regular"]'))
+
+    // + buttons on Level 3 race worktrees carry their own worktree projectPath
+    await act(async () => {
+      fireEvent.click(raceWts[0]!.querySelector('[data-testid="sidebar-worktree-add"]') as HTMLButtonElement)
+      fireEvent.click(raceWts[1]!.querySelector('[data-testid="sidebar-worktree-add"]') as HTMLButtonElement)
+      fireEvent.click(regularWt.querySelector('[data-testid="sidebar-worktree-add"]') as HTMLButtonElement)
+    })
+    assert.deepEqual(created, [
+      { projectPath: '/Users/me/biu/.worktrees/race-notices-ui-neon', createProject: false },
+      { projectPath: '/Users/me/biu/.worktrees/race-notices-ui-helium', createProject: false },
+      { projectPath: '/Users/me/biu/.worktrees/feat-chat-more-prefs', createProject: false },
+    ])
+
+    // Status priority escalation on race group: waiting > error > working > review > idle
+    await act(async () => {
+      updateState({
+        ...state,
+        agentStates: { ...state.agentStates, 's-neon-code': 'waiting', 's-helium-review': 'error' },
+      })
+    })
+    assert.equal(
+      view.container.querySelector('[data-testid="sidebar-race-group"]')?.getAttribute('data-race-status'),
+      'waiting',
+    )
+
+    // Collapsing a Level 3 worktree hides only its agents
+    const neonWtKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/race-notices-ui-neon')
+    await act(async () => {
+      fireEvent.click(raceWts[0]!.querySelector('[data-testid="sidebar-worktree-toggle"]')!)
+    })
+    assert.equal(useSidebarCollapseStore.getState().collapsed[neonWtKey], true)
+    assert.equal(view.container.querySelector('[data-biu-id="s-neon-code"]'), null)
+    assert.ok(view.container.querySelector('[data-biu-id="s-helium-code"]'))
+
+    // Collapsing Level 2 race group hides all worktrees & agents inside the race, keeping main & regular worktree visible
+    await act(async () => {
+      fireEvent.click(raceToggle)
+    })
+    assert.equal(useSidebarCollapseStore.getState().collapsed[raceKey], true)
+    assert.equal(view.container.querySelector('[data-biu-id="s-helium-code"]'), null)
+    assert.equal(
+      view.container.querySelectorAll('[data-testid="sidebar-race-group"] [data-testid="sidebar-worktree-group"]').length,
+      0,
+    )
+    assert.ok(view.container.querySelector('[data-biu-id="s-ctrl"]'))
+    assert.ok(view.container.querySelector('[data-biu-id="s-regular"]'))
+
+    // Refreshing sessions while staying on the same routeAgentId must NOT reopen manually collapsed race group
+    await act(async () => {
+      updateState({ ...state, sessions: [...sessions] })
+    })
+    assert.equal(useSidebarCollapseStore.getState().collapsed[raceKey], true)
+
+    // Collapsing parent repo hides everything, then navigating to an agent inside collapsed repo + race + worktree expands all 3 levels
+    const biuToggle = biuHead.querySelector('[role="button"]')!
+    await act(async () => {
+      fireEvent.click(biuToggle)
+    })
+    assert.equal(useSidebarCollapseStore.getState().collapsed['/Users/me/biu'], true)
+    assert.equal(view.container.querySelector('[data-testid="sidebar-race-group"]'), null)
+
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-neon-code" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(useSidebarCollapseStore.getState().collapsed['/Users/me/biu'], false)
+    assert.equal(useSidebarCollapseStore.getState().collapsed[raceKey], false)
+    assert.equal(useSidebarCollapseStore.getState().collapsed[neonWtKey], false)
+    assert.ok(view.container.querySelector('[data-biu-id="s-neon-code"]'))
+
+    // orderBy='name' sorts worktrees alphabetically inside race group (helium before neon)
+    view.unmount()
+    window.localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({ groupBy: 'project', orderBy: 'name', status: 'all', starred: 'all', showTime: true }),
+    )
+    const nameView = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-ctrl" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    const raceWtLabels = Array.from(
+      nameView.container.querySelectorAll('[data-testid="sidebar-race-group"] [data-testid="sidebar-worktree-toggle"]'),
+    ).map((el) => el.textContent)
+    assert.deepEqual(raceWtLabels, ['race/notices-ui/helium', 'race/notices-ui/neon'])
+    nameView.unmount()
+
+    // iconRail flattens main + race worktree agents + regular worktree agents into 1 deduplicated window
+    window.localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+    )
+    const railView = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-ctrl" useSessionView={useSessionView} sessionView={sessionView} iconRail />
+      </MemoryRouter>,
+    )
+    assert.equal(railView.container.querySelector('[data-session-window]')?.getAttribute('data-session-window-count'), '6')
+    railView.unmount()
+
+    // groupBy='none' remains flat with no race or worktree headers
+    window.localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({ groupBy: 'none', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+    )
+    const flatView = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-ctrl" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(flatView.container.querySelectorAll('[data-testid="sidebar-race-group"]').length, 0)
+    assert.equal(flatView.container.querySelectorAll('[data-testid="sidebar-worktree-group"]').length, 0)
+    assert.equal(flatView.container.querySelectorAll('.chat-session-row').length, 6)
   } finally {
     useSidebarCollapseStore.setState({ collapsed: {} })
     window.localStorage.removeItem('biu.sidebar.agents.view')

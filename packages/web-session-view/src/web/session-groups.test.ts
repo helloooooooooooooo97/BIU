@@ -2,11 +2,16 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   UNGROUPED_PROJECT_KEY,
+  aggregateRaceGroupStatus,
+  aggregateSessionsStatus,
   buildSidebarSections,
+  countRaceGroupSessions,
   countSidebarGroupSessions,
   folderNameFromPath,
   groupSessionsByProject,
   mostRecentAgentId,
+  parseRaceBranchTopic,
+  raceGroupKey,
   resolveSessionWorktreeMeta,
   worktreeGroupKey,
 } from './session-groups.ts'
@@ -364,4 +369,295 @@ test('resolveSessionWorktreeMeta resolves branch label, detached fallback, bare 
   ])
   assert.equal(bareGroups[0]?.label, 'biu')
   assert.equal(bareGroups[0]?.worktrees?.[0]?.label, 'wt-1')
+})
+
+test('parseRaceBranchTopic strictly matches race/<topic>/<variant> and never misclassifies normal prefixes', () => {
+  assert.equal(parseRaceBranchTopic('race/notices-ui/neon'), 'notices-ui')
+  assert.equal(parseRaceBranchTopic('race/notices-ui/helium'), 'notices-ui')
+  assert.equal(parseRaceBranchTopic('race/notices-ui/model/v2'), 'notices-ui')
+
+  // Must NOT guess from normal prefixes or malformed race branches
+  assert.equal(parseRaceBranchTopic('fix/sidebar-race-groups'), undefined)
+  assert.equal(parseRaceBranchTopic('fix/sidebar-a'), undefined)
+  assert.equal(parseRaceBranchTopic('feat/agents-v1'), undefined)
+  assert.equal(parseRaceBranchTopic('feat/chat-more-prefs'), undefined)
+  assert.equal(parseRaceBranchTopic('races/notices-ui/neon'), undefined)
+  assert.equal(parseRaceBranchTopic('RACE/notices-ui/neon'), undefined)
+  assert.equal(parseRaceBranchTopic('race/notices-ui'), undefined)
+  assert.equal(parseRaceBranchTopic('race/notices-ui/'), undefined)
+  assert.equal(parseRaceBranchTopic('race//neon'), undefined)
+  assert.equal(parseRaceBranchTopic('race/notices-ui///'), undefined)
+  assert.equal(parseRaceBranchTopic(''), undefined)
+  assert.equal(parseRaceBranchTopic(undefined), undefined)
+})
+
+test('groupSessionsByProject builds 4-level repo -> race -> worktree -> agent tree coexisting with 3-level regular worktrees', () => {
+  const groups = groupSessionsByProject([
+    item({
+      id: 'main-ctrl',
+      title: '控制中心',
+      updatedAt: 600,
+      project: {
+        name: 'biu',
+        path: '/Users/me/biu',
+        repoRoot: '/Users/me/biu',
+        isWorktree: false,
+        branch: 'main',
+        boundAt: 1,
+      },
+    }),
+    item({
+      id: 'neon-code',
+      title: '编码 · Neon',
+      updatedAt: 500,
+      project: {
+        name: 'race-notices-ui-neon',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-neon',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-neon',
+        branch: 'race/notices-ui/neon',
+        boundAt: 2,
+      },
+    }),
+    item({
+      id: 'neon-review',
+      title: 'Review · Opus',
+      updatedAt: 480,
+      project: {
+        name: 'race-notices-ui-neon',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-neon',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-neon',
+        branch: 'race/notices-ui/neon',
+        boundAt: 3,
+      },
+    }),
+    item({
+      id: 'helium-code',
+      title: '编码 · Helium',
+      updatedAt: 450,
+      project: {
+        name: 'race-notices-ui-helium',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-helium',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-helium',
+        branch: 'race/notices-ui/helium',
+        boundAt: 4,
+      },
+    }),
+    item({
+      id: 'helium-review',
+      title: 'Review · Opus',
+      updatedAt: 420,
+      project: {
+        name: 'race-notices-ui-helium',
+        path: '/Users/me/biu/.worktrees/race-notices-ui-helium',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'race-notices-ui-helium',
+        branch: 'race/notices-ui/helium',
+        boundAt: 5,
+      },
+    }),
+    item({
+      id: 'regular-wt',
+      title: '聊天与代理更多菜单补齐四项',
+      updatedAt: 300,
+      project: {
+        name: 'feat-chat-more-prefs',
+        path: '/Users/me/biu/.worktrees/feat-chat-more-prefs',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-chat-more-prefs',
+        branch: 'feat/chat-more-prefs',
+        boundAt: 6,
+      },
+    }),
+  ])
+
+  assert.equal(groups.length, 1)
+  const biu = groups[0]!
+  assert.equal(biu.label, 'biu')
+  assert.equal(countSidebarGroupSessions(biu), 6)
+  assert.deepEqual(
+    biu.sessions.map((s) => s.id),
+    ['main-ctrl'],
+  )
+
+  // Level 2 Race group -> Level 3 Worktrees (FULL branch labels, never trimmed!) -> Level 4 Agents
+  assert.equal(biu.races?.length, 1)
+  const race = biu.races![0]!
+  assert.equal(race.key, raceGroupKey('/Users/me/biu', 'notices-ui'))
+  assert.equal(race.topic, 'notices-ui')
+  assert.equal(race.label, 'notices-ui')
+  assert.equal(countRaceGroupSessions(race), 4)
+  assert.deepEqual(
+    race.worktrees.map((wt) => ({
+      key: wt.key,
+      label: wt.label,
+      sessionIds: wt.sessions.map((s) => s.id),
+    })),
+    [
+      {
+        key: worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/race-notices-ui-neon'),
+        label: 'race/notices-ui/neon',
+        sessionIds: ['neon-code', 'neon-review'],
+      },
+      {
+        key: worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/race-notices-ui-helium'),
+        label: 'race/notices-ui/helium',
+        sessionIds: ['helium-code', 'helium-review'],
+      },
+    ],
+  )
+
+  // Regular worktree stays in 3-level structure (group.worktrees)
+  assert.deepEqual(
+    biu.worktrees?.map((wt) => ({
+      label: wt.label,
+      sessionIds: wt.sessions.map((s) => s.id),
+    })),
+    [
+      {
+        label: 'feat/chat-more-prefs',
+        sessionIds: ['regular-wt'],
+      },
+    ],
+  )
+})
+
+test('groupSessionsByProject never guesses races from shared fix/* or feat/* prefixes, and supports single-worktree race & explicit raceId', () => {
+  const normalGroups = groupSessionsByProject([
+    item({
+      id: 'f1',
+      updatedAt: 30,
+      project: {
+        name: 'fix-sidebar-a',
+        path: '/repo/.worktrees/fix-sidebar-a',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'fix-sidebar-a',
+        branch: 'fix/sidebar-a',
+        boundAt: 1,
+      },
+    }),
+    item({
+      id: 'f2',
+      updatedAt: 20,
+      project: {
+        name: 'fix-sidebar-b',
+        path: '/repo/.worktrees/fix-sidebar-b',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'fix-sidebar-b',
+        branch: 'fix/sidebar-b',
+        boundAt: 2,
+      },
+    }),
+    item({
+      id: 'f3',
+      updatedAt: 10,
+      project: {
+        name: 'feat-agents-1',
+        path: '/repo/.worktrees/feat-agents-1',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'feat-agents-1',
+        branch: 'feat/agents-1',
+        boundAt: 3,
+      },
+    }),
+    item({
+      id: 'f4',
+      updatedAt: 5,
+      project: {
+        name: 'feat-agents-2',
+        path: '/repo/.worktrees/feat-agents-2',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'feat-agents-2',
+        branch: 'feat/agents-2',
+        boundAt: 4,
+      },
+    }),
+  ])
+  assert.equal(normalGroups[0]?.races, undefined)
+  assert.equal(normalGroups[0]?.worktrees?.length, 4)
+
+  // Single race/<topic>/<variant> worktree and explicit raceId both form predictable race groups
+  const raceGroups = groupSessionsByProject([
+    item({
+      id: 'solo-a',
+      updatedAt: 20,
+      project: {
+        name: 'solo-wt',
+        path: '/repo/.worktrees/solo-wt',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'solo-wt',
+        branch: 'race/solo-topic/alpha',
+        boundAt: 1,
+      },
+    }),
+    item({
+      id: 'solo-b',
+      updatedAt: 15,
+      project: {
+        name: 'solo-wt',
+        path: '/repo/.worktrees/solo-wt',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'solo-wt',
+        boundAt: 2,
+      },
+    }),
+    item({
+      id: 'explicit-1',
+      updatedAt: 10,
+      project: {
+        name: 'exp-wt',
+        path: '/repo/.worktrees/exp-wt',
+        repoRoot: '/repo',
+        isWorktree: true,
+        worktreeName: 'exp-wt',
+        branch: 'exp/custom-branch',
+        raceId: 'bench-suite',
+        boundAt: 3,
+      },
+    }),
+  ])
+  assert.deepEqual(
+    raceGroups[0]?.races?.map((r) => ({
+      topic: r.topic,
+      worktreeLabels: r.worktrees.map((w) => w.label),
+      counts: r.worktrees.map((w) => w.sessions.length),
+    })),
+    [
+      { topic: 'solo-topic', worktreeLabels: ['race/solo-topic/alpha'], counts: [2] },
+      { topic: 'bench-suite', worktreeLabels: ['exp/custom-branch'], counts: [1] },
+    ],
+  )
+  assert.equal(raceGroups[0]?.worktrees, undefined)
+})
+
+test('aggregateSessionsStatus and aggregateRaceGroupStatus prioritize waiting > error > working > review > idle', () => {
+  const s1 = item({ id: 'a' })
+  const s2 = item({ id: 'b' })
+  const s3 = item({ id: 'c' })
+  const race = {
+    worktrees: [
+      { key: 'wt1', label: 'race/t/1', path: '/wt1', sessions: [s1, s2], updatedAt: 1 },
+      { key: 'wt2', label: 'race/t/2', path: '/wt2', sessions: [s3], updatedAt: 1 },
+    ],
+  }
+
+  assert.equal(aggregateSessionsStatus([s1, s2], undefined), 'idle')
+  assert.equal(aggregateRaceGroupStatus(race, {}), 'idle')
+  assert.equal(aggregateRaceGroupStatus(race, { c: 'review' }), 'review')
+  assert.equal(aggregateRaceGroupStatus(race, { a: 'review', c: 'working' }), 'working')
+  assert.equal(aggregateRaceGroupStatus(race, { a: 'working', b: 'error', c: 'review' }), 'error')
+  assert.equal(aggregateRaceGroupStatus(race, { a: 'error', b: 'working', c: 'waiting' }), 'waiting')
 })

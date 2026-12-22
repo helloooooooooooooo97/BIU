@@ -1,5 +1,6 @@
 import { t } from '@biu/public-i18n'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+import type { AgentActivityState } from './agent-activity-state.ts'
 import type { SessionListItem } from './index.ts'
 
 ensureSessionViewLocales()
@@ -9,9 +10,9 @@ export const UNGROUPED_PROJECT_KEY = '__ungrouped__'
 export type SidebarGroupKind = 'project' | 'ungrouped'
 
 export interface SessionWorktreeGroup {
-  /** Collapse-store key (`worktree:<repoKey>:<worktreePath>`), disjoint from top-level group keys. */
+  /** Collapse-store key (`worktree:<repoKey>:<worktreePath>`), disjoint from top-level and race keys. */
   key: string
-  /** Display label: checked-out branch name, falling back to worktreeName. */
+  /** Display label: full checked-out branch name (never trimmed), falling back to worktreeName. */
   label: string
   /** Full worktree directory path. */
   path: string
@@ -19,8 +20,22 @@ export interface SessionWorktreeGroup {
   worktreeName?: string
   /** Checked-out git branch when known. */
   branch?: string
+  /** Resolved race topic when this worktree belongs to a Racing group (`race/<topic>/<variant>` or `raceId`). */
+  raceTopic?: string
   /** Sessions running inside this linked worktree. */
   sessions: SessionListItem[]
+  updatedAt: number
+}
+
+export interface SessionRaceGroup {
+  /** Collapse-store key (`race:<repoKey>:<topic>`), disjoint from project and `worktree:` keys. */
+  key: string
+  /** Shared race topic (e.g. `notices-ui` extracted from `race/notices-ui/neon`). */
+  topic: string
+  /** Display label for the race group header. */
+  label: string
+  /** Linked worktrees participating in this race (each preserves its full branch/worktree label). */
+  worktrees: SessionWorktreeGroup[]
   updatedAt: number
 }
 
@@ -30,21 +45,87 @@ export interface SessionSidebarGroup {
   path?: string
   /** Direct sessions under this group (main-repo sessions for git repos with linked worktrees). */
   sessions: SessionListItem[]
-  /** Linked git worktree sub-groups under this repository (omitted when none exist). */
+  /** Racing sub-groups under this repository (`repo -> race -> worktree -> agent`; omitted when none exist). */
+  races?: SessionRaceGroup[]
+  /** Regular (non-racing) linked git worktree sub-groups (`repo -> worktree -> agent`; omitted when none exist). */
   worktrees?: SessionWorktreeGroup[]
   updatedAt: number
   kind: SidebarGroupKind
 }
 
-/** 返回该分组包含的全部代理数量（含主仓代理与各 linked worktree 子分组下的代理）。 */
+const RACE_STATUS_PRIORITY: Record<AgentActivityState, number> = {
+  waiting: 4,
+  error: 3,
+  working: 2,
+  review: 1,
+  idle: 0,
+}
+
+/** 返回单个赛马组包含的全部代理数量（汇总其下所有 worktree 代理）。 */
+export function countRaceGroupSessions(race: Pick<SessionRaceGroup, 'worktrees'>): number {
+  let total = 0
+  for (const wt of race.worktrees) total += wt.sessions.length
+  return total
+}
+
+/** 返回该分组包含的全部代理数量（含主仓代理、赛马组代理与普通 linked worktree 代理）。 */
 export function countSidebarGroupSessions(
-  group: Pick<SessionSidebarGroup, 'sessions' | 'worktrees'>,
+  group: Pick<SessionSidebarGroup, 'sessions' | 'races' | 'worktrees'>,
 ): number {
   let total = group.sessions.length
+  if (group.races) {
+    for (const race of group.races) total += countRaceGroupSessions(race)
+  }
   if (group.worktrees) {
     for (const wt of group.worktrees) total += wt.sessions.length
   }
   return total
+}
+
+/**
+ * 汇总一组会话的聚合状态（无需修改底层状态机）。
+ * 优先级：`waiting → error → working → review → idle`。
+ */
+export function aggregateSessionsStatus(
+  sessions: Iterable<Pick<SessionListItem, 'id'>>,
+  agentStates?: Readonly<Record<string, AgentActivityState>>,
+): AgentActivityState {
+  let best: AgentActivityState = 'idle'
+  let bestRank = 0
+  if (!agentStates) return best
+  for (const session of sessions) {
+    const state = agentStates[session.id] ?? 'idle'
+    const rank = RACE_STATUS_PRIORITY[state] ?? 0
+    if (rank > bestRank) {
+      best = state
+      bestRank = rank
+      if (bestRank === 4) break
+    }
+  }
+  return best
+}
+
+/**
+ * 汇总赛马组下全部子 worktree 代理的聚合状态。
+ * 优先级：`waiting → error → working → review → idle`。
+ */
+export function aggregateRaceGroupStatus(
+  race: Pick<SessionRaceGroup, 'worktrees'>,
+  agentStates?: Readonly<Record<string, AgentActivityState>>,
+): AgentActivityState {
+  let best: AgentActivityState = 'idle'
+  let bestRank = 0
+  if (!agentStates) return best
+  for (const wt of race.worktrees) {
+    const state = aggregateSessionsStatus(wt.sessions, agentStates)
+    const rank = RACE_STATUS_PRIORITY[state] ?? 0
+    if (rank > bestRank) {
+      best = state
+      bestRank = rank
+      if (bestRank === 4) break
+    }
+  }
+  return best
 }
 
 /** 有用户消息用那条消息的时间；还没发过消息的会话用 updatedAt。 */
@@ -76,16 +157,38 @@ export function mostRecentAgentId(sessions: Array<{ id?: unknown; updatedAt?: un
   return best?.id
 }
 
+function compareWorktreeGroups(a: SessionWorktreeGroup, b: SessionWorktreeGroup): number {
+  return b.updatedAt - a.updatedAt || a.label.localeCompare(b.label) || a.path.localeCompare(b.path)
+}
+
+function sortWorktreeGroup(wt: SessionWorktreeGroup): number {
+  wt.sessions.sort(compareSessionRows)
+  wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  return wt.updatedAt
+}
+
 function sortGroupSessions(group: SessionSidebarGroup) {
   group.sessions.sort(compareSessionRows)
   let updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  if (group.races?.length) {
+    for (const race of group.races) {
+      let raceUpdatedAt = 0
+      for (const wt of race.worktrees) {
+        const wtUpdatedAt = sortWorktreeGroup(wt)
+        if (wtUpdatedAt > raceUpdatedAt) raceUpdatedAt = wtUpdatedAt
+      }
+      race.worktrees.sort(compareWorktreeGroups)
+      race.updatedAt = raceUpdatedAt
+      if (raceUpdatedAt > updatedAt) updatedAt = raceUpdatedAt
+    }
+    group.races.sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label))
+  }
   if (group.worktrees?.length) {
     for (const wt of group.worktrees) {
-      wt.sessions.sort(compareSessionRows)
-      wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
-      if (wt.updatedAt > updatedAt) updatedAt = wt.updatedAt
+      const wtUpdatedAt = sortWorktreeGroup(wt)
+      if (wtUpdatedAt > updatedAt) updatedAt = wtUpdatedAt
     }
-    group.worktrees.sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label) || a.path.localeCompare(b.path))
+    group.worktrees.sort(compareWorktreeGroups)
   }
   group.updatedAt = updatedAt
 }
@@ -101,8 +204,10 @@ export interface ResolvedSessionWorktreeMeta {
   worktreeName?: string
   /** Checked-out git branch when known. */
   branch?: string
-  /** Concise label to display for worktree sessions (prefers branch, falls back to worktreeName). */
+  /** Concise label to display for worktree sessions (prefers full branch, falls back to worktreeName). */
   worktreeLabel?: string
+  /** Resolved race topic when this linked worktree opts into Racing (`raceId` or `race/<topic>/<variant>`). */
+  raceTopic?: string
 }
 
 const NESTED_WORKTREE_PATH_RE = /^(.*)[\\/]\.(?:worktrees?|git-worktrees)[\\/]([^\\/]+)(?:[\\/].*)?$/
@@ -127,9 +232,34 @@ export function worktreeGroupKey(repoKey: string, worktreePath: string): string 
   return `worktree:${repoKey}:${worktreePath}`
 }
 
+export function raceGroupKey(repoKey: string, topic: string): string {
+  return `race:${repoKey}:${topic}`
+}
+
+/**
+ * 按强约定格式 `race/<topic>/<variant>` 提取赛马公共主题 `<topic>`。
+ *
+ * 归组规则（零误判、可预测）：
+ * 1. 仅匹配以 `race/` 开头且包含非空 `<topic>` 与非空 `<variant>` 的分支名（如 `race/notices-ui/neon`）；
+ * 2. 绝不对普通前缀（`feat/*`、`fix/*`、`chore/*` 等）或目录短横线做启发式猜赛马；
+ * 3. 只要匹配强约定（或携带显式 `project.raceId`），即使当前仅 1 个 worktree（如刚创建首匹马或状态筛选后）
+ *    也会稳定落入 `🏁 <topic>` 组，避免第 2 匹马加入或筛选切换时层级跳变。
+ */
+export function parseRaceBranchTopic(branch?: string): string | undefined {
+  const trimmed = branch?.trim()
+  if (!trimmed || !trimmed.startsWith('race/')) return undefined
+  const rest = trimmed.slice('race/'.length)
+  const slashIdx = rest.indexOf('/')
+  if (slashIdx <= 0) return undefined
+  const topic = rest.slice(0, slashIdx).trim()
+  const variant = rest.slice(slashIdx + 1).replace(/^\/+|\/+$/g, '').trim()
+  if (!topic || !variant || /\s/.test(topic)) return undefined
+  return topic
+}
+
 /**
  * 解析会话绑定的仓库分组键与 worktree 元信息：
- * 1. 优先使用 Host 侧解析并下发的 `repoRoot` / `isWorktree` / `worktreeName` / `branch`；
+ * 1. 优先使用 Host 侧解析并下发的 `repoRoot` / `isWorktree` / `worktreeName` / `branch` / `raceId`；
  * 2. 若历史数据尚未带 `repoRoot`，对常见 `/.worktrees/<name>` 结构做优雅退回；
  * 3. 普通非 git 目录或普通路径保持原 path 不变。
  */
@@ -141,6 +271,7 @@ export function resolveSessionWorktreeMeta(
   const normalizedPath = normalizeGroupPath(rawPath)
   if (!normalizedPath) return null
   const branch = project?.branch?.trim() || undefined
+  const explicitRaceId = project?.raceId?.trim() || undefined
   const rawRepoRoot = project?.repoRoot?.trim()
 
   if (rawRepoRoot) {
@@ -150,6 +281,7 @@ export function resolveSessionWorktreeMeta(
       ? project?.worktreeName?.trim() || folderNameFromPath(normalizedPath)
       : undefined
     const worktreeLabel = isWorktree ? branch || worktreeName : undefined
+    const raceTopic = isWorktree ? explicitRaceId || parseRaceBranchTopic(branch) : undefined
     return {
       groupKey,
       worktreePath: normalizedPath,
@@ -157,6 +289,7 @@ export function resolveSessionWorktreeMeta(
       ...(worktreeName ? { worktreeName } : {}),
       ...(branch ? { branch } : {}),
       ...(worktreeLabel ? { worktreeLabel } : {}),
+      ...(raceTopic ? { raceTopic } : {}),
     }
   }
 
@@ -166,6 +299,7 @@ export function resolveSessionWorktreeMeta(
     if (groupKey) {
       const worktreeName = project?.worktreeName?.trim() || nestedMatch[2]
       const worktreeLabel = branch || worktreeName
+      const raceTopic = explicitRaceId || parseRaceBranchTopic(branch)
       return {
         groupKey,
         worktreePath: normalizedPath,
@@ -173,6 +307,7 @@ export function resolveSessionWorktreeMeta(
         worktreeName,
         ...(branch ? { branch } : {}),
         ...(worktreeLabel ? { worktreeLabel } : {}),
+        ...(raceTopic ? { raceTopic } : {}),
       }
     }
   }
@@ -182,6 +317,7 @@ export function resolveSessionWorktreeMeta(
     ? project?.worktreeName?.trim() || folderNameFromPath(normalizedPath)
     : undefined
   const worktreeLabel = isWorktree ? branch || worktreeName : undefined
+  const raceTopic = isWorktree ? explicitRaceId || parseRaceBranchTopic(branch) : undefined
   return {
     groupKey: normalizedPath,
     worktreePath: normalizedPath,
@@ -189,10 +325,16 @@ export function resolveSessionWorktreeMeta(
     ...(worktreeName ? { worktreeName } : {}),
     ...(branch ? { branch } : {}),
     ...(worktreeLabel ? { worktreeLabel } : {}),
+    ...(raceTopic ? { raceTopic } : {}),
   }
 }
 
-/** 按仓库根 / 绑定文件夹 path 分组；主仓代理直接挂在仓库下，linked worktree 归入二级目录。 */
+/**
+ * 按仓库根 / 绑定文件夹 path 分组：
+ * - 主仓代理直接挂在仓库下（2 层）
+ * - 匹配 `race/<topic>/<variant>` 或显式 `raceId` 的 linked worktree 归入二级 `🏁 <topic>` 赛马组（4 层）
+ * - 普通 linked worktree 保持原有 3 层结构不变
+ */
 export function groupSessionsByProject(sessions: SessionListItem[]): SessionSidebarGroup[] {
   const map = new Map<string, SessionSidebarGroup>()
   const worktreeMaps = new Map<string, Map<string, SessionWorktreeGroup>>()
@@ -240,6 +382,7 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
           path: wtPath,
           ...(meta.worktreeName ? { worktreeName: meta.worktreeName } : {}),
           ...(meta.branch ? { branch: meta.branch } : {}),
+          ...(meta.raceTopic ? { raceTopic: meta.raceTopic } : {}),
           sessions: [],
           updatedAt: 0,
         }
@@ -248,9 +391,16 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
         if (!wtGroup.branch && meta.branch) {
           wtGroup.branch = meta.branch
           wtGroup.label = meta.branch
+          if (!wtGroup.raceTopic) {
+            const parsed = parseRaceBranchTopic(meta.branch)
+            if (parsed) wtGroup.raceTopic = parsed
+          }
         }
         if (!wtGroup.worktreeName && meta.worktreeName) {
           wtGroup.worktreeName = meta.worktreeName
+        }
+        if (!wtGroup.raceTopic && meta.raceTopic) {
+          wtGroup.raceTopic = meta.raceTopic
         }
       }
       wtGroup.sessions.push(item)
@@ -263,7 +413,32 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
   for (const group of groups) {
     const wtMap = worktreeMaps.get(group.key)
     if (wtMap && wtMap.size > 0) {
-      group.worktrees = [...wtMap.values()]
+      const raceMap = new Map<string, SessionRaceGroup>()
+      const regularWorktrees: SessionWorktreeGroup[] = []
+      for (const wt of wtMap.values()) {
+        if (wt.raceTopic) {
+          let raceGroup = raceMap.get(wt.raceTopic)
+          if (!raceGroup) {
+            raceGroup = {
+              key: raceGroupKey(group.key, wt.raceTopic),
+              topic: wt.raceTopic,
+              label: wt.raceTopic,
+              worktrees: [],
+              updatedAt: 0,
+            }
+            raceMap.set(wt.raceTopic, raceGroup)
+          }
+          raceGroup.worktrees.push(wt)
+        } else {
+          regularWorktrees.push(wt)
+        }
+      }
+      if (raceMap.size > 0) {
+        group.races = [...raceMap.values()]
+      }
+      if (regularWorktrees.length > 0) {
+        group.worktrees = regularWorktrees
+      }
     }
     sortGroupSessions(group)
   }

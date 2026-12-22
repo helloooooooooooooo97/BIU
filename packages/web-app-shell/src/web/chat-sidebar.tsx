@@ -20,13 +20,16 @@ import { useSidebarViewPrefs } from '@biu/biu-ui/sidebar-filter-menu'
 import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
+  aggregateRaceGroupStatus,
   bindSessionView,
+  countRaceGroupSessions,
   countSidebarGroupSessions,
   sessionAppPath,
   useSessionViewValue,
   useSidebarCollapseStore,
   type SessionListItem,
   type SessionViewService,
+  type SessionWorktreeGroup,
   type SidebarSection,
   type SidebarSectionKind,
 } from '@biu/web-session-view'
@@ -50,6 +53,7 @@ import {
 import {
   AgentSectionActions,
   GroupFoldGlyph,
+  RaceFoldGlyph,
   SessionRow,
   WorktreeFoldGlyph,
 } from './chat-sidebar-session-row.tsx'
@@ -337,7 +341,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   )
   const prevRouteSessionRef = useRef<string | null>(null)
 
-  // 仅在「切到」另一会话时展开其所在组（及所属 worktree 二级组）；列表刷新不会顶开用户刚折叠的组
+  // 仅在「切到」另一会话时展开其所在组（含所属 race 与 worktree 组）；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
     const prev = prevRouteSessionRef.current
     prevRouteSessionRef.current = routeAgentId
@@ -346,6 +350,15 @@ export const ChatSidebar = memo(function ChatSidebar({
       if (group.sessions.some((row) => row.id === routeAgentId)) {
         expandProjectGroup(group.key)
         return
+      }
+      for (const race of group.races ?? []) {
+        const raceWt = race.worktrees.find((item) => item.sessions.some((row) => row.id === routeAgentId))
+        if (raceWt) {
+          expandProjectGroup(group.key)
+          expandProjectGroup(race.key)
+          expandProjectGroup(raceWt.key)
+          return
+        }
       }
       const wt = group.worktrees?.find((item) => item.sessions.some((row) => row.id === routeAgentId))
       if (wt) {
@@ -447,6 +460,82 @@ export const ChatSidebar = memo(function ChatSidebar({
       iconRail={iconRail}
     />
   )
+
+  const raceStatusLabel = (status: AgentActivityState) => {
+    if (status === 'waiting') return t('sidebar.statusWaiting')
+    if (status === 'error') return t('sidebar.statusError')
+    if (status === 'working') return t('sidebar.statusWorking')
+    if (status === 'review') return t('sidebar.statusReview')
+    return t('sidebar.statusIdle')
+  }
+
+  const renderWorktreeGroup = (
+    section: SidebarSection,
+    wt: SessionWorktreeGroup,
+    depth: 2 | 3,
+  ) => {
+    const wtCollapsed = Boolean(collapsedProjects[wt.key])
+    const wtAddLabel = t('sidebar.addInGroup', { group: wt.label })
+    const wtTooltip =
+      wt.branch && wt.worktreeName && wt.branch !== wt.worktreeName
+        ? `${wt.branch} (${wt.worktreeName}) · ${wt.path}`
+        : `${wt.label} · ${wt.path}`
+    return (
+      <div
+        key={wt.key}
+        className="min-w-0"
+        data-testid="sidebar-worktree-group"
+        data-worktree-key={wt.key}
+        data-tree-depth={depth}
+      >
+        <div className="sidebar-group-head sidebar-worktree-head">
+          <div
+            role="button"
+            tabIndex={0}
+            className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
+            title={wtTooltip}
+            aria-expanded={!wtCollapsed}
+            data-testid="sidebar-worktree-toggle"
+            onClick={() => toggleProjectGroup(wt.key)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              toggleProjectGroup(wt.key)
+            }}
+          >
+            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
+              <WorktreeFoldGlyph collapsed={wtCollapsed} />
+            </span>
+            <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
+          </div>
+          <ChatCount count={wt.sessions.length} />
+          <button
+            type="button"
+            className="sidebar-add"
+            title={wtAddLabel}
+            aria-label={wtAddLabel}
+            data-testid="sidebar-worktree-add"
+            onClick={(event) => {
+              event.stopPropagation()
+              const projectPath = resolveSidebarGroupProjectPath(
+                { kind: 'project', label: wt.label, path: wt.path },
+                isCloudSpace,
+              )
+              createChat(projectPath ? { projectPath, createProject: isCloudSpace } : {})
+            }}
+          >
+            <PlusIcon {...chromeIcon} />
+          </button>
+        </div>
+        <SidebarFold
+          open={!wtCollapsed}
+          className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
+        >
+          {!wtCollapsed ? list(section, wt.key, wt.sessions) : null}
+        </SidebarFold>
+      </div>
+    )
+  }
 
   const body = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -647,71 +736,74 @@ export const ChatSidebar = memo(function ChatSidebar({
                                 </button>
                               ) : null}
                             </div>
-                            <SidebarFold open={!collapsed} className="sidebar-session-list min-w-0">
+                            <SidebarFold
+                              open={!collapsed}
+                              className="sidebar-session-list sidebar-tree-branch is-depth-1 min-w-0"
+                            >
                               {!sectionCollapsed && !collapsed ? (
                                 <>
                                   {group.sessions.length > 0 ? list(section, group.key, group.sessions) : null}
-                                  {group.worktrees?.map((wt) => {
-                                    const wtCollapsed = Boolean(collapsedProjects[wt.key])
-                                    const wtAddLabel = t('sidebar.addInGroup', { group: wt.label })
-                                    const wtTooltip =
-                                      wt.branch && wt.worktreeName && wt.branch !== wt.worktreeName
-                                        ? `${wt.branch} (${wt.worktreeName}) · ${wt.path}`
-                                        : `${wt.label} · ${wt.path}`
+                                  {group.races?.map((race) => {
+                                    const raceCollapsed = Boolean(collapsedProjects[race.key])
+                                    const raceTotalCount = countRaceGroupSessions(race)
+                                    const raceStatus = aggregateRaceGroupStatus(race, agentStates)
+                                    const raceTooltip = t('sidebar.raceGroupTitle', {
+                                      topic: race.label,
+                                      worktrees: race.worktrees.length,
+                                      agents: raceTotalCount,
+                                    })
                                     return (
                                       <div
-                                        key={wt.key}
+                                        key={race.key}
                                         className="min-w-0"
-                                        data-testid="sidebar-worktree-group"
-                                        data-worktree-key={wt.key}
+                                        data-testid="sidebar-race-group"
+                                        data-race-key={race.key}
+                                        data-race-topic={race.topic}
+                                        data-race-status={raceStatus}
                                       >
-                                        <div className="sidebar-group-head sidebar-worktree-head">
+                                        <div className="sidebar-group-head sidebar-race-head">
                                           <div
                                             role="button"
                                             tabIndex={0}
                                             className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
-                                            title={wtTooltip}
-                                            aria-expanded={!wtCollapsed}
-                                            data-testid="sidebar-worktree-toggle"
-                                            onClick={() => toggleProjectGroup(wt.key)}
+                                            title={raceTooltip}
+                                            aria-expanded={!raceCollapsed}
+                                            data-testid="sidebar-race-toggle"
+                                            onClick={() => toggleProjectGroup(race.key)}
                                             onKeyDown={(event) => {
                                               if (event.key !== 'Enter' && event.key !== ' ') return
                                               event.preventDefault()
-                                              toggleProjectGroup(wt.key)
+                                              toggleProjectGroup(race.key)
                                             }}
                                           >
                                             <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
-                                              <WorktreeFoldGlyph collapsed={wtCollapsed} />
+                                              <RaceFoldGlyph collapsed={raceCollapsed} />
                                             </span>
-                                            <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
+                                            <span className="sidebar-label min-w-0 flex-1 truncate">{race.label}</span>
                                           </div>
-                                          <ChatCount count={wt.sessions.length} />
-                                          <button
-                                            type="button"
-                                            className="sidebar-add"
-                                            title={wtAddLabel}
-                                            aria-label={wtAddLabel}
-                                            data-testid="sidebar-worktree-add"
-                                            onClick={(event) => {
-                                              event.stopPropagation()
-                                              const projectPath = resolveSidebarGroupProjectPath(
-                                                { kind: 'project', label: wt.label, path: wt.path },
-                                                isCloudSpace,
-                                              )
-                                              createChat(
-                                                projectPath ? { projectPath, createProject: isCloudSpace } : {},
-                                              )
-                                            }}
-                                          >
-                                            <PlusIcon {...chromeIcon} />
-                                          </button>
+                                          {raceStatus !== 'idle' ? (
+                                            <span
+                                              className={`sidebar-race-status-dot is-${raceStatus}`}
+                                              data-testid="sidebar-race-status"
+                                              data-race-status={raceStatus}
+                                              title={raceStatusLabel(raceStatus)}
+                                              aria-label={raceStatusLabel(raceStatus)}
+                                            />
+                                          ) : null}
+                                          <ChatCount count={raceTotalCount} />
                                         </div>
-                                        <SidebarFold open={!wtCollapsed} className="sidebar-session-list min-w-0">
-                                          {!wtCollapsed ? list(section, wt.key, wt.sessions) : null}
+                                        <SidebarFold
+                                          open={!raceCollapsed}
+                                          className="sidebar-session-list sidebar-tree-branch is-depth-2 min-w-0"
+                                        >
+                                          {!raceCollapsed
+                                            ? race.worktrees.map((wt) => renderWorktreeGroup(section, wt, 3))
+                                            : null}
                                         </SidebarFold>
                                       </div>
                                     )
                                   })}
+                                  {group.worktrees?.map((wt) => renderWorktreeGroup(section, wt, 2))}
                                 </>
                               ) : null}
                             </SidebarFold>
