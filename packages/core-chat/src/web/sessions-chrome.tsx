@@ -17,6 +17,8 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { MASCOT_COLOR_NAME, MASCOT_EYE_NAME, MASCOT_SHAPE_NAME } from '@biu/types/session'
 import type { CollectionChrome, FsCellProps, FsContentProps } from '@biu/type-file-system/ui'
 import type { DbRecord } from '@biu/type-file-system'
+import { SlotOutlet, useCordisService, type SlotKind, type SlotsService } from '@biu/web-slots'
+import type { SessionProjectMeta } from '@biu/web-slots/project-view'
 import {
   applySessionEvent,
   projectNodes,
@@ -29,7 +31,15 @@ import {
   type SessionListItem,
   type SessionViewService,
 } from '@biu/web-session-view'
+import { ApprovalsRail } from './approvals.tsx'
 import type { ChatComposerTarget } from './composer.tsx'
+import {
+  CHAT_SCROLL_BOTTOM_HIDE_PX,
+  createChatScrollBottomStore,
+  nextAwayFromBottom,
+  prefersReducedMotion,
+  scrollElementToBottom,
+} from './thread/scroll-bottom-store.ts'
 import {
   CHAT_PIN_BOTTOM_PX,
   distanceFromChatBottom,
@@ -339,19 +349,49 @@ async function postDropSessionInboxItem(
   }
 }
 
+function projectFromRecord(record: DbRecord): SessionProjectMeta | undefined {
+  const raw = record.project
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.path !== 'string' || !obj.path.trim() || typeof obj.name !== 'string') return undefined
+  return {
+    name: obj.name,
+    path: obj.path,
+    boundAt: typeof obj.boundAt === 'number' && Number.isFinite(obj.boundAt) ? obj.boundAt : 0,
+    ...(typeof obj.repoRoot === 'string' ? { repoRoot: obj.repoRoot } : {}),
+    ...(typeof obj.isWorktree === 'boolean' ? { isWorktree: obj.isWorktree } : {}),
+    ...(typeof obj.worktreeName === 'string' ? { worktreeName: obj.worktreeName } : {}),
+    ...(typeof obj.branch === 'string' ? { branch: obj.branch } : {}),
+  }
+}
+
 export function SessionRecordChat({
   record,
   value,
   readOnly,
   sessionView,
   snapshot,
-}: FsContentProps & { sessionView?: SessionViewService; snapshot?: SessionSnapshotBus }) {
+  slots,
+}: FsContentProps & {
+  sessionView?: SessionViewService
+  snapshot?: SessionSnapshotBus
+  slots?: SlotsService
+}) {
   const t = useT(CHAT_I18N_NS)
   const agentId = String(record.id)
   const navigate = useNavigate()
   const paneRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const cordisSlots = useCordisService<SlotsService>('slots')
+  const resolvedSlots = slots ?? cordisSlots
+  const renderSlot = useCallback(
+    (name: string, options?: { kind?: SlotKind }) =>
+      resolvedSlots ? <SlotOutlet slots={resolvedSlots} name={name} kind={options?.kind} /> : null,
+    [resolvedSlots],
+  )
+  const embedScrollStore = useMemo(() => createChatScrollBottomStore(), [])
   const live = useSessionRecordLive(sessionView, agentId)
+  const [localProject, setLocalProject] = useState<SessionProjectMeta | null | undefined>(undefined)
 
   const [localThread, setLocalThread] = useState<{ events: SessionEvent[]; nodes: ChatNode[] }>(() => {
     const initialEvents = eventsFromContent(value) ?? []
@@ -397,11 +437,82 @@ export function SessionRecordChat({
   const [revealStart, setRevealStart] = useState(() => Math.max(0, totalTurns - RECORD_CHAT_INITIAL_TURNS))
   const [prevTotalTurns, setPrevTotalTurns] = useState(totalTurns)
   const stickToBottomRef = useRef(true)
+  const awayFromBottomRef = useRef(false)
+  const scrollingToBottomRef = useRef(false)
+  const scrollToBottomTimerRef = useRef<number | null>(null)
   const initialScrolledRef = useRef(false)
   const adjustingScrollRef = useRef(false)
   const lastScrollTopRef = useRef(0)
   const prependRef = useRef<{ top: number; height: number } | null>(null)
   const prefetchLockRef = useRef(false)
+
+  const clearScrollToBottomGuard = useCallback(() => {
+    scrollingToBottomRef.current = false
+    if (scrollToBottomTimerRef.current != null) {
+      window.clearTimeout(scrollToBottomTimerRef.current)
+      scrollToBottomTimerRef.current = null
+    }
+  }, [])
+
+  const updateAwayFromBottom = useCallback(
+    (next: boolean) => {
+      if (awayFromBottomRef.current === next) return
+      awayFromBottomRef.current = next
+      embedScrollStore.setAway(next)
+    },
+    [embedScrollStore],
+  )
+
+  const syncAwayFromBottom = useCallback(
+    (distanceFromBottom: number, scrollingUp = false) => {
+      if (scrollingToBottomRef.current) {
+        if (scrollingUp || distanceFromBottom <= CHAT_SCROLL_BOTTOM_HIDE_PX) {
+          clearScrollToBottomGuard()
+        } else {
+          return
+        }
+      }
+      const next = nextAwayFromBottom({
+        away: awayFromBottomRef.current,
+        distanceFromBottom,
+      })
+      updateAwayFromBottom(next)
+    },
+    [clearScrollToBottomGuard, updateAwayFromBottom],
+  )
+
+  const scrollToBottom = useCallback(() => {
+    const scroller = findEmbedScroller(paneRef.current)
+    if (!scroller) return
+    const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+    stickToBottomRef.current = true
+    clearScrollToBottomGuard()
+    if (behavior === 'smooth') {
+      scrollingToBottomRef.current = true
+      scrollToBottomTimerRef.current = window.setTimeout(() => {
+        scrollingToBottomRef.current = false
+        scrollToBottomTimerRef.current = null
+        const el = findEmbedScroller(paneRef.current)
+        if (el) {
+          updateAwayFromBottom(
+            nextAwayFromBottom({
+              away: awayFromBottomRef.current,
+              distanceFromBottom: distanceFromChatBottom(el),
+            }),
+          )
+        }
+      }, 1200)
+    }
+    updateAwayFromBottom(false)
+    scrollElementToBottom(scroller, behavior)
+  }, [clearScrollToBottomGuard, updateAwayFromBottom])
+
+  useEffect(
+    () => embedScrollStore.registerScrollToBottom(scrollToBottom),
+    [embedScrollStore, scrollToBottom],
+  )
+
+  useEffect(() => () => clearScrollToBottomGuard(), [clearScrollToBottomGuard])
 
   const setScrollerTop = useCallback((scroller: HTMLElement, nextTop: number) => {
     adjustingScrollRef.current = true
@@ -462,7 +573,11 @@ export function SessionRecordChat({
       setLocalError(undefined)
       setLocalHasMoreOlder(false)
       setLocalLoadingOlder(false)
+      setLocalProject(undefined)
       stickToBottomRef.current = true
+      clearScrollToBottomGuard()
+      updateAwayFromBottom(false)
+      embedScrollStore.setUnread(false)
       initialScrolledRef.current = false
       prependRef.current = null
       setPrevTotalTurns(nextTurns)
@@ -470,7 +585,14 @@ export function SessionRecordChat({
       setEvents((prev) => (prev.length === 0 ? seededEvents : prev))
     }
     const ac = new AbortController()
-    const apply = (body: { events?: unknown; agentState?: HostAgentStateSnapshot; hasMore?: unknown } | null) => {
+    const apply = (
+      body: {
+        events?: unknown
+        agentState?: HostAgentStateSnapshot
+        hasMore?: unknown
+        project?: unknown
+      } | null,
+    ) => {
       if (!body) return
       if (Array.isArray(body.events)) {
         setEvents(body.events as SessionEvent[])
@@ -481,6 +603,20 @@ export function SessionRecordChat({
       }
       if (typeof body.hasMore === 'boolean') {
         setLocalHasMoreOlder(body.hasMore)
+      }
+      if (body.project && typeof body.project === 'object' && !Array.isArray(body.project)) {
+        const proj = body.project as Record<string, unknown>
+        if (typeof proj.path === 'string' && proj.path.trim() && typeof proj.name === 'string') {
+          setLocalProject({
+            name: proj.name,
+            path: proj.path,
+            boundAt: typeof proj.boundAt === 'number' && Number.isFinite(proj.boundAt) ? proj.boundAt : 0,
+            ...(typeof proj.repoRoot === 'string' ? { repoRoot: proj.repoRoot } : {}),
+            ...(typeof proj.isWorktree === 'boolean' ? { isWorktree: proj.isWorktree } : {}),
+            ...(typeof proj.worktreeName === 'string' ? { worktreeName: proj.worktreeName } : {}),
+            ...(typeof proj.branch === 'string' ? { branch: proj.branch } : {}),
+          })
+        }
       }
     }
     void loadSessionNodes(agentId, ac.signal)
@@ -514,7 +650,7 @@ export function SessionRecordChat({
       ac.abort()
       offRefresh()
     }
-  }, [agentId, value])
+  }, [agentId, value, clearScrollToBottomGuard, embedScrollStore, updateAwayFromBottom])
 
   useEffect(() => {
     if (!snapshot?.onMessage) return
@@ -546,6 +682,9 @@ export function SessionRecordChat({
       const ev = detail.event
       if (ev.type === 'turn/start') setLocalPending(true)
       if (ev.type === 'turn/end') setLocalPending(false)
+      if (awayFromBottomRef.current && (ev.type === 'assistant/chunk' || ev.type === 'assistant/message' || ev.type === 'turn/end')) {
+        embedScrollStore.setUnread(true)
+      }
       pendingEvents.push(ev)
       const isStreamEvent = ev.type === 'assistant/chunk' || (ev.type === 'tool/call' && ev.partial)
       if (!isStreamEvent) {
@@ -654,6 +793,7 @@ export function SessionRecordChat({
       const top = scroller.scrollTop
       if (adjustingScrollRef.current) {
         lastScrollTopRef.current = top
+        syncAwayFromBottom(distanceFromChatBottom(scroller))
         return
       }
       const prevTop = lastScrollTopRef.current
@@ -662,10 +802,12 @@ export function SessionRecordChat({
       lastScrollTopRef.current = top
       const dist = distanceFromChatBottom(scroller)
       if (scrollingUp) {
+        clearScrollToBottomGuard()
         stickToBottomRef.current = false
       } else if (scrollingDown && dist <= CHAT_PIN_BOTTOM_PX) {
         stickToBottomRef.current = true
       }
+      syncAwayFromBottom(dist, scrollingUp)
       if (
         scrollingUp &&
         initialScrolledRef.current &&
@@ -681,6 +823,7 @@ export function SessionRecordChat({
     const onWheel = (event: WheelEvent) => {
       // 滚轮先于 scroll；必须立刻松钉，否则 ResizeObserver / 贴底 layout 会把位移拽回去。
       if (event.deltaY < 0) {
+        clearScrollToBottomGuard()
         stickToBottomRef.current = false
       } else if (event.deltaY > 0 && distanceFromChatBottom(scroller) <= CHAT_PIN_BOTTOM_PX) {
         stickToBottomRef.current = true
@@ -693,12 +836,16 @@ export function SessionRecordChat({
     const onTouchMove = (event: TouchEvent) => {
       const nextY = event.touches[0]?.clientY
       if (nextY == null) return
-      if (lastTouchY != null && nextY > lastTouchY + 0.5) stickToBottomRef.current = false
+      if (lastTouchY != null && nextY > lastTouchY + 0.5) {
+        clearScrollToBottomGuard()
+        stickToBottomRef.current = false
+      }
       lastTouchY = nextY
     }
     const onTouchEnd = () => {
       lastTouchY = null
     }
+    syncAwayFromBottom(distanceFromChatBottom(scroller))
     scroller.addEventListener('scroll', onScroll, { passive: true })
     scroller.addEventListener('wheel', onWheel, { passive: true })
     scroller.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -713,7 +860,7 @@ export function SessionRecordChat({
       scroller.removeEventListener('touchend', onTouchEnd)
       scroller.removeEventListener('touchcancel', onTouchEnd)
     }
-  }, [agentId])
+  }, [agentId, clearScrollToBottomGuard, syncAwayFromBottom])
 
   // 上滑加载更早消息后补偿高度，保持当前阅读位置不跳动；否则处于贴底态时自动下滚到最新消息
   useLayoutEffect(() => {
@@ -913,21 +1060,44 @@ export function SessionRecordChat({
     [agentId, sessionView],
   )
 
+  const handleTargetProjectChange = useCallback(
+    (nextProject: SessionProjectMeta | undefined) => {
+      setLocalProject(nextProject ?? null)
+      if (sessionView?.get().agentId === agentId) {
+        sessionView.setProjectMeta?.(nextProject)
+      }
+      void sessionView?.refreshSessions?.({ refresh: true })
+    },
+    [agentId, sessionView],
+  )
+
+  const recordProject = useMemo(() => projectFromRecord(record), [record])
+
   const activeSession = useMemo<SessionListItem | null>(() => {
-    if (live?.sessionItem) return live.sessionItem
+    const resolvedProject =
+      localProject === null ? undefined : (localProject ?? live?.sessionItem?.project ?? recordProject)
+    if (live?.sessionItem) {
+      if (resolvedProject === live.sessionItem.project) return live.sessionItem
+      return {
+        ...live.sessionItem,
+        ...(resolvedProject ? { project: resolvedProject } : { project: undefined }),
+      }
+    }
     const runtime = record.runtime === 'acp' ? 'acp' : undefined
     const acp =
       record.acp && typeof record.acp === 'object' ? (record.acp as SessionListItem['acp']) : undefined
-    if (!runtime && !acp) return null
+    const title = typeof record.title === 'string' ? record.title : ''
+    if (!runtime && !acp && !title && !resolvedProject) return null
     return {
       id: agentId,
-      title: typeof record.title === 'string' ? record.title : '',
+      title,
       eventCount: 0,
       updatedAt: 0,
+      ...(resolvedProject ? { project: resolvedProject } : {}),
       ...(runtime ? { runtime } : {}),
       ...(acp ? { acp } : {}),
     }
-  }, [agentId, live?.sessionItem, record.acp, record.runtime, record.title])
+  }, [agentId, live?.sessionItem, localProject, record.acp, record.runtime, record.title, recordProject])
 
   const composerTarget = useMemo<ChatComposerTarget>(
     () => ({
@@ -996,6 +1166,15 @@ export function SessionRecordChat({
                   {shownError}
                 </div>
               ) : null}
+              <ApprovalsRail
+                embed
+                targetAgentId={agentId}
+                targetSession={activeSession}
+                onTargetProjectChange={handleTargetProjectChange}
+                scrollStore={embedScrollStore}
+                sessionView={sessionView}
+                renderSlot={renderSlot}
+              />
               <Suspense fallback={null}>
                 <EmbeddedChatComposer
                   embed

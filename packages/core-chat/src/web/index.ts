@@ -8,7 +8,7 @@ import type { SlotProps } from '@biu/web-slots'
 import { ChatSelectBubble } from './chat-select-bubble.tsx'
 import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project-view'
 import type { PickService } from '@biu/core-pick/web'
-import type { DatabaseUi } from '@biu/type-file-system/ui'
+import type { DatabaseUi, FsContentProps } from '@biu/type-file-system/ui'
 import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 export const name = 'chat-ui'
@@ -128,20 +128,22 @@ export function apply(ctx: Context) {
     let chatView: { dispose: () => void } | undefined
     void import('./sessions-chrome.tsx').then((mod) => {
       if (disposed) return
-      sessions = ui.decorate('/agents', mod.sessionsChrome())
+      const renderAgentChat = (props: FsContentProps) =>
+        createElement(mod.SessionRecordChat, {
+          ...props,
+          sessionView: view,
+          slots: ctx.slots,
+          snapshot: ctx.get('snapshot') as
+            | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+            | undefined,
+        })
+      sessions = ui.decorate('/agents', { ...mod.sessionsChrome(), Content: renderAgentChat })
       chatView = ui.registerContentView('/agents', {
         id: 'chat',
         label: mod.chatViewLabel(),
         plugin: 'core-chat',
         Icon: ChatBubbleLeftRightIcon,
-        Body: (props) =>
-          createElement(mod.SessionRecordChat, {
-            ...props,
-            sessionView: view,
-            snapshot: ctx.get('snapshot') as
-              | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
-              | undefined,
-          }),
+        Body: renderAgentChat,
       })
     })
     return () => {

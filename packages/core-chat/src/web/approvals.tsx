@@ -32,7 +32,15 @@ import {
 } from '@heroicons/react/16/solid'
 import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import type { SessionProjectMeta } from '@biu/web-slots/project-view'
+import {
+  bindSessionView,
+  useSessionViewValue,
+  type ApprovalMode,
+  type ApprovalScope,
+  type SessionListItem,
+  type SessionViewService,
+} from '@biu/web-session-view'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import {
   getChatOverlay,
@@ -46,20 +54,22 @@ import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
 import { SaveTemplateDialog } from './save-template-dialog.tsx'
 import {
-  getChatScrollAway,
-  getChatScrollUnread,
-  requestChatScrollToBottom,
-  setChatScrollUnread,
-  subscribeChatScrollAway,
-  subscribeChatScrollUnread,
+  mainChatScrollBottomStore,
+  type ChatScrollBottomStore,
 } from './thread/scroll-bottom-store.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
-const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { agentId: string | null }) {
+const ScrollToBottomButton = memo(function ScrollToBottomButton({
+  agentId,
+  scrollStore = mainChatScrollBottomStore,
+}: {
+  agentId: string | null
+  scrollStore?: ChatScrollBottomStore
+}) {
   const t = useT(CHAT_I18N_NS)
-  const away = useSyncExternalStore(subscribeChatScrollAway, getChatScrollAway, () => false)
-  const unread = useSyncExternalStore(subscribeChatScrollUnread, getChatScrollUnread, () => false)
+  const away = useSyncExternalStore(scrollStore.subscribeAway, scrollStore.getAway, () => false)
+  const unread = useSyncExternalStore(scrollStore.subscribeUnread, scrollStore.getUnread, () => false)
   const busy = useSyncExternalStore(
     subscribeAgentStatuses,
     () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
@@ -74,11 +84,11 @@ const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { a
   useEffect(() => {
     if (prevAgentIdRef.current === agentId) return
     prevAgentIdRef.current = agentId
-    setChatScrollUnread(false)
-  }, [agentId])
+    scrollStore.setUnread(false)
+  }, [agentId, scrollStore])
   useEffect(() => {
-    if (away && busy) setChatScrollUnread(true)
-  }, [away, busy])
+    if (away && busy) scrollStore.setUnread(true)
+  }, [away, busy, scrollStore])
   const hasNewContent = away && (busy || review || unread)
   const label = t('dock.scrollToBottom')
   return (
@@ -90,7 +100,7 @@ const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { a
       data-dock-tip={label}
       aria-hidden={!away}
       tabIndex={away ? 0 : -1}
-      onClick={() => requestChatScrollToBottom()}
+      onClick={() => scrollStore.requestScrollToBottom()}
     >
       <ArrowDownIcon className="size-4" aria-hidden />
     </button>
@@ -455,18 +465,46 @@ async function patchSessionTemplate(
   return res.ok
 }
 
-export function ApprovalsRail(props: SlotProps) {
+export type ApprovalsRailProps = SlotProps & {
+  /** 详情页等内嵌场景显式绑定到指定代理，严禁读写主栏 sessionView.agentId 或全局模板默认值。 */
+  targetAgentId?: string | null
+  /** 内嵌场景下显式提供的会话元数据（标题、runtime、acp、project 等）。 */
+  targetSession?: SessionListItem | null
+  /** 内嵌场景下项目绑定变更回调。 */
+  onTargetProjectChange?: (project: SessionProjectMeta | undefined) => void
+  /** 内嵌模式：隐藏悬浮层专属按钮，不监听全局另存为模板事件，不改写全局 chat/config。 */
+  embed?: boolean
+  /** 隔离的回到底部状态源（未传则默认主聊天栏全局 store）。 */
+  scrollStore?: ChatScrollBottomStore
+}
+
+const EMPTY_APPROVALS: readonly never[] = []
+
+export function ApprovalsRail(props: ApprovalsRailProps) {
   const t = useT(CHAT_I18N_NS)
-  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
-  const sessionView = props.sessionView as SessionViewService
+  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView> | undefined
+  const sessionView = props.sessionView as SessionViewService | undefined
   const sessionSource = sessionView ?? useSessionView
-  const approvals = useSessionViewValue(sessionSource, (state) => state.approvals)
-  const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const activeSession = useSessionViewValue(
+  const isEmbed = Boolean(props.embed)
+  const isScoped = props.targetAgentId !== undefined
+  const rawApprovals = useSessionViewValue(sessionSource, (state) => state.approvals) ?? EMPTY_APPROVALS
+  const storeApprovalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
+  const storeAgentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const agentId = isScoped ? (props.targetAgentId ?? null) : storeAgentId
+  const storeActiveSession = useSessionViewValue(
     sessionSource,
-    (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
+    (state) =>
+      (Array.isArray(state.sessions) ? state.sessions : []).find(
+        (item) => item.id === (isScoped ? props.targetAgentId : state.agentId),
+      ) ?? null,
   )
+  const activeSession = props.targetSession ?? storeActiveSession
+  const approvals = useMemo(
+    () => (isScoped ? rawApprovals.filter((item) => Boolean(agentId && item.agentId === agentId)) : rawApprovals),
+    [agentId, isScoped, rawApprovals],
+  )
+  const [fallbackApprovalMode, setFallbackApprovalMode] = useState<ApprovalMode | null>(null)
+  const approvalMode = sessionSource ? storeApprovalMode : (fallbackApprovalMode ?? 'auto')
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const overlayThread = useSyncExternalStore(subscribeOverlayThread, getOverlayThread, () => false)
   const [agentMode, setAgentMode] = useState<AgentMode>('standard')
@@ -481,6 +519,7 @@ export function ApprovalsRail(props: SlotProps) {
   })
   const agentMenuRef = useRef<HTMLDivElement>(null)
   const approvalMenuRef = useRef<HTMLDivElement>(null)
+  const templateReqSeqRef = useRef(0)
 
   const refreshTemplates = useCallback(async () => {
     const next = await fetchTemplatesSafe()
@@ -488,8 +527,9 @@ export function ApprovalsRail(props: SlotProps) {
   }, [])
 
   const refreshActiveTemplate = useCallback(async () => {
+    const reqSeq = (templateReqSeqRef.current += 1)
     const next = await fetchActiveTemplateSafe(agentId)
-    if (next) {
+    if (next && templateReqSeqRef.current === reqSeq) {
       setAgentMode(next.agentMode)
       setActiveTemplateId(next.templateId)
     }
@@ -521,8 +561,9 @@ export function ApprovalsRail(props: SlotProps) {
   }, [refreshTemplates, refreshActiveTemplate])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (isEmbed || isScoped || typeof window === 'undefined') return
     const onOpenSaveTemplate = (event: Event) => {
+      if (event.defaultPrevented) return
       const detail = (event as CustomEvent<{ agentId?: string | null; defaultTitle?: string }>).detail
       event.preventDefault()
       setSaveDialogTarget({
@@ -533,7 +574,7 @@ export function ApprovalsRail(props: SlotProps) {
     }
     window.addEventListener('biu:open-save-template-dialog', onOpenSaveTemplate)
     return () => window.removeEventListener('biu:open-save-template-dialog', onOpenSaveTemplate)
-  }, [agentId, activeSession?.title])
+  }, [agentId, activeSession?.title, isEmbed, isScoped])
 
   async function selectTemplate(tpl: AgentTemplateRecord) {
     if (tpl.id === activeTemplateId || modeBusy) return
@@ -541,6 +582,16 @@ export function ApprovalsRail(props: SlotProps) {
     setModeBusy(true)
     await runWithFinally(
       async () => {
+        if (isEmbed || isScoped) {
+          if (!agentId) return
+          const sessionOk = await patchSessionTemplate(agentId, tpl.id, tpl.baseMode)
+          if (sessionOk) {
+            setActiveTemplateId(tpl.id)
+            setAgentMode(tpl.baseMode)
+            void sessionView?.refreshSessions?.({ refresh: true })
+          }
+          return
+        }
         if (agentId) {
           const [sessionOk, globalUpdated] = await Promise.all([
             patchSessionTemplate(agentId, tpl.id, tpl.baseMode),
@@ -561,6 +612,44 @@ export function ApprovalsRail(props: SlotProps) {
       },
       () => setModeBusy(false),
     )
+  }
+
+  async function handleSetApprovalMode(mode: ApprovalMode) {
+    if (typeof sessionView?.setApprovalMode === 'function') {
+      await sessionView.setApprovalMode(mode)
+      return
+    }
+    try {
+      const res = await apiFetch('/api/approvals/mode', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      })
+      if (!res.ok) return
+      const body = (await res.json().catch(() => null)) as { mode?: string } | null
+      const next: ApprovalMode =
+        body?.mode === 'hold' || body?.mode === 'accept-edits' || body?.mode === 'auto' ? body.mode : mode
+      setFallbackApprovalMode(next)
+    } catch {
+      /* host 未就绪 */
+    }
+  }
+
+  async function handleDecideApproval(id: string, allow: boolean, opts?: { scope?: ApprovalScope }) {
+    if (typeof sessionView?.decideApproval === 'function') {
+      if (opts) await sessionView.decideApproval(id, allow, opts)
+      else await sessionView.decideApproval(id, allow)
+      return
+    }
+    try {
+      await apiFetch(`/api/approvals/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ allow, ...(opts?.scope ? { scope: opts.scope } : {}) }),
+      })
+    } catch {
+      /* host 未就绪 */
+    }
   }
 
   const templateMenuOptions = useMemo<DockIconMenuOption<string>[]>(() => {
@@ -705,7 +794,7 @@ export function ApprovalsRail(props: SlotProps) {
                   className="rounded-full px-3 py-1 text-(length:--biu-chat-ui-font-size) text-(--biu-color-bg)"
                   style={{ background: 'var(--biu-color-text)' }}
                   data-testid="approval-allow-once"
-                  onClick={() => void sessionView.decideApproval(item.id, true, { scope: 'once' })}
+                  onClick={() => void handleDecideApproval(item.id, true, { scope: 'once' })}
                 >
                   {t('approval.allowOnce')}
                 </button>
@@ -713,7 +802,7 @@ export function ApprovalsRail(props: SlotProps) {
                   type="button"
                   className="rounded-full border border-(--biu-color-border) px-3 py-1 text-(length:--biu-chat-ui-font-size)"
                   data-testid="approval-allow-session"
-                  onClick={() => void sessionView.decideApproval(item.id, true, { scope: 'session' })}
+                  onClick={() => void handleDecideApproval(item.id, true, { scope: 'session' })}
                 >
                   {t('approval.allowSession')}
                 </button>
@@ -721,7 +810,7 @@ export function ApprovalsRail(props: SlotProps) {
                   type="button"
                   className="rounded-full border border-(--biu-color-border) px-3 py-1 text-(length:--biu-chat-ui-font-size)"
                   data-testid="approval-deny"
-                  onClick={() => void sessionView.decideApproval(item.id, false)}
+                  onClick={() => void handleDecideApproval(item.id, false)}
                 >
                   {t('approval.deny')}
                 </button>
@@ -737,7 +826,16 @@ export function ApprovalsRail(props: SlotProps) {
         aria-label={t('dock.sessionControls')}
       >
         <div className="chat-dock-toolbar-start flex min-w-0 flex-1 items-center gap-1">
-          <SessionProjectPanel {...props} />
+          {isScoped ? (
+            <SessionProjectPanel
+              renderSlot={props.renderSlot}
+              targetAgentId={agentId}
+              targetProject={activeSession?.project}
+              onTargetProjectChange={props.onTargetProjectChange}
+            />
+          ) : (
+            <SessionProjectPanel {...props} />
+          )}
           {typeof props.renderSlot === 'function' ? props.renderSlot('header-tools') : null}
           <button
             type="button"
@@ -751,8 +849,8 @@ export function ApprovalsRail(props: SlotProps) {
           </button>
         </div>
         <div className="chat-dock-toolbar-end flex min-w-0 flex-1 items-center justify-end gap-1">
-          <ScrollToBottomButton agentId={agentId} />
-          {overlayOpen ? (
+          <ScrollToBottomButton agentId={agentId} scrollStore={props.scrollStore} />
+          {!isEmbed && overlayOpen ? (
             <button
               type="button"
               className={`project-chip project-chip-icon-only${overlayThread ? ' is-active' : ''}`}
@@ -805,7 +903,7 @@ export function ApprovalsRail(props: SlotProps) {
               setApprovalMenuOpen(next)
               if (next) setAgentMenuOpen(false)
             }}
-            onSelect={(mode) => void sessionView.setApprovalMode(mode)}
+            onSelect={(mode) => void handleSetApprovalMode(mode)}
             options={[
               {
                 id: 'auto',
