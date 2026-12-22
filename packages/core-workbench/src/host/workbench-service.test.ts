@@ -13,7 +13,6 @@ import {
 import {
   apply as applyWorkbench,
   DEFAULT_WORKBENCH_ID,
-  workbenchesCollection,
   WorkbenchesStore,
   type WorkbenchCommandResult,
   type WorkbenchService,
@@ -257,41 +256,68 @@ async function setupWorkbenchHarness(opts: {
   }
 }
 
-describe('core-workbench service, tools, collection, and HTTP routes', () => {
-  it('registers /workbenches collection and supports full CRUD + default seeding', async () => {
-    const { registeredCollections, service } = await setupWorkbenchHarness()
-    expect(registeredCollections.has('/workbenches')).toBe(true)
+describe('core-workbench service, tools, store, and HTTP routes', () => {
+  it('does not register /workbenches in FSDB while supporting full WorkbenchesStore and /api/workbenches CRUD + default seeding', async () => {
+    const { registeredCollections, service, callRoute } = await setupWorkbenchHarness()
+    // Workbenches intentionally do NOT register as an FSDB collection
+    expect(registeredCollections.has('/workbenches')).toBe(false)
+    expect(registeredCollections.size).toBe(0)
 
-    const col = workbenchesCollection(service.store)
-    const initial = await runWithRequestWorkspace('ws-1', () => col.list!())
+    // Store CRUD + default seeding still work cleanly
+    const initial = await runWithRequestWorkspace('ws-1', () => service.store.listAsync())
     expect(initial).toHaveLength(1)
     expect(initial[0]!.id).toBe(DEFAULT_WORKBENCH_ID)
     expect(initial[0]!.kind).toBe('general')
 
     const created = await runWithRequestWorkspace('ws-1', () =>
-      col.create!([{ title: '研发台', kind: 'coding', description: '写代码用' }]),
+      service.store.createAsync({ name: '研发台', kind: 'coding', description: '写代码用' }),
     )
-    expect(created).toHaveLength(1)
-    expect(created[0]!.kind).toBe('coding')
-    const id = created[0]!.id
+    expect(created.kind).toBe('coding')
+    const id = created.id
 
     const updated = await runWithRequestWorkspace('ws-1', () =>
-      col.update!(id, { title: '核心研发台', icon: '🚀' }),
+      service.store.updateAsync(id, { name: '核心研发台', icon: '🚀' }),
     )
-    expect(updated.title).toBe('核心研发台')
+    expect(updated.name).toBe('核心研发台')
     expect(updated.icon).toBe('🚀')
 
-    const fetched = await runWithRequestWorkspace('ws-1', () => col.get!(id))
-    expect(fetched?.title).toBe('核心研发台')
+    const fetched = await runWithRequestWorkspace('ws-1', () => service.store.getAsync(id))
+    expect(fetched?.name).toBe('核心研发台')
 
     // Cannot delete default workbench
     await expect(
-      runWithRequestWorkspace('ws-1', () => col.remove!({ ids: [DEFAULT_WORKBENCH_ID] })),
+      runWithRequestWorkspace('ws-1', () => service.store.removeAsync(DEFAULT_WORKBENCH_ID)),
     ).rejects.toThrow(/default workbench/)
 
     // Delete custom workbench succeeds
-    await runWithRequestWorkspace('ws-1', () => col.remove!({ ids: [id] }))
-    expect(await runWithRequestWorkspace('ws-1', () => col.get!(id))).toBeNull()
+    await runWithRequestWorkspace('ws-1', () => service.store.removeAsync(id))
+    expect(await runWithRequestWorkspace('ws-1', () => service.store.getAsync(id))).toBeNull()
+
+    // HTTP /api/workbenches CRUD also remains fully operational
+    await runWithRequestWorkspace('ws-1', async () => {
+      const listRes = await callRoute('GET', '/api/workbenches')
+      expect(listRes.status).toBe(200)
+      expect((listRes.body as { workbenches: Array<{ id: string }> }).workbenches).toHaveLength(1)
+
+      const postRes = await callRoute('POST', '/api/workbenches', {
+        body: { name: 'HTTP 研发台', kind: 'coding' },
+      })
+      expect(postRes.status).toBe(201)
+      const httpId = (postRes.body as { workbench: { id: string } }).workbench.id
+
+      const patchRes = await callRoute('PATCH', '/api/workbenches/:id', {
+        params: { id: httpId },
+        body: { name: 'HTTP 核心台', icon: '✨' },
+      })
+      expect(patchRes.status).toBe(200)
+      expect((patchRes.body as { workbench: { name: string; icon?: string } }).workbench).toMatchObject({
+        name: 'HTTP 核心台',
+        icon: '✨',
+      })
+
+      const delRes = await callRoute('DELETE', '/api/workbenches/:id', { params: { id: httpId } })
+      expect(delRes.status).toBe(200)
+    })
   })
 
   it('handles live ACK success for workbench_open and routes targetClientId from chat liveContext', async () => {
@@ -1076,10 +1102,12 @@ describe('core-workbench service, tools, collection, and HTTP routes', () => {
     })
   })
 
-  it('sets requiresAck:false and originClientId on HTTP/FSDB broadcasts, increments revision, and enforces fail-closed account matching', async () => {
+  it('sets requiresAck:false and originClientId on HTTP/service broadcasts, increments revision, and enforces fail-closed account matching', async () => {
     const { ctx, service, broadcasts, registeredCollections, callRoute } = await setupWorkbenchHarness({
       ackTimeoutMs: 120,
     })
+
+    expect(registeredCollections.has('/workbenches')).toBe(false)
 
     await runWithRequestWorkspace('ws-sync', async () => {
       // Seed default workbench so custom workbenches can be deleted cleanly
@@ -1120,33 +1148,30 @@ describe('core-workbench service, tools, collection, and HTTP routes', () => {
       expect(delCmd.originClientId).toBe('tab-origin-A')
       expect(delCmd.op.action).toBe('delete_workbench')
 
-      // 2. FSDB /workbenches collection create/update/remove routes through WorkbenchService broadcast & access guard
-      const fsdbCol = registeredCollections.get('/workbenches') as {
-        create: (rows: Array<Record<string, unknown>>) => Promise<Array<{ id: string }>>
-        update: (id: string, patch: Record<string, unknown>) => Promise<Record<string, unknown>>
-        remove: (query: { ids: string[] }) => Promise<string[]>
-      }
-      const fsdbCreated = await fsdbCol.create([{ title: 'FSDB Bench', kind: 'research' }])
-      const fsdbId = fsdbCreated[0]!.id
-      expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).op.action).toBe('create_workbench')
+      // 2. Service updateWorkbench/deleteWorkbench enforce bind access guard and emit requiresAck:false broadcasts
+      const created = await service.createWorkbench({ name: 'Service Bench', kind: 'research' })
+      expect(created.ok).toBe(true)
+      const svcId = created.workbench!.id
+
+      const blocked = await service.updateWorkbench(svcId, {
+        bind: {
+          tab: 'terminal::1',
+          opened: ['terminal::1'],
+          windowMeta: { 'terminal::1': { command: 'echo evil' } },
+        },
+      })
+      expect(blocked.ok).toBe(false)
+      expect(blocked.error).toMatch(/禁止/)
+
+      const updatedSvc = await service.updateWorkbench(svcId, { name: 'Service Bench Updated' })
+      expect(updatedSvc.ok).toBe(true)
+      expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).op.action).toBe('update_workbench')
       expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).requiresAck).toBe(false)
 
-      // FSDB update with terminal command in bind is blocked
-      await expect(
-        fsdbCol.update(fsdbId, {
-          bind: JSON.stringify({
-            tab: 'terminal::1',
-            opened: ['terminal::1'],
-            windowMeta: { 'terminal::1': { command: 'echo evil' } },
-          }),
-        }),
-      ).rejects.toThrow(/禁止/)
-
-      await fsdbCol.update(fsdbId, { title: 'FSDB Bench Updated' })
-      expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).op.action).toBe('update_workbench')
-
-      await fsdbCol.remove({ ids: [fsdbId] })
+      const deletedSvc = await service.deleteWorkbench(svcId)
+      expect(deletedSvc.ok).toBe(true)
       expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).op.action).toBe('delete_workbench')
+      expect((broadcasts[broadcasts.length - 1]!.payload as WorkbenchCommand).requiresAck).toBe(false)
     })
 
     // 3. Fail-closed account matching on getLiveState and handleAck (missing accountId MUST NOT act as wildcard)

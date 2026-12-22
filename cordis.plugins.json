@@ -152,7 +152,7 @@
       "id": "core-workbench",
       "name": "Core-Workbench",
       "layer": "core",
-      "blurb": "工作台编排与多工作台集合 /workbenches：提供 workbench_get / workbench_open / workbench_manage 工具，支持实时分屏编排、离线降级持久化与多工作台管理。",
+      "blurb": "工作台编排与多工作台管理：提供 workbench_get / workbench_open / workbench_manage 工具，支持实时分屏编排、离线降级持久化与多工作台管理。",
       "package": "@biu/core-workbench/host",
       "togglable": false,
       "enabled": true

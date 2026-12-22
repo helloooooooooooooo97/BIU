@@ -112,8 +112,13 @@ describe('Top-Bar Multi-Workbench Switcher UI, Persistence V2, and Server Sync',
   })
 
   it('switches between follow mode and custom workbenches, creates preset workbench, saves current layout, renames inline, and deletes non-default workbenches', async () => {
-    // Mock offline/no-op fetch so background CRUD sync never fails tests
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch
+    // Mock offline/no-op fetch so background CRUD sync never fails tests, and track URLs
+    const fetchedUrls: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      fetchedUrls.push(url)
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof fetch
 
     const { view } = renderWorkbenchFixture()
 
@@ -187,6 +192,26 @@ describe('Top-Bar Multi-Workbench Switcher UI, Persistence V2, and Server Sync',
     const updatedIcon = getWorkbenchState().workbenches.find((w) => w.id === codingWb!.id)?.icon ?? ''
     expect(updatedIcon.startsWith('icon:')).toBe(true)
     expect(view.getByTestId('workbench-switcher-trigger').querySelector('.workbench-switcher-pill-icon svg')).toBeTruthy()
+
+    // Upload a custom avatar image: must NOT call FSDB /api/db/file/hash?path=/workbenches/... and should persist inline data URL
+    fireEvent.click(view.getByTestId(`workbench-switcher-icon-${codingWb!.id}`))
+    await waitFor(() => {
+      expect(document.body.querySelector('.biu-icon-board')).toBeTruthy()
+    })
+    const tabsForAvatar = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.biu-icon-board-tab'))
+    expect(tabsForAvatar.length).toBeGreaterThanOrEqual(3)
+    fireEvent.click(tabsForAvatar[2]!)
+    const fileInput = document.body.querySelector<HTMLInputElement>('.biu-icon-board-dropzone input[type="file"]')
+    expect(fileInput).toBeTruthy()
+    const fakePng = new File([new Uint8Array([137, 80, 78, 71])], 'bench-avatar.png', { type: 'image/png' })
+    await act(async () => {
+      fireEvent.change(fileInput!, { target: { files: [fakePng] } })
+    })
+    await waitFor(() => {
+      const iconAfterUpload = getWorkbenchState().workbenches.find((w) => w.id === codingWb!.id)?.icon ?? ''
+      expect(iconAfterUpload.startsWith('img:data:image/')).toBe(true)
+    })
+    expect(fetchedUrls.some((url) => url.includes('/api/db/file/') && url.includes('workbenches'))).toBe(false)
     // Close popover before next step
     fireEvent.click(view.getByTestId('workbench-switcher-trigger'))
 

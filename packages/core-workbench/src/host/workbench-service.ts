@@ -44,7 +44,6 @@ import {
   type CreateWorkbenchInput,
   type UpdateWorkbenchInput,
 } from './workbenches-store.ts'
-import { workbenchesCollection } from './workbenches-collection.ts'
 
 export const DEFAULT_WORKBENCH_ACK_TIMEOUT_MS = 1500
 const LIVE_STATE_TTL_MS = 10 * 60 * 1000
@@ -223,25 +222,10 @@ export class WorkbenchService extends Service {
         }
       }
     })
-    ctx.inject(['database'], (inner) => {
-      inner.database.register(
-        workbenchesCollection(this.store, {
-          checkBindAccess: (bind) => this.checkBindAccess(bind),
-          onCreate: (wb) => {
-            this.notifyCommand({ action: 'create_workbench', workbench: wb }, { workbenchId: wb.id, mode: 'independent' })
-          },
-          onUpdate: (wb) => {
-            this.notifyCommand({ action: 'update_workbench', workbench: wb }, { workbenchId: wb.id, mode: 'independent' })
-          },
-          onRemove: (id, fallbackWorkbenchId) => {
-            this.notifyCommand(
-              { action: 'delete_workbench', workbenchId: id, fallbackWorkbenchId },
-              { workbenchId: fallbackWorkbenchId, mode: 'independent' },
-            )
-          },
-        }),
-      )
-    })
+    // Intentionally do NOT register `/workbenches` as an FSDB collection:
+    // workbenches are persisted directly in `WorkbenchesStore` (collab_state) and exposed
+    // via `/api/workbenches` HTTP routes and `workbench_get` / `workbench_open` / `workbench_manage` tools,
+    // so they should not appear in the FSDB table catalog.
 
     ctx.on('tenant/revoked', (payload) => {
       this.pruneTenant(payload.workspaceId, payload.accountId)
@@ -865,7 +849,7 @@ export class WorkbenchService extends Service {
   }
 
   /**
-   * Broadcast a non-blocking notification command (used by HTTP CRUD routes & FSDB so other tabs stay synced).
+   * Broadcast a non-blocking notification command (used by HTTP CRUD routes & workbench service so other tabs stay synced).
    * Always sets `requiresAck: false` to prevent N-tab ACK storms.
    */
   notifyCommand(

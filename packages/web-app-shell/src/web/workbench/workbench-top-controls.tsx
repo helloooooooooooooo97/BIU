@@ -455,7 +455,6 @@ function WorkbenchSwitcherMenu({
                 workbenches.find((item) => item.id === iconPicker.workbenchId)?.kind ?? 'general'
               ]?.icon
             }
-            resourcePath={`/workbenches/${iconPicker.workbenchId}`}
             onPick={(nextIcon) => {
               onUpdateWorkbenchIcon(iconPicker.workbenchId, nextIcon)
               setIconPicker(null)
