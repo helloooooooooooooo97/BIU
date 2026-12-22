@@ -127,9 +127,9 @@ test('switching, closing, and resizing the inspector', () => {
   expect(hits.has(pages)).toBe(false)
 
   fireEvent.pointerDown(view.getByTestId('inspector-resize'), { clientX: 400, pointerId: 1 })
-  fireEvent.pointerMove(window, { clientX: 460 })
+  fireEvent.pointerMove(window, { clientX: 340 })
   fireEvent.pointerUp(window)
-  // Default layout is 'inspector-left': dragging right (+60px) widens the workbench from 360 to 420
+  // Default layout is 'default' (chat center): workbench sits on the right, so dragging left (-60px) widens it from 360 to 420
   expect(widths.at(-1)).toBe(420)
 })
 

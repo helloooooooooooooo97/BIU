@@ -5,9 +5,9 @@ export const enUS: Record<string, string> = {
   'error.cropAvatarFailed': 'Unable to crop avatar',
 
   // Theme metadata (also used by theme.ts getters)
-  'theme.layout.inspectorLeft.label': 'Workbench Center (Default)',
+  'theme.layout.inspectorLeft.label': 'Workbench Center',
   'theme.layout.inspectorLeft.hint': 'Sidebar · Workbench · Chat',
-  'theme.layout.default.label': 'Chat Center',
+  'theme.layout.default.label': 'Chat Center (Default)',
   'theme.layout.default.hint': 'Sidebar · Chat · Workbench',
   'theme.accent.blue': 'Ocean Blue',
   'theme.accent.purple': 'Violet',

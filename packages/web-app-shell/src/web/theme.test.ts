@@ -55,8 +55,9 @@ test('appearance settings persist only to global localStorage without backend ne
   }) as typeof fetch
 
   try {
-    // Default layout without stored preference is workbench-centered (inspector-left)
-    assert.equal(readLayout(), 'inspector-left')
+    // Default layout without stored preference is chat-centered ('default')
+    assert.equal(readLayout(), 'default')
+    assert.equal(document.documentElement.getAttribute('data-shell-layout'), null)
 
     await persistTheme('dark')
     assert.equal(readTheme(), 'dark')
@@ -142,7 +143,10 @@ test('surface, ambient tint, density, font, presets, and reset persist cleanly i
 test('theme option labels and preset taglines re-translate dynamically on locale switch', async () => {
   try {
     await setLocalePreference('zh-CN')
-    assert.equal(SHELL_LAYOUTS[0]?.label, '工作台居中（默认）')
+    assert.equal(SHELL_LAYOUTS[0]?.id, 'default')
+    assert.equal(SHELL_LAYOUTS[0]?.label, '会话居中（默认）')
+    assert.equal(SHELL_LAYOUTS[1]?.id, 'inspector-left')
+    assert.equal(SHELL_LAYOUTS[1]?.label, '工作台居中')
     assert.equal(THEME_ACCENTS[0]?.label, '海蓝')
     assert.equal(THEME_SURFACES[0]?.label, '纯净')
     assert.equal(AMBIENT_TINTS[0]?.label, '关闭')
@@ -152,7 +156,8 @@ test('theme option labels and preset taglines re-translate dynamically on locale
 
     await setLocalePreference('en-US')
     await ensureLocaleLoaded('en-US')
-    assert.equal(SHELL_LAYOUTS[0]?.label, 'Workbench Center (Default)')
+    assert.equal(SHELL_LAYOUTS[0]?.label, 'Chat Center (Default)')
+    assert.equal(SHELL_LAYOUTS[1]?.label, 'Workbench Center')
     assert.equal(THEME_ACCENTS[0]?.label, 'Ocean Blue')
     assert.equal(THEME_SURFACES[0]?.label, 'Clean')
     assert.equal(AMBIENT_TINTS[0]?.label, 'Off')

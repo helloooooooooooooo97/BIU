@@ -314,7 +314,7 @@ function Shell(props: SlotProps) {
 
   const canCollapseChat = inspectorVisible && !inspectorOverlay
   const chatHidden = canCollapseChat && chatCollapsed
-  // 当工作台紧贴屏幕最左边（默认 inspector-left 且工作台展开、聊天已折叠、或窄屏全宽浮层）时，
+  // 当工作台紧贴屏幕最左边（用户显式切到 inspector-left 且工作台展开、聊天已折叠、或窄屏全宽浮层）时，
   // 展开左侧边栏按钮 (») 放在工作台左上角，而不是中间偏右的聊天左上角。
   const sidebarExpandOnWorkbench =
     leftHidden &&
