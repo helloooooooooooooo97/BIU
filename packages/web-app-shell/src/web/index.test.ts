@@ -215,10 +215,8 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-native-badge"/)
   const chatSidebarSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
   assert.doesNotMatch(chatSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
-  // 4-level Racing tree tightened indentation (9/18/27px) and vertical indent guide lines (15/24/33px) without disturbing right-edge alignment
-  assert.match(css, /\.sidebar-tree-branch\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 15px;[^}]*width: 1px;/s)
-  assert.match(css, /\.sidebar-tree-branch\.is-depth-2\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 24px;/s)
-  assert.match(css, /\.sidebar-tree-branch\.is-depth-3\.is-open > \.sidebar-fold-inner::before \{[^}]*left: 33px;/s)
+  // 4-level Racing tree tightened indentation (9/18/27px) without vertical guide lines or disturbing right-edge alignment
+  assert.doesNotMatch(css, /\.sidebar-tree-branch[^>]*>\s*\.sidebar-fold-inner::before/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-1 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 9px;/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-2 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 18px;/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-3 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main \{[^}]*padding-left: 27px;/s)
