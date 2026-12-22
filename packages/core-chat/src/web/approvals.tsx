@@ -41,11 +41,12 @@ const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { a
     () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
     () => false,
   )
+  const hasNewContent = away && busy
   const label = t('dock.scrollToBottom')
   return (
     <button
       type="button"
-      className={`dock-icon-btn dock-scroll-bottom-btn${away ? ' is-visible' : ''}`}
+      className={`dock-icon-btn dock-scroll-bottom-btn${away ? ' is-visible' : ''}${hasNewContent ? ' is-streaming' : ''}`}
       data-testid="chat-scroll-to-bottom"
       aria-label={label}
       data-dock-tip={label}
@@ -54,9 +55,6 @@ const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { a
       onClick={() => requestChatScrollToBottom()}
     >
       <ArrowDownIcon className="size-4" aria-hidden />
-      {away && busy ? (
-        <span className="dock-scroll-bottom-dot" aria-hidden="true" data-testid="chat-scroll-bottom-dot" />
-      ) : null}
     </button>
   )
 })

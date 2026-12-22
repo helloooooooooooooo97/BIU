@@ -235,16 +235,9 @@ html.dark .chat-config-banner-action {
   transform: translateY(0) scale(1);
 }
 
-.dock-scroll-bottom-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--biu-radius-full);
-  background: var(--biu-color-icon-dot);
-  box-shadow: 0 0 0 1.5px var(--biu-color-bg-muted);
-  pointer-events: none;
+.dock-scroll-bottom-btn.is-streaming,
+.dock-scroll-bottom-btn.is-streaming:hover:not(:disabled) {
+  color: var(--biu-color-accent, var(--biu-color-emphasis));
 }
 
 @media (prefers-reduced-motion: reduce) {
