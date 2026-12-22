@@ -41,11 +41,6 @@
   color: var(--biu-color-icon);
 }
 
-.chat-reply-details .tool-call-head:hover::before,
-.chat-reply-details .tool-call-head.is-open::before {
-  background: color-mix(in srgb, var(--biu-color-bg-subtle) 42%, var(--biu-color-bg));
-}
-
 .chat-reply-details[hidden] {
   display: none !important;
 }
@@ -215,36 +210,14 @@
 
 .tool-call-head {
   position: relative;
-  isolation: isolate;
   display: flex;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   min-height: 32px;
-  padding: 0 8px;
-  border-radius: 6px;
-}
-
-.tool-call-head::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: transparent;
-}
-
-.tool-call-head>* {
-  position: relative;
-  z-index: 1;
-}
-
-.tool-call-head:hover::before,
-.tool-call-head.is-open::before {
-  background-color: var(--biu-color-bg-subtle);
+  padding: 0;
 }
 
 .tool-call-toggle {
@@ -256,7 +229,7 @@
   gap: 8px;
   margin: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 4px 0;
   background: transparent;
   color: var(--biu-color-text-muted);
@@ -266,6 +239,29 @@
 
 .tool-call-toggle:hover {
   background: transparent;
+}
+
+.tool-call-toggle:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--biu-color-text) 28%, transparent);
+  outline-offset: -1px;
+}
+
+.tool-call-head:hover:not(.is-running) .tool-call-title,
+.tool-call-head.is-open:not(.is-running) .tool-call-title,
+.tool-call-toggle:focus-visible .tool-call-title {
+  color: var(--biu-color-text);
+}
+
+.tool-call-head:hover:not(.is-running) .tool-call-summary,
+.tool-call-head.is-open:not(.is-running) .tool-call-summary,
+.tool-call-toggle:focus-visible .tool-call-summary {
+  color: var(--biu-color-text-muted);
+}
+
+.tool-call-head:hover .tool-call-chevron:not(.is-ok):not(.is-fail),
+.tool-call-head.is-open .tool-call-chevron:not(.is-ok):not(.is-fail),
+.tool-call-toggle:focus-visible .tool-call-chevron:not(.is-ok):not(.is-fail) {
+  color: var(--biu-color-icon-active);
 }
 
 .tool-call-chevron {
@@ -389,7 +385,7 @@
 
 .tool-call-chars {
   flex-shrink: 0;
-  padding: 0 2px 0 6px;
+  padding: 0 0 0 6px;
   font-size: 11px;
   font-weight: var(--biu-font-weight-semibold);
   font-variant-numeric: tabular-nums;
@@ -419,6 +415,7 @@
 .tool-call-head:focus-within .tool-call-tools,
 .tool-call-tools:has(.tool-call-copy.is-done) {
   width: auto;
+  margin-left: 2px;
   overflow: visible;
   pointer-events: auto;
 }
@@ -986,9 +983,22 @@ html:not(.dark) [data-testid="content-edits-table"] .content-edits-icon svg {
 
 html:not(.dark) [data-testid="content-edits-table"] .content-edits-ink,
 html:not(.dark) .tool-call-toggle,
-html:not(.dark) .tool-call-title,
-html:not(.dark) .tool-call-head:hover .tool-call-title,
-html:not(.dark) .tool-call-toggle:hover .tool-call-title {
+html:not(.dark) .tool-call-title {
   color: var(--biu-color-text-muted);
+}
+
+html:not(.dark) .tool-call-head:hover:not(.is-running) .tool-call-title,
+html:not(.dark) .tool-call-head.is-open:not(.is-running) .tool-call-title,
+html:not(.dark) .tool-call-toggle:focus-visible .tool-call-title {
+  color: var(--biu-color-text);
+}
+
+html:not(.dark) .tool-call-head:hover .tool-call-chevron:not(.is-ok):not(.is-fail),
+html:not(.dark) .tool-call-head:hover .tool-call-chevron:not(.is-ok):not(.is-fail) svg,
+html:not(.dark) .tool-call-head.is-open .tool-call-chevron:not(.is-ok):not(.is-fail),
+html:not(.dark) .tool-call-head.is-open .tool-call-chevron:not(.is-ok):not(.is-fail) svg,
+html:not(.dark) .tool-call-toggle:focus-visible .tool-call-chevron:not(.is-ok):not(.is-fail),
+html:not(.dark) .tool-call-toggle:focus-visible .tool-call-chevron:not(.is-ok):not(.is-fail) svg {
+  color: var(--biu-color-icon-active);
 }
 }
