@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
@@ -61,6 +61,7 @@ import {
   RaceFoldGlyph,
   SessionRow,
   WorktreeFoldGlyph,
+  type SessionRowPipelineStepMeta,
 } from './chat-sidebar-session-row.tsx'
 
 export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
@@ -68,7 +69,14 @@ export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
 const SESSION_RAIL_ROW_PX = 36
-const SESSION_WINDOW_OVERSCAN = 4
+/**
+ * 少量行（例如按项目/worktree/赛马分组后每个小组仅 1~20 条）直接渲染，避免在同一个
+ * `[data-chat-scroll]` 容器上挂载十几个重复的 Virtualizer（scroll 监听 + ResizeObserver + 滚动中反复 mount/unmount）。
+ * 超过此阈值（如长平铺列表 / 1000 条会话）再启用窗口虚拟化。
+ */
+const SESSION_WINDOW_DIRECT_LIMIT = 40
+const SESSION_WINDOW_OVERSCAN = 8
+const SCROLL_IDLE_RESET_MS = 120
 
 const sessionRowMainClass = SIDEBAR_ROW_MAIN_CLASS
 
@@ -80,20 +88,7 @@ const sessionRowMainProps = {
   'data-dock-tip-at': 'e',
 } as const
 
-const WindowedSessionList = memo(function WindowedSessionList({
-  sessions,
-  rowKey,
-  highlightId,
-  agentStates,
-  statusSummaries,
-  dancing,
-  creatorOf,
-  showTime = true,
-  onDelete,
-  onPin,
-  onOpen,
-  iconRail,
-}: {
+type WindowedSessionListProps = {
   sessions: SessionListItem[]
   rowKey: string
   highlightId: string | null
@@ -106,7 +101,22 @@ const WindowedSessionList = memo(function WindowedSessionList({
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
   iconRail?: boolean
-}) {
+}
+
+const VirtualizedSessionList = memo(function VirtualizedSessionList({
+  sessions,
+  rowKey,
+  highlightId,
+  agentStates,
+  statusSummaries,
+  dancing,
+  creatorOf,
+  showTime = true,
+  onDelete,
+  onPin,
+  onOpen,
+  iconRail,
+}: WindowedSessionListProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
@@ -132,6 +142,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
     overscan: SESSION_WINDOW_OVERSCAN,
     scrollMargin,
     remeasureKey,
+    useFlushSync: false,
   })
 
   const start = items[0]?.index ?? 0
@@ -142,6 +153,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
       ref={bindHost}
       className="sidebar-session-window"
       data-session-window=""
+      data-session-window-mode="virtual"
       data-session-window-start={start}
       data-session-window-end={end}
       data-session-window-count={count}
@@ -181,6 +193,119 @@ const WindowedSessionList = memo(function WindowedSessionList({
         )
       })}
     </div>
+  )
+})
+
+const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSessionListProps) {
+  const {
+    sessions,
+    rowKey,
+    highlightId,
+    agentStates,
+    statusSummaries,
+    dancing,
+    creatorOf,
+    showTime = true,
+    onDelete,
+    onPin,
+    onOpen,
+    iconRail,
+  } = props
+  const count = sessions.length
+
+  if (count > SESSION_WINDOW_DIRECT_LIMIT) {
+    return <VirtualizedSessionList {...props} />
+  }
+
+  return (
+    <div
+      className="sidebar-session-window"
+      data-session-window=""
+      data-session-window-mode="direct"
+      data-session-window-start={0}
+      data-session-window-end={count}
+      data-session-window-count={count}
+    >
+      {sessions.map((item) => (
+        <SessionRow
+          key={`${rowKey}:${item.id}`}
+          item={item}
+          active={item.id === highlightId}
+          iconRail={iconRail}
+          status={agentStates?.[item.id]}
+          statusSummary={statusSummaries?.[item.id]}
+          busy={isAgentStateActive(agentStates?.[item.id])}
+          dancing={dancing}
+          creator={creatorOf?.(item) ?? null}
+          showTime={showTime}
+          rowMainProps={sessionRowMainProps}
+          onDelete={onDelete}
+          onPin={onPin}
+          onOpen={onOpen}
+        />
+      ))}
+    </div>
+  )
+})
+
+const PipelineStepRow = memo(function PipelineStepRow({
+  item,
+  active,
+  iconRail,
+  status,
+  statusSummary,
+  busy,
+  dancing,
+  creator,
+  showTime,
+  layer,
+  completed,
+  blocked,
+  prereqCompleted,
+  prereqTotal,
+  onDelete,
+  onPin,
+  onOpen,
+}: {
+  item: SessionListItem
+  active: boolean
+  iconRail?: boolean
+  status?: AgentActivityState
+  statusSummary?: string
+  busy: boolean
+  dancing: boolean
+  creator?: ChatMemberInfo | null
+  showTime?: boolean
+  layer: number
+  completed: boolean
+  blocked: boolean
+  prereqCompleted: number
+  prereqTotal: number
+  onDelete: (item: SessionListItem) => void
+  onPin: (item: SessionListItem) => void
+  onOpen?: (item: SessionListItem) => void
+}) {
+  const pipelineStep = useMemo<SessionRowPipelineStepMeta>(
+    () => ({ layer, completed, blocked, prereqCompleted, prereqTotal }),
+    [layer, completed, blocked, prereqCompleted, prereqTotal],
+  )
+  return (
+    <SessionRow
+      item={item}
+      active={active}
+      iconRail={iconRail}
+      status={status}
+      statusSummary={statusSummary}
+      busy={busy}
+      dancing={dancing}
+      creator={creator}
+      showTime={showTime}
+      pipelineStep={pipelineStep}
+      rowMainProps={sessionRowMainProps}
+      onDelete={onDelete}
+      onPin={onPin}
+      onOpen={onOpen}
+    />
   )
 })
 
@@ -345,6 +470,38 @@ export const ChatSidebar = memo(function ChatSidebar({
     () => false,
   )
   const prevRouteSessionRef = useRef<string | null>(null)
+  const scrollHostRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const el = scrollHostRef.current
+    if (!el) return
+    let timer: number | null = null
+    let scrolling = false
+    const endScroll = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+      if (!scrolling) return
+      scrolling = false
+      el.classList.remove('is-scrolling')
+    }
+    const onScroll = () => {
+      if (!scrolling) {
+        scrolling = true
+        el.classList.add('is-scrolling')
+      }
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(endScroll, SCROLL_IDLE_RESET_MS)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('scrollend', endScroll, { passive: true })
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scrollend', endScroll)
+      endScroll()
+    }
+  }, [])
 
   // 仅在「切到」另一会话时展开其所在组（含所属 race / worktree / pipeline 组）；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
@@ -577,7 +734,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 const st = progress.stepStatuses.get(step.session.id)
                 const effectiveStatus = st?.effectiveState ?? 'idle'
                 return (
-                  <SessionRow
+                  <PipelineStepRow
                     key={`${pipeline.key}:${step.session.id}`}
                     item={step.session}
                     active={step.session.id === highlightId}
@@ -588,14 +745,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                     dancing={dancing}
                     creator={creatorOf?.(step.session) ?? null}
                     showTime={agentPrefs.showTime}
-                    pipelineStep={{
-                      layer: step.layer,
-                      completed: Boolean(st?.completed),
-                      blocked: Boolean(st?.blocked),
-                      prereqCompleted: st?.prereqCompleted ?? 0,
-                      prereqTotal: st?.prereqTotal ?? step.dependsOn.length,
-                    }}
-                    rowMainProps={sessionRowMainProps}
+                    layer={step.layer}
+                    completed={Boolean(st?.completed)}
+                    blocked={Boolean(st?.blocked)}
+                    prereqCompleted={st?.prereqCompleted ?? 0}
+                    prereqTotal={st?.prereqTotal ?? step.dependsOn.length}
                     onDelete={deleteChat}
                     onPin={pinChat}
                     onOpen={popover ? openSession : undefined}
@@ -699,7 +853,11 @@ export const ChatSidebar = memo(function ChatSidebar({
           <span className="sidebar-label">{t('sidebar.addAgent')}</span>
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3" data-chat-scroll="">
+      <div
+        ref={scrollHostRef}
+        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-3"
+        data-chat-scroll=""
+      >
         {iconRail ? (
           <div className="min-w-0">
             {channelsHeader}

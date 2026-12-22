@@ -434,12 +434,6 @@ html.dark .fsdb-views {
   background: var(--biu-color-bg-hover);
 }
 
-.app-side-bar .chat-session-row::before,
-.app-side-bar .chat-session-row.is-active,
-.app-side-bar .chat-session-row:focus-within {
-  transition: none;
-}
-
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row.is-active,
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row:focus-within {
   color: var(--biu-color-text);
@@ -449,6 +443,13 @@ html.dark .fsdb-views {
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row.is-active::before,
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row:focus-within::before {
   background: var(--biu-color-bg-hover);
+}
+
+/* 左侧栏内禁用行级 hover/active 过渡，避免滚动指针掠过行时滞留 150-180ms 动画重绘 */
+.app-side-bar .chat-session-row::before,
+.app-side-bar .chat-session-row.is-active,
+.app-side-bar .chat-session-row:focus-within {
+  transition: none;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-delete,
@@ -1179,9 +1180,23 @@ html.dark .fsdb-views {
   padding-top: 0;
 }
 
-/* 左侧导航栏（频道/代理列表）完全隐藏滚动条，仍支持滚轮/触控板滚动，右侧保持干净对齐 */
+/* 左侧栏内操作按钮与计数跳过悬停渐变，防止滚动时指针快速掠过生成大量 150ms 悬空动画 */
+.app-side-bar .chat-session-row-delete,
+.app-side-bar .chat-session-row-star,
+.app-side-bar .sidebar-add,
+.app-side-bar .sidebar-trail-icon,
+.app-side-bar .sidebar-chat-count {
+  transition: none;
+}
+
+/* 左侧导航栏（频道/代理列表）完全隐藏滚动条，仍支持滚轮/触控板滚动，右侧保持干净对齐；
+   独立合成层 + layout/paint/style 隔离（[data-chat-scroll] 自带 overflow-y:auto 且左右有 16px 留白，不裁切外圈状态环） */
 .app-side-bar [data-chat-scroll],
 .app-side-bar .fsdb-icon-rail {
+  position: relative;
+  overflow-x: hidden;
+  contain: layout paint style;
+  will-change: scroll-position;
   scrollbar-width: none;
 }
 
@@ -1196,6 +1211,36 @@ html.dark .fsdb-views {
 .app-side-bar.is-narrow .fsdb-icon-rail {
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* 滚动过程中冻结非激活行的 hover 展开与时间隐藏，避免指针掠过行时触发宽度重排与文本截断重算（保留 pointer-events 以免吞掉点击） */
+.app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:hover:not(.is-active):not(.is-menu-open)::before {
+  background: transparent;
+}
+
+.app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover > .chat-session-row-delete,
+.app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover > .chat-session-row-star:not(.is-on),
+.app-side-bar [data-chat-scroll].is-scrolling :is(.chat-session-row, .sidebar-section-head, .sidebar-group-head):hover > .sidebar-add {
+  width: 0;
+  min-width: 0;
+  opacity: 0;
+}
+
+.app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover .sidebar-session-time {
+  display: inline;
+}
+
+.app-side-bar:not(.is-narrow) [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover .sidebar-channel-avatars {
+  display: inline-flex;
+}
+
+.app-side-bar [data-chat-scroll].is-scrolling .sidebar-group-head:hover:not(.is-active),
+.app-side-bar [data-chat-scroll].is-scrolling .sidebar-section-head:hover {
+  background: transparent;
+}
+
+.app-side-bar [data-chat-scroll].is-scrolling .sidebar-group-head:hover:has(> .sidebar-add) .sidebar-chat-count {
+  margin-right: 0;
 }
 
 .shell-sidebar-account-wrap {

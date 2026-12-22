@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -41,6 +41,85 @@ function MoreDotsGlyph() {
   )
 }
 
+function SidebarRowMenu({
+  anchor,
+  items,
+  deleteLabel,
+  onClose,
+}: {
+  anchor: HTMLButtonElement
+  items: SidebarRowMenuItem[]
+  deleteLabel?: string
+  onClose: () => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  const pos = useFloatingPosition(anchor, menuRef, {
+    placement: 'bottom-end',
+    offset: 6,
+    padding: 8,
+    enabled: true,
+  })
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (menuRef.current?.contains(target) || anchor.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    const onScroll = () => onClose()
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [anchor, onClose])
+
+  if (typeof document === 'undefined') return null
+  const portalRoot = overlayPortalRoot(anchor) ?? document.body
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      data-testid="sidebar-row-menu"
+      className="sidebar-row-menu"
+      style={{
+        left: pos.left,
+        top: pos.top,
+        zIndex: overlayZ(220, anchor),
+      }}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          data-testid={`sidebar-row-menu-${item.id}`}
+          className={`sidebar-row-menu-item${item.danger ? ' is-danger' : ''}`}
+          aria-label={item.id === 'delete' ? (deleteLabel ?? item.label) : item.label}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+            item.onSelect()
+          }}
+        >
+          {item.icon ? <span className="sidebar-row-menu-ico" aria-hidden>{item.icon}</span> : null}
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </div>,
+    portalRoot,
+  )
+}
+
 export function SidebarRow({
   active,
   pinned,
@@ -77,57 +156,27 @@ export function SidebarRow({
   attrs?: Record<string, unknown>
 }) {
   const t = useT(SESSION_VIEW_I18N_NS)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const pos = useFloatingPosition(menuOpen ? btnEl : null, menuRef, {
-    placement: 'bottom-end',
-    offset: 6,
-    padding: 8,
-    enabled: menuOpen,
-  })
+  const [menuAnchor, setMenuAnchor] = useState<HTMLButtonElement | null>(null)
+  const menuOpen = menuAnchor !== null
+  const closeMenu = useCallback(() => setMenuAnchor(null), [])
 
-  const items: SidebarRowMenuItem[] = [
-    ...(menuItems ?? []),
-    ...(onDelete
-      ? [
-          {
-            id: 'delete',
-            label: t('sidebarRow.delete'),
-            icon: deleteIcon,
-            danger: true,
-            onSelect: onDelete,
-          },
-        ]
-      : []),
-  ]
-  const hasMenu = items.length > 0
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (menuRef.current?.contains(target) || btnEl?.contains(target)) return
-      setMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false)
-    }
-    const onScroll = () => setMenuOpen(false)
-    document.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('scroll', onScroll, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('scroll', onScroll, true)
-    }
-  }, [menuOpen, btnEl])
-
-  const portalRoot =
-    menuOpen && btnEl && typeof document !== 'undefined'
-      ? (overlayPortalRoot(btnEl) ?? document.body)
-      : null
+  const hasMenu = Boolean((menuItems && menuItems.length > 0) || onDelete)
+  const items: SidebarRowMenuItem[] = menuOpen
+    ? [
+        ...(menuItems ?? []),
+        ...(onDelete
+          ? [
+              {
+                id: 'delete',
+                label: t('sidebarRow.delete'),
+                icon: deleteIcon,
+                danger: true,
+                onSelect: onDelete,
+              },
+            ]
+          : []),
+      ]
+    : []
 
   return (
     <div
@@ -155,7 +204,6 @@ export function SidebarRow({
       ) : null}
       {hasMenu ? (
         <button
-          ref={setBtnEl}
           type="button"
           className={`chat-session-row-delete chat-session-row-more${menuOpen ? ' is-open' : ''}`}
           title={t('sidebarRow.moreActions')}
@@ -166,50 +214,22 @@ export function SidebarRow({
           onClick={(event) => {
             event.preventDefault()
             event.stopPropagation()
-            setMenuOpen((prev) => !prev)
+            const target = event.currentTarget
+            setMenuAnchor((prev) => (prev ? null : target))
           }}
         >
           <MoreDotsGlyph />
         </button>
       ) : null}
       {endTrail}
-      {menuOpen && portalRoot
-        ? createPortal(
-            <div
-              ref={menuRef}
-              role="menu"
-              data-testid="sidebar-row-menu"
-              className="sidebar-row-menu"
-              style={{
-                left: pos.left,
-                top: pos.top,
-                zIndex: overlayZ(220, btnEl),
-              }}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  data-testid={`sidebar-row-menu-${item.id}`}
-                  className={`sidebar-row-menu-item${item.danger ? ' is-danger' : ''}`}
-                  aria-label={item.id === 'delete' ? (deleteLabel ?? item.label) : item.label}
-                  onClick={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    setMenuOpen(false)
-                    item.onSelect()
-                  }}
-                >
-                  {item.icon ? <span className="sidebar-row-menu-ico" aria-hidden>{item.icon}</span> : null}
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>,
-            portalRoot,
-          )
-        : null}
+      {menuAnchor ? (
+        <SidebarRowMenu
+          anchor={menuAnchor}
+          items={items}
+          deleteLabel={deleteLabel}
+          onClose={closeMenu}
+        />
+      ) : null}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { memo, useId } from 'react'
 import { t as translate } from '@biu/public-i18n'
 import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
 
@@ -135,21 +135,27 @@ function toSvgDataUrl(svg: string) {
 export function buildAiAvatarDataUrl(themeId: string = DEFAULT_AI_AVATAR_THEME_ID, seed = 'biu-ai'): string {
   const theme = AI_AVATAR_THEMES.find((item) => item.id === themeId) ?? resolveDefaultAiTheme()
   const blobs = buildBlobs(`${theme.id}:${seed}`, theme.palette)
-  const ellipses = blobs
-    .map(
-      (b) =>
-        `<ellipse cx="${b.cx}" cy="${b.cy}" rx="${b.rx}" ry="${b.ry}" fill="${b.color}" fill-opacity="0.9" transform="rotate(${b.rotate} ${b.cx} ${b.cy})"/>`,
-    )
+  const orbDefs = blobs
+    .map((b, i) => {
+      const r = Math.round((b.rx + b.ry) * 0.72)
+      return (
+        `<radialGradient id="o${i}" cx="${b.cx}%" cy="${b.cy}%" r="${r}%">` +
+        `<stop offset="0%" stop-color="${b.color}" stop-opacity="0.88"/>` +
+        `<stop offset="48%" stop-color="${b.color}" stop-opacity="0.4"/>` +
+        `<stop offset="100%" stop-color="${b.color}" stop-opacity="0"/>` +
+        `</radialGradient>`
+      )
+    })
     .join('')
+  const orbCircles = blobs.map((_, i) => `<circle cx="50" cy="50" r="50" fill="url(#o${i})"/>`).join('')
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" data-biu-theme="${theme.id}">` +
     `<defs>` +
-    `<clipPath id="c"><circle cx="50" cy="50" r="50"/></clipPath>` +
     `<linearGradient id="b" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${theme.palette[0]}"/><stop offset="100%" stop-color="${theme.palette[1]}"/></linearGradient>` +
+    orbDefs +
     `<radialGradient id="g" cx="32%" cy="26%" r="70%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/><stop offset="45%" stop-color="#ffffff" stop-opacity="0.08"/><stop offset="100%" stop-color="#000000" stop-opacity="0.14"/></radialGradient>` +
-    `<filter id="f" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="14"/></filter>` +
     `</defs>` +
-    `<g clip-path="url(#c)"><rect width="100" height="100" fill="url(#b)"/><g filter="url(#f)">${ellipses}</g><circle cx="50" cy="50" r="50" fill="url(#g)"/></g>` +
+    `<circle cx="50" cy="50" r="50" fill="url(#b)"/>${orbCircles}<circle cx="50" cy="50" r="50" fill="url(#g)"/>` +
     `</svg>`
   return toSvgDataUrl(svg)
 }
@@ -161,7 +167,7 @@ export function detectAiAvatarTheme(avatarUrl: string): string | null {
   return hit?.[1] ?? null
 }
 
-export function AiAvatar({
+export const AiAvatar = memo(function AiAvatar({
   seed = 'biu-ai',
   size,
   className,
@@ -179,8 +185,6 @@ export function AiAvatar({
 
   const baseGradId = `ai-base-${uid}`
   const glowGradId = `ai-glow-${uid}`
-  const blurId = `ai-blur-${uid}`
-  const clipId = `ai-clip-${uid}`
 
   return (
     <svg
@@ -193,40 +197,34 @@ export function AiAvatar({
       data-ai-avatar="mesh"
     >
       <defs>
-        <clipPath id={clipId}>
-          <circle cx="50" cy="50" r="50" />
-        </clipPath>
         <linearGradient id={baseGradId} x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" stopColor={palette[0]} />
           <stop offset="100%" stopColor={palette[1]} />
         </linearGradient>
+        {blobs.map((blob, index) => (
+          <radialGradient
+            key={index}
+            id={`ai-orb-${index}-${uid}`}
+            cx={`${blob.cx}%`}
+            cy={`${blob.cy}%`}
+            r={`${Math.round((blob.rx + blob.ry) * 0.72)}%`}
+          >
+            <stop offset="0%" stopColor={blob.color} stopOpacity="0.88" />
+            <stop offset="48%" stopColor={blob.color} stopOpacity="0.4" />
+            <stop offset="100%" stopColor={blob.color} stopOpacity="0" />
+          </radialGradient>
+        ))}
         <radialGradient id={glowGradId} cx="32%" cy="26%" r="70%">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0.45" />
           <stop offset="45%" stopColor="#ffffff" stopOpacity="0.08" />
           <stop offset="100%" stopColor="#000000" stopOpacity="0.14" />
         </radialGradient>
-        <filter id={blurId} x="-40%" y="-40%" width="180%" height="180%">
-          <feGaussianBlur stdDeviation="14" />
-        </filter>
       </defs>
-      <g clipPath={`url(#${clipId})`}>
-        <rect width="100" height="100" fill={`url(#${baseGradId})`} />
-        <g filter={`url(#${blurId})`}>
-          {blobs.map((blob, index) => (
-            <ellipse
-              key={index}
-              cx={blob.cx}
-              cy={blob.cy}
-              rx={blob.rx}
-              ry={blob.ry}
-              fill={blob.color}
-              fillOpacity="0.88"
-              transform={`rotate(${blob.rotate} ${blob.cx} ${blob.cy})`}
-            />
-          ))}
-        </g>
-        <circle cx="50" cy="50" r="50" fill={`url(#${glowGradId})`} />
-      </g>
+      <circle cx="50" cy="50" r="50" fill={`url(#${baseGradId})`} />
+      {blobs.map((_, index) => (
+        <circle key={index} cx="50" cy="50" r="50" fill={`url(#ai-orb-${index}-${uid})`} />
+      ))}
+      <circle cx="50" cy="50" r="50" fill={`url(#${glowGradId})`} />
     </svg>
   )
-}
+})
