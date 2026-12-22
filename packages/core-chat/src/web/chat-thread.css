@@ -212,12 +212,6 @@
   margin-top: calc(2px - var(--biu-chat-gap));
 }
 
-.tool-call:has(.tool-call-head.is-open) + .tool-call,
-.tool-call:has(> .tool-call-body) + .tool-call,
-.tool-call + .tool-call:has(.tool-call-head.is-open) {
-  margin-top: calc(6px - var(--biu-chat-gap));
-}
-
 .tool-call-head {
   position: relative;
   display: flex;
