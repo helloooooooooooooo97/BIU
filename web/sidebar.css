@@ -398,7 +398,7 @@ html.dark .fsdb-views {
   -webkit-user-drag: none;
 }
 
-:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row>button {
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row>button:not(.sidebar-pipeline-step-badge) {
   margin: 0;
   border: 0;
   background: transparent;
@@ -1024,30 +1024,34 @@ html.dark .fsdb-views {
 }
 
 /* 流水线节点拓扑层号：极淡小胶囊置于右侧引擎图标紧邻左侧，不挤占 240px 侧栏且保持右侧引擎列对齐 */
-.sidebar-pipeline-step-badge {
+.sidebar-pipeline-step-badge,
+button.sidebar-pipeline-step-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 1.5px;
-  min-width: 15px;
-  height: 15px;
+  gap: 2px;
+  min-width: 16px;
+  height: 16px;
   flex-shrink: 0;
-  margin-left: 4px;
-  padding: 0 3.5px;
+  margin: 0 0 0 6px;
+  padding: 0 4px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
   color: var(--biu-color-text-subtle);
-  font-size: 10.5px;
+  font-family: inherit;
+  font-size: 10px;
   font-weight: var(--biu-font-weight-medium);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  text-align: center;
+  vertical-align: middle;
 }
 
 button.sidebar-pipeline-step-badge {
   cursor: pointer;
   appearance: none;
-  font-family: inherit;
   transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 
@@ -1066,7 +1070,6 @@ button.sidebar-pipeline-step-badge:disabled {
 }
 
 .sidebar-pipeline-step-badge.is-auto {
-  padding: 0 3px;
   border-color: color-mix(in srgb, var(--biu-color-emphasis) 28%, transparent);
   background: color-mix(in srgb, var(--biu-color-emphasis) 12%, transparent);
   color: var(--biu-color-emphasis);
