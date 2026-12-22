@@ -386,7 +386,7 @@ export function isDefaultAppearance(snap?: ThemeSnapshot): boolean {
     (snap?.ambientTint ?? readAmbientTint()) === 'off' &&
     (snap?.density ?? readDensity()) === 'comfortable' &&
     (snap?.font ?? readFont()) === 'sans' &&
-    (snap?.layout ?? readLayout()) === 'inspector-left'
+    (snap?.layout ?? readLayout()) === 'default'
   )
 }
 
@@ -398,7 +398,7 @@ export function resetAppearance(origin?: { x: number; y: number } | null) {
     setAmbientTintDom('off')
     setDensityDom('comfortable')
     setFontDom('sans')
-    setLayoutDom('inspector-left')
+    setLayoutDom('default')
     emitThemeChange()
   })
 }
@@ -425,7 +425,7 @@ export function readLayout(): ShellLayoutMode {
     const attr = normalizeLayout(document.documentElement.getAttribute('data-shell-layout'))
     if (attr) return attr
   }
-  return 'inspector-left'
+  return 'default'
 }
 
 function setLayoutDom(next: ShellLayoutMode) {
@@ -442,7 +442,7 @@ function setLayoutDom(next: ShellLayoutMode) {
 }
 
 export function applyLayout(layout: ShellLayoutMode) {
-  setLayoutDom(normalizeLayout(layout) ?? 'inspector-left')
+  setLayoutDom(normalizeLayout(layout) ?? 'default')
   emitThemeChange()
 }
 

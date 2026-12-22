@@ -5,9 +5,9 @@ export const zhCN: Record<string, string> = {
   'error.cropAvatarFailed': '无法裁切头像',
 
   // Theme metadata (also used by theme.ts getters)
-  'theme.layout.inspectorLeft.label': '工作台居中（默认）',
+  'theme.layout.inspectorLeft.label': '工作台居中',
   'theme.layout.inspectorLeft.hint': '侧栏 · 工作台 · 会话',
-  'theme.layout.default.label': '会话居中',
+  'theme.layout.default.label': '会话居中（默认）',
   'theme.layout.default.hint': '侧栏 · 会话 · 工作台',
   'theme.accent.blue': '海蓝',
   'theme.accent.purple': '紫罗兰',

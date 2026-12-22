@@ -68,11 +68,11 @@ describe('AppearanceStudioSection', () => {
     // Fine-grained controls update individually
     fireEvent.click(view.getByTestId('settings-density-compact'))
     fireEvent.click(view.getByTestId('settings-ambient-tint-vivid'))
-    fireEvent.click(view.getByTestId('settings-layout-default'))
+    fireEvent.click(view.getByTestId('settings-layout-inspector-left'))
     assert.equal(readFont(), 'sans')
     assert.equal(readDensity(), 'compact')
     assert.equal(readAmbientTint(), 'vivid')
-    assert.equal(readLayout(), 'default')
+    assert.equal(readLayout(), 'inspector-left')
 
     // Reset restores defaults
     fireEvent.click(view.getByTestId('settings-appearance-reset'))
@@ -81,7 +81,7 @@ describe('AppearanceStudioSection', () => {
     assert.equal(readFont(), 'sans')
     assert.equal(readDensity(), 'comfortable')
     assert.equal(readAmbientTint(), 'off')
-    assert.equal(readLayout(), 'inspector-left')
+    assert.equal(readLayout(), 'default')
   })
 
   test('Language settings item sits under Preferences without a standalone Language group, updates locale live, and notifies Electron biuLocale bridge', async () => {

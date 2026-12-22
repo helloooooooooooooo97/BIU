@@ -25,7 +25,7 @@
           const font = localStorage.getItem('biu.theme.font')
           if (font && font !== 'sans') document.documentElement.setAttribute('data-font', font)
           const layout = localStorage.getItem('biu.theme.layout')
-          if (layout !== 'default') {
+          if (layout === 'inspector-left') {
             document.documentElement.setAttribute('data-shell-layout', 'inspector-left')
           }
         } catch {}

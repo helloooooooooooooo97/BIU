@@ -128,11 +128,11 @@ export const SHELL_LAYOUTS: ReadonlyArray<{
   readonly hint: string
   columns: readonly ['sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector']
 }> = /*#__PURE__*/ (() => [
-  makeLabeledHint('inspector-left' as ShellLayoutMode, 'layout.inspectorLeft', '工作台居中（默认）', '侧栏 · 工作台 · 会话', {
-    columns: ['sidebar', 'inspector', 'chat'] as const,
-  }),
-  makeLabeledHint('default' as ShellLayoutMode, 'layout.default', '会话居中', '侧栏 · 会话 · 工作台', {
+  makeLabeledHint('default' as ShellLayoutMode, 'layout.default', '会话居中（默认）', '侧栏 · 会话 · 工作台', {
     columns: ['sidebar', 'chat', 'inspector'] as const,
+  }),
+  makeLabeledHint('inspector-left' as ShellLayoutMode, 'layout.inspectorLeft', '工作台居中', '侧栏 · 工作台 · 会话', {
+    columns: ['sidebar', 'inspector', 'chat'] as const,
   }),
 ])()
 
