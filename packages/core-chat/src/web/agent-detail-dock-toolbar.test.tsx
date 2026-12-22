@@ -122,13 +122,9 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
-        if (url.includes('/api/db/list?path=/agent-templates')) {
+        if (url.includes('/api/db/saved-views?path=%2Fagents')) {
           return jsonResponse({
-            items: [
-              { id: 'minimal', title: '极简', builtin: true, baseMode: 'minimal' },
-              { id: 'file', title: '数据', builtin: true, baseMode: 'file' },
-              { id: 'standard', title: '标准', builtin: true, baseMode: 'standard' },
-            ],
+            views: [{ id: 'all', name: '全部代理', locked: false, viewRole: 'owner', recordTemplates: [] }],
           })
         }
         if (url.includes('/api/agents/agent-detail/inspector')) {
@@ -212,13 +208,23 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
         const body = init?.body ? JSON.parse(String(init.body)) : undefined
         calls.push({ method, url, body })
 
-        if (method === 'GET' && url.includes('/api/db/list?path=/agent-templates')) {
+        if (method === 'GET' && url.includes('/api/db/saved-views?path=%2Fagents')) {
           return jsonResponse({
-            items: [
-              { id: 'minimal', title: '极简', builtin: true, baseMode: 'minimal' },
-              { id: 'file', title: '数据', builtin: true, baseMode: 'file' },
-              { id: 'standard', title: '标准', builtin: true, baseMode: 'standard' },
-              { id: 'tpl_detail', title: '子代理专用模板', builtin: false, baseMode: 'minimal', updatedAt: 500 },
+            views: [
+              {
+                id: 'all',
+                name: '全部代理',
+                locked: false,
+                viewRole: 'owner',
+                recordTemplates: [
+                  {
+                    id: 'tpl_detail',
+                    title: '子代理专用模板',
+                    agent: { baseMode: 'minimal', tools: [], extraTools: [], skills: [] },
+                    updatedAt: 500,
+                  },
+                ],
+              },
             ],
           })
         }
@@ -360,8 +366,10 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
         if (url.includes('/inspector')) inspectorCalls.push(url)
-        if (url.includes('/api/db/list?path=/agent-templates')) {
-          return jsonResponse({ items: [] })
+        if (url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({
+            views: [{ id: 'all', name: '全部代理', locked: false, viewRole: 'owner', recordTemplates: [] }],
+          })
         }
         if (url.includes('/api/agents/agent-main/inspector')) {
           return jsonResponse({ agentId: 'agent-main', title: '主代理快照', agentMode: 'standard' })
@@ -448,7 +456,11 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
-        if (url.includes('/api/db/list?path=/agent-templates')) return jsonResponse({ items: [] })
+        if (url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({
+            views: [{ id: 'all', name: '全部代理', locked: false, viewRole: 'owner', recordTemplates: [] }],
+          })
+        }
         if (url.includes('/api/agents/agent-detail')) {
           return jsonResponse({
             id: 'agent-detail',

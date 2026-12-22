@@ -17,8 +17,6 @@ const OFFICIAL_AUTHOR = {
   url: 'https://github.com/helloooooooooooooo97/biu',
 }
 
-const BUILTIN_TEMPLATE_IDS = ['minimal', 'file', 'standard', 'plan'] as const
-
 const originalOnline = process.env.BIU_ONLINE
 const tempDirs: string[] = []
 
@@ -118,109 +116,6 @@ function createMockSkillsCollection(): CollectionSpec {
   }
 }
 
-function createMockAgentTemplatesCollection(): CollectionSpec {
-  const builtins = new Map<string, DbRecord>(
-    BUILTIN_TEMPLATE_IDS.map((id) => [
-      id,
-      {
-        id,
-        title: `内置模板 ${id}`,
-        description: `Built-in ${id}`,
-        builtin: true,
-        baseMode: id,
-        systemPrompt: `Built-in prompt for ${id}`,
-        ...recordBuiltinValues({ createdAt: 0, updatedAt: 0 }),
-      },
-    ]),
-  )
-  const customRows = new Map<string, DbRecord>()
-  let seq = 0
-
-  return {
-    id: 'agent-templates',
-    path: '/agent-templates',
-    label: '代理模板',
-    records: { create: true, update: true, delete: true, allocateId: false },
-    schema: {
-      builtins: ['appearance', 'audit'],
-      contentField: 'systemPrompt',
-      contentBackend: 'file',
-      columns: ['title', 'baseMode', 'builtin', 'description'],
-      fields: {
-        title: { type: 'string', label: '名称', writable: true },
-        description: { type: 'string', label: '简介', writable: true },
-        builtin: { type: 'boolean', label: '内置', writable: false },
-        baseMode: { type: 'select', label: '底座模式', enum: ['standard', 'file', 'minimal', 'plan'], writable: true },
-        systemPrompt: { type: 'file', label: '系统提示词', writable: true },
-      },
-    },
-    list: async () => [...builtins.values(), ...customRows.values()],
-    get: async (id) => builtins.get(id) ?? customRows.get(id) ?? null,
-    create: async (rows) => {
-      const out: DbRecord[] = []
-      for (const fields of rows) {
-        seq += 1
-        const id = typeof fields.id === 'string' && fields.id.trim() ? fields.id.trim() : `tpl_${seq}`
-        const rec: DbRecord = {
-          id,
-          title: String(fields.title ?? '自定义模板'),
-          description: String(fields.description ?? ''),
-          builtin: false,
-          baseMode: String(fields.baseMode ?? 'standard'),
-          systemPrompt: String(fields.systemPrompt ?? ''),
-          ...recordBuiltinValues({ createdAt: Date.now(), updatedAt: Date.now() }),
-        }
-        customRows.set(id, rec)
-        out.push(rec)
-      }
-      return out
-    },
-    update: async (id, patch) => {
-      const current = customRows.get(id)
-      if (!current) throw new Error(`unknown template: ${id}`)
-      const next: DbRecord = { ...current, ...patch, id, builtin: false }
-      customRows.set(id, next)
-      return next
-    },
-    remove: async (query) => {
-      const ids = (query.ids ?? []).map(String)
-      for (const id of ids) customRows.delete(id)
-      return ids
-    },
-    actions: [
-      {
-        id: 'duplicate',
-        label: '复制为自定义模板',
-        requiredAction: 'resource:read',
-        run: async (id, _record, args) => {
-          const src = builtins.get(id) ?? customRows.get(id)
-          if (!src) throw new Error(`unknown template: ${id}`)
-          seq += 1
-          const copyId = `tpl_dup_${seq}`
-          const title = typeof args?.title === 'string' && args.title.trim() ? args.title.trim() : `${src.title} 副本`
-          const copy: DbRecord = {
-            id: copyId,
-            title,
-            description: String(src.description ?? ''),
-            builtin: false,
-            baseMode: String(src.baseMode ?? 'standard'),
-            systemPrompt: String(src.systemPrompt ?? ''),
-            ...recordBuiltinValues({ createdAt: Date.now(), updatedAt: Date.now() }),
-          }
-          customRows.set(copyId, copy)
-          return { ok: true, id: copyId, path: `/agent-templates/${copyId}`, title }
-        },
-      },
-      {
-        id: 'delete',
-        label: '删除',
-        when: { builtin: false },
-        requiredAction: 'resource:delete',
-      },
-    ],
-  }
-}
-
 function createMockPluginsCollection(): CollectionSpec {
   const rows = new Map<string, DbRecord>([
     [
@@ -287,7 +182,6 @@ async function setupRbacEnv() {
   const ctx = new Context()
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   db.register(createMockSkillsCollection())
-  db.register(createMockAgentTemplatesCollection())
   db.register(createMockPluginsCollection())
 
   const collabPath = join(dir, 'biu.sqlite')
@@ -324,16 +218,13 @@ async function setupRbacEnv() {
   }
 }
 
-describe('RBAC global read-only semantics for built-in skills and agent templates', () => {
-  test('ordinary member without ownership can list/read/content built-in skills and templates with BIU官方 attribution', async () => {
+describe('RBAC global read-only semantics for built-in skills', () => {
+  test('ordinary member without ownership can list/read/content built-in skills with BIU官方 attribution', async () => {
     const env = await setupRbacEnv()
     try {
       // Ada creates private custom records that Bob must NOT see
       await runWithAccount(env.ada.id, () =>
         env.db.create('/skills', [{ id: 'ada-private-skill', title: 'Ada 私有技能' }], { scope: 'personal' }),
-      )
-      await runWithAccount(env.ada.id, () =>
-        env.db.create('/agent-templates', [{ id: 'ada-private-tpl', title: 'Ada 私有模板' }], { scope: 'personal' }),
       )
 
       // 1. Bob lists /skills -> sees biu-orchestrate only, with BIU官方 attribution & read-only share metadata
@@ -366,32 +257,6 @@ describe('RBAC global read-only semantics for built-in skills and agent template
       // Private skill stays hidden from Bob
       await assert.rejects(() => runWithAccount(env.bob.id, () => env.db.read('/skills/ada-private-skill')), /unknown record/)
 
-      // 2. Bob lists /agent-templates -> sees all 4 built-in templates only, with BIU官方 attribution
-      const tplList = (await runWithAccount(env.bob.id, () => env.db.list('/agent-templates'))) as {
-        items: Array<Record<string, unknown>>
-      }
-      assert.deepEqual(
-        tplList.items.map((r) => r.id).sort(),
-        [...BUILTIN_TEMPLATE_IDS].sort(),
-      )
-      for (const row of tplList.items) {
-        assert.deepEqual(row.createdBy, OFFICIAL_AUTHOR)
-        assert.deepEqual(row.updatedBy, [OFFICIAL_AUTHOR])
-        assert.equal(row.shareScope, '共享')
-        assert.equal(row.shareRole, '查看')
-      }
-
-      for (const id of BUILTIN_TEMPLATE_IDS) {
-        const readRes = (await runWithAccount(env.bob.id, () => env.db.read(`/agent-templates/${id}`))) as {
-          kind: string
-          value: Record<string, unknown>
-        }
-        assert.equal(readRes.kind, 'record')
-        assert.equal(readRes.value.id, id)
-        assert.deepEqual(readRes.value.createdBy, OFFICIAL_AUTHOR)
-        assert.deepEqual(readRes.value.updatedBy, [OFFICIAL_AUTHOR])
-      }
-
       // Scope partitioning matches built-in plugins (shared only)
       const sharedSkills = (await runWithAccount(env.bob.id, () =>
         env.db.list('/skills', { $scope: 'shared' }),
@@ -406,7 +271,7 @@ describe('RBAC global read-only semantics for built-in skills and agent template
     }
   })
 
-  test('ordinary member and workspace owner cannot update, writeContent, or delete built-in skills or templates', async () => {
+  test('ordinary member and workspace owner cannot update, writeContent, or delete built-in skills', async () => {
     const env = await setupRbacEnv()
     try {
       const expect403 = (err: unknown) => {
@@ -444,27 +309,6 @@ describe('RBAC global read-only semantics for built-in skills and agent template
           () => runWithAccount(actorId, () => env.db.action('/skills/biu-orchestrate', 'disable')),
           /action not available/,
         )
-
-        await assert.rejects(
-          () => runWithAccount(actorId, () => env.db.update('/agent-templates/standard', { title: 'Tampered' })),
-          expect403,
-        )
-        await assert.rejects(
-          () => runWithAccount(actorId, () => env.db.writeContent('/agent-templates/standard', 'hacked prompt')),
-          expect403,
-        )
-        await assert.rejects(
-          () => runWithAccount(actorId, () => env.db.remove('/agent-templates/standard')),
-          expect403,
-        )
-        await assert.rejects(
-          () => runWithAccount(actorId, () => env.db.remove('/agent-templates', { ids: ['minimal'], purge: true })),
-          expect403,
-        )
-        await assert.rejects(
-          () => runWithAccount(actorId, () => env.db.action('/agent-templates/plan', 'delete')),
-          expect403,
-        )
       }
 
       // Content remains untouched and nothing entered trash
@@ -474,56 +318,12 @@ describe('RBAC global read-only semantics for built-in skills and agent template
 
       // Even if a stale deleted_at marker exists in record_meta, built-in records never appear in /trash
       await env.db.tags.markDeletedAsync('/skills', 'biu-orchestrate')
-      await env.db.tags.markDeletedAsync('/agent-templates', 'standard')
       const trash = await runWithAccount(env.bob.id, () => env.db.listTrash())
-      assert.equal(trash.items.some((item) => item.id === 'biu-orchestrate' || item.id === 'standard'), false)
+      assert.equal(trash.items.some((item) => item.id === 'biu-orchestrate'), false)
       const listedSkills = (await runWithAccount(env.bob.id, () => env.db.list('/skills'))) as {
         items: Array<Record<string, unknown>>
       }
       assert.equal(listedSkills.items.some((r) => r.id === 'biu-orchestrate'), true)
-    } finally {
-      await env.dispose()
-    }
-  })
-
-  test('ordinary member can duplicate a built-in template into an editable personal custom template', async () => {
-    const env = await setupRbacEnv()
-    try {
-      const actionRes = (await runWithAccount(env.bob.id, () =>
-        env.db.action('/agent-templates/standard', 'duplicate', { title: 'Bob 定制模板' }),
-      )) as { kind: string; result?: { ok: boolean; id: string; path: string; title: string } }
-      assert.equal(actionRes.kind, 'record')
-      assert.equal(actionRes.result?.ok, true)
-      const copyId = String(actionRes.result?.id ?? '')
-      assert.ok(copyId.startsWith('tpl_dup_'))
-
-      // Bob owns the duplicated template: can list, read, update, writeContent, and delete it
-      const bobRead = (await runWithAccount(env.bob.id, () => env.db.read(`/agent-templates/${copyId}`))) as {
-        kind: string
-        value: Record<string, unknown>
-      }
-      assert.equal(bobRead.value.title, 'Bob 定制模板')
-      assert.equal(bobRead.value.builtin, false)
-      assert.equal((bobRead.value.createdBy as { name?: string })?.name, 'Bob')
-
-      const updated = await runWithAccount(env.bob.id, () =>
-        env.db.update(`/agent-templates/${copyId}`, { title: 'Bob 定制模板 v2' }),
-      )
-      assert.equal(updated.value.title, 'Bob 定制模板 v2')
-
-      // Ada cannot see Bob's private duplicated copy
-      await assert.rejects(() => runWithAccount(env.ada.id, () => env.db.read(`/agent-templates/${copyId}`)), /unknown record/)
-
-      // Generic db.duplicate also works on built-in templates
-      const genericDup = await runWithAccount(env.bob.id, () =>
-        env.db.duplicate('/agent-templates/minimal', { scope: 'personal', title: 'Bob 极简副本' }),
-      )
-      assert.equal(genericDup.kind, 'duplicated')
-      assert.equal(genericDup.value.title, 'Bob 极简副本')
-      assert.equal(genericDup.value.builtin, false)
-
-      const removed = await runWithAccount(env.bob.id, () => env.db.remove(`/agent-templates/${copyId}`))
-      assert.deepEqual(removed.ids, [copyId])
     } finally {
       await env.dispose()
     }
@@ -540,15 +340,6 @@ describe('RBAC global read-only semantics for built-in skills and agent template
           ),
         /field not writable: builtin/,
       )
-      await assert.rejects(
-        () =>
-          runWithAccount(env.ada.id, () =>
-            env.db.create('/agent-templates', [{ id: 'spoof-tpl', title: 'Spoof Tpl', builtin: true }], {
-              scope: 'personal',
-            }),
-          ),
-        /field not writable: builtin/,
-      )
       // Legitimate private custom records stay builtin: false and cannot be promoted to builtin: true
       const createdSkill = await runWithAccount(env.ada.id, () =>
         env.db.create('/skills', [{ id: 'ada-legit-skill', title: 'Legit Skill' }], { scope: 'personal' }),
@@ -559,16 +350,6 @@ describe('RBAC global read-only semantics for built-in skills and agent template
         /field not writable: builtin/,
       )
       await assert.rejects(() => runWithAccount(env.bob.id, () => env.db.read('/skills/ada-legit-skill')), /unknown record/)
-
-      const createdTpl = await runWithAccount(env.ada.id, () =>
-        env.db.create('/agent-templates', [{ id: 'ada-legit-tpl', title: 'Legit Tpl' }], { scope: 'personal' }),
-      )
-      assert.equal(createdTpl.items[0]?.value.builtin, false)
-      await assert.rejects(
-        () => runWithAccount(env.ada.id, () => env.db.update('/agent-templates/ada-legit-tpl', { builtin: true })),
-        /field not writable: builtin/,
-      )
-      await assert.rejects(() => runWithAccount(env.bob.id, () => env.db.read('/agent-templates/ada-legit-tpl')), /unknown record/)
 
       // Built-in plugin non-regression: visible with BIU官方 attribution, member cannot update, private plugin isolated
       await runWithAccount(env.ada.id, () => env.db.action('/plugins/ada-private-plug', 'sandbox'))
