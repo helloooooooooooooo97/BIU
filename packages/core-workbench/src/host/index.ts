@@ -23,12 +23,6 @@ export {
   type WorkbenchScopeOverride,
 } from './workbenches-store.ts'
 export {
-  WORKBENCHES_COLLECTION_PATH,
-  workbenchesCollection,
-  workbenchToRecord,
-  type WorkbenchesCollectionHooks,
-} from './workbenches-collection.ts'
-export {
   DEFAULT_WORKBENCH_ACK_TIMEOUT_MS,
   WorkbenchService,
   type AgentClientContextInput,

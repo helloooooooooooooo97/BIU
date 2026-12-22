@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "工作台编排服务、/workbenches 集合与 Agent 工作台工具（workbench_get / workbench_open / workbench_manage）",
+  "description": "工作台编排服务、多工作台持久化与 Agent 工作台工具（workbench_get / workbench_open / workbench_manage）",
   "exports": {
     ".": "./src/host/index.ts",
     "./host": "./src/host/index.ts"
