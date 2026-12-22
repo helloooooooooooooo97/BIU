@@ -4,7 +4,7 @@ import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { SidebarMascot, resolveMascotStatus, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
-import { localizeSessionMascotTitle } from '@biu/types/session'
+import { localizeSessionMascotTitle, type PipelineHandoffMode } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
@@ -155,12 +155,35 @@ export function PipelineTopologyGlyph({ className }: { className?: string }) {
   )
 }
 
+export function PipelineZapGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      fillOpacity="0.22"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'sidebar-pipeline-step-zap shrink-0'}
+    >
+      <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />
+    </svg>
+  )
+}
+
 export interface SessionRowPipelineStepMeta {
   layer: number
   completed: boolean
   blocked: boolean
   prereqCompleted: number
   prereqTotal: number
+  /** 仅下游节点（prereqTotal > 0）区分 manual / auto；缺省按 manual 处理 */
+  handoffMode?: PipelineHandoffMode
+  /** 可选：点击下游节点 step badge 切换 manual ↔ auto */
+  onToggleHandoffMode?: () => void
+  togglingHandoffMode?: boolean
 }
 
 function buildBiuCliCommand(agentId?: string): string {
@@ -285,22 +308,67 @@ export const SessionRow = memo(function SessionRow({
       dancing={dancing}
     />
   )
+  const isDownstreamStep = Boolean(pipelineStep && pipelineStep.prereqTotal > 0)
+  const stepHandoffMode: PipelineHandoffMode | undefined = isDownstreamStep
+    ? (pipelineStep?.handoffMode === 'auto' ? 'auto' : 'manual')
+    : undefined
+  const isAutoStep = stepHandoffMode === 'auto'
+  const pipelineStepTitle = pipelineStep
+    ? isDownstreamStep
+      ? t(isAutoStep ? 'sidebar.pipelineStepLayerAuto' : 'sidebar.pipelineStepLayerManual', {
+          layer: pipelineStep.layer,
+        })
+      : t('sidebar.pipelineStepLayer', { layer: pipelineStep.layer })
+    : ''
+  const pipelineStepClassName = pipelineStep
+    ? `sidebar-pipeline-step-badge${
+        isAutoStep ? ' is-auto' : ''
+      }${
+        pipelineStep.completed
+          ? ' is-completed'
+          : pipelineStep.blocked
+            ? ' is-blocked'
+            : ''
+      }`
+    : ''
+  const pipelineStepContent = pipelineStep ? (
+    <>
+      {isAutoStep ? <PipelineZapGlyph className="sidebar-pipeline-step-zap" /> : null}
+      {pipelineStep.layer}
+    </>
+  ) : null
   const pipelineStepBadge =
     pipelineStep && !iconRail ? (
-      <span
-        className={`sidebar-pipeline-step-badge${
-          pipelineStep.completed
-            ? ' is-completed'
-            : pipelineStep.blocked
-              ? ' is-blocked'
-              : ''
-        }`}
-        data-testid="sidebar-pipeline-step-badge"
-        data-pipeline-layer={pipelineStep.layer}
-        title={t('sidebar.pipelineStepLayer', { layer: pipelineStep.layer })}
-      >
-        {pipelineStep.layer}
-      </span>
+      isDownstreamStep && pipelineStep.onToggleHandoffMode ? (
+        <button
+          type="button"
+          className={pipelineStepClassName}
+          data-testid="sidebar-pipeline-step-badge"
+          data-pipeline-layer={pipelineStep.layer}
+          data-handoff-mode={stepHandoffMode}
+          aria-label={pipelineStepTitle}
+          aria-pressed={isAutoStep}
+          disabled={Boolean(pipelineStep.togglingHandoffMode)}
+          title={pipelineStepTitle}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            pipelineStep.onToggleHandoffMode?.()
+          }}
+        >
+          {pipelineStepContent}
+        </button>
+      ) : (
+        <span
+          className={pipelineStepClassName}
+          data-testid="sidebar-pipeline-step-badge"
+          data-pipeline-layer={pipelineStep.layer}
+          {...(stepHandoffMode ? { 'data-handoff-mode': stepHandoffMode } : {})}
+          title={pipelineStepTitle}
+        >
+          {pipelineStepContent}
+        </span>
+      )
     ) : null
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
@@ -427,6 +495,7 @@ export const SessionRow = memo(function SessionRow({
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
           ...(pipelineStep ? { 'data-pipeline-layer': String(pipelineStep.layer) } : {}),
+          ...(stepHandoffMode ? { 'data-handoff-mode': stepHandoffMode } : {}),
           ...(pipelineStep?.blocked ? { 'data-pipeline-blocked': 'true' } : {}),
           ...(pipelineStep?.completed ? { 'data-pipeline-completed': 'true' } : {}),
         }}

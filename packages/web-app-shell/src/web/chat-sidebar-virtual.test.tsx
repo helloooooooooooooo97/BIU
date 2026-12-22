@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
   pipelineGroupKey,
@@ -12,6 +12,7 @@ import {
   type SessionViewService,
 } from '@biu/web-session-view'
 import { onAppEvent } from '@biu/web-client/app-events'
+import { resetI18nForTesting, setLocalePreference } from '@biu/public-i18n'
 import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { ChatSidebar, resolveSidebarGroupProjectPath } from './chat-sidebar.tsx'
 
@@ -1216,6 +1217,224 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
     offAgent()
     useSidebarCollapseStore.setState({ collapsed: {} })
     window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps completed auto icon, summarizes header tooltip, and toggles via PATCH without switching chat', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  setLocalePreference('zh-CN')
+  const wt = {
+    name: 'pipe-mode-wt',
+    path: '/Users/me/biu/.worktrees/pipe-mode-wt',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'pipe-mode-wt',
+    branch: 'feat/pipe-mode',
+    boundAt: 1,
+  }
+  const sessions: SessionListItem[] = [
+    {
+      id: 'm-1',
+      title: '根节点',
+      eventCount: 2,
+      updatedAt: 500,
+      project: wt,
+      pipelineTitle: '发布流',
+      handoffMode: 'auto', // root must NOT display auto badge/zap even if persisted
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'm-2a',
+      title: '自动已完成',
+      eventCount: 2,
+      updatedAt: 510,
+      project: wt,
+      dependsOn: ['m-1'],
+      handoffMode: 'auto',
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'm-2b',
+      title: '半自动待做',
+      eventCount: 1,
+      updatedAt: 520,
+      project: wt,
+      dependsOn: ['m-1'],
+      handoffMode: 'manual',
+    },
+    {
+      id: 'm-3',
+      title: '自动待前置',
+      eventCount: 1,
+      updatedAt: 530,
+      project: wt,
+      dependsOn: ['m-2a', 'm-2b'],
+      handoffMode: 'auto',
+    },
+  ]
+
+  const state = {
+    sessions,
+    agentId: 'm-1',
+    agentStates: {
+      'm-1': 'idle',
+      'm-2a': 'idle',
+      'm-2b': 'idle',
+      'm-3': 'idle',
+    } as Record<string, AgentActivityState>,
+  }
+  const listeners = new Set<() => void>()
+  const patchCalls: Array<{ url: string; method?: string; body?: unknown }> = []
+  let nextPatchOk = true
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/agents/') && url.endsWith('/config')) {
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      patchCalls.push({ url, method: init?.method, body })
+      if (!nextPatchOk) {
+        return new Response(JSON.stringify({ error: 'failed' }), { status: 500 })
+      }
+      const match = /\/api\/agents\/([^/]+)\/config/.exec(url)
+      const id = match ? decodeURIComponent(match[1]!) : ''
+      state.sessions = state.sessions.map((s) =>
+        s.id === id ? { ...s, handoffMode: body?.handoffMode } : s,
+      )
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  })
+
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    refreshSessions: async () => {
+      for (const fn of listeners) fn()
+    },
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  const openedAgents: Array<Record<string, unknown>> = []
+  const offAgent = onAppEvent('biu:open-agent', (d) => openedAgents.push(d as unknown as Record<string, unknown>))
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="m-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    const pipeEl = view.container.querySelector('[data-testid="sidebar-pipeline-group"]')!
+    assert.ok(pipeEl)
+    const toggleHead = pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')!
+    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 2 自动 · 1 半自动')
+
+    const badgeOf = (id: string) =>
+      pipeEl.querySelector(`[data-biu-id="${id}"] [data-testid="sidebar-pipeline-step-badge"]`)!
+
+    // Root node: no auto styling, no zap icon, non-button span, layer-only tooltip
+    const b1 = badgeOf('m-1')
+    assert.equal(b1.tagName, 'SPAN')
+    assert.equal(b1.classList.contains('is-auto'), false)
+    assert.equal(b1.getAttribute('data-handoff-mode'), null)
+    assert.equal(b1.querySelector('svg.sidebar-pipeline-step-zap'), null)
+    assert.equal(b1.getAttribute('title'), '第 1 层')
+    assert.equal(b1.textContent, '1')
+
+    // Completed auto downstream node: keeps green is-completed AND renders zap icon
+    const b2a = badgeOf('m-2a')
+    assert.equal(b2a.tagName, 'BUTTON')
+    assert.equal(b2a.classList.contains('is-completed'), true)
+    assert.equal(b2a.classList.contains('is-auto'), true)
+    assert.equal(b2a.getAttribute('data-handoff-mode'), 'auto')
+    assert.equal(b2a.getAttribute('aria-pressed'), 'true')
+    assert.ok(b2a.querySelector('svg.sidebar-pipeline-step-zap'))
+    assert.equal(b2a.getAttribute('title'), '第 2 层 · 全自动：上游完成后自动接棒')
+    assert.equal(b2a.textContent, '2')
+
+    // Manual downstream node: neutral pill, no zap icon, manual tooltip
+    const b2b = badgeOf('m-2b')
+    assert.equal(b2b.tagName, 'BUTTON')
+    assert.equal(b2b.classList.contains('is-auto'), false)
+    assert.equal(b2b.getAttribute('data-handoff-mode'), 'manual')
+    assert.equal(b2b.getAttribute('aria-pressed'), 'false')
+    assert.equal(b2b.querySelector('svg.sidebar-pipeline-step-zap'), null)
+    assert.equal(b2b.getAttribute('title'), '第 2 层 · 半自动：上游完成后需确认启动')
+    assert.equal(b2b.textContent, '2')
+
+    // Blocked auto downstream node: keeps is-blocked AND is-auto + zap icon
+    const b3 = badgeOf('m-3')
+    assert.equal(b3.classList.contains('is-blocked'), true)
+    assert.equal(b3.classList.contains('is-auto'), true)
+    assert.ok(b3.querySelector('svg.sidebar-pipeline-step-zap'))
+    assert.equal(b3.getAttribute('title'), '第 3 层 · 全自动：上游完成后自动接棒')
+
+    // Engine icon remains immediately after step badge on every row
+    for (const id of ['m-1', 'm-2a', 'm-2b', 'm-3']) {
+      const row = pipeEl.querySelector(`[data-biu-id="${id}"]`)!
+      const badge = badgeOf(id)
+      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
+      assert.equal(badge.nextElementSibling, engineBtn)
+    }
+
+    // Check en-US tooltips and header summary (en-US namespace is lazy-loaded)
+    await act(async () => {
+      setLocalePreference('en-US')
+    })
+    await waitFor(() => {
+      assert.equal(toggleHead.getAttribute('title'), 'Pipeline 发布流 · 2/4 · 2 auto · 1 manual')
+    })
+    assert.equal(b1.getAttribute('title'), 'Layer 1')
+    assert.equal(b2a.getAttribute('title'), 'Layer 2 · Auto: starts automatically after upstream completes')
+    assert.equal(b2b.getAttribute('title'), 'Layer 2 · Manual: confirm to start after upstream completes')
+
+    // Clicking manual downstream badge toggles to auto via PATCH without switching main chat
+    await act(async () => {
+      setLocalePreference('zh-CN')
+    })
+    await act(async () => {
+      fireEvent.click(b2b)
+    })
+    assert.equal(patchCalls.length, 1)
+    assert.ok(patchCalls[0]!.url.endsWith('/api/agents/m-2b/config'))
+    assert.equal(patchCalls[0]!.method, 'PATCH')
+    assert.deepEqual(patchCalls[0]!.body, { handoffMode: 'auto' })
+    assert.equal(openedAgents.length, 0, 'toggling handoffMode must not switch main chat')
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="m-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(badgeOf('m-2b').classList.contains('is-auto'), true)
+    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 3 自动 · 0 半自动')
+
+    // Failed PATCH rolls back optimistic toggle
+    nextPatchOk = false
+    await act(async () => {
+      fireEvent.click(badgeOf('m-2b'))
+    })
+    assert.equal(patchCalls.length, 2)
+    assert.equal(badgeOf('m-2b').classList.contains('is-auto'), true)
+    assert.equal(toggleHead.getAttribute('title'), '流水线 发布流 · 2/4 · 3 自动 · 0 半自动')
+  } finally {
+    fetchSpy.mockRestore()
+    offAgent()
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+    window.localStorage.removeItem('biu.locale')
   }
 })
 

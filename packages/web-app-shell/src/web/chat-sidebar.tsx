@@ -14,6 +14,8 @@ import {
   subscribeAgentStatuses,
 } from '@biu/web-client/agent-status'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { apiFetch } from '@biu/web-client/api-client'
+import type { PipelineHandoffMode } from '@biu/types/session'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import { useSidebarViewPrefs } from '@biu/biu-ui/sidebar-filter-menu'
@@ -263,6 +265,9 @@ const PipelineStepRow = memo(function PipelineStepRow({
   blocked,
   prereqCompleted,
   prereqTotal,
+  handoffMode,
+  togglingHandoffMode,
+  onToggleHandoffMode,
   onDelete,
   onPin,
   onOpen,
@@ -281,13 +286,33 @@ const PipelineStepRow = memo(function PipelineStepRow({
   blocked: boolean
   prereqCompleted: number
   prereqTotal: number
+  handoffMode?: PipelineHandoffMode
+  togglingHandoffMode?: boolean
+  onToggleHandoffMode?: (nodeId: string, nextMode: PipelineHandoffMode) => void
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
 }) {
+  const handleToggleHandoffMode = useCallback(() => {
+    if (!onToggleHandoffMode) return
+    onToggleHandoffMode(item.id, handoffMode === 'auto' ? 'manual' : 'auto')
+  }, [handoffMode, item.id, onToggleHandoffMode])
   const pipelineStep = useMemo<SessionRowPipelineStepMeta>(
-    () => ({ layer, completed, blocked, prereqCompleted, prereqTotal }),
-    [layer, completed, blocked, prereqCompleted, prereqTotal],
+    () => ({
+      layer,
+      completed,
+      blocked,
+      prereqCompleted,
+      prereqTotal,
+      ...(prereqTotal > 0 ? { handoffMode: handoffMode === 'auto' ? 'auto' : 'manual' } : {}),
+      ...(prereqTotal > 0 && onToggleHandoffMode
+        ? {
+            onToggleHandoffMode: handleToggleHandoffMode,
+            togglingHandoffMode,
+          }
+        : {}),
+    }),
+    [layer, completed, blocked, prereqCompleted, prereqTotal, handoffMode, onToggleHandoffMode, handleToggleHandoffMode, togglingHandoffMode],
   )
   return (
     <SessionRow
@@ -650,14 +675,87 @@ export const ChatSidebar = memo(function ChatSidebar({
     return t('sidebar.statusIdle')
   }
 
+  const [handoffModeOverrides, setHandoffModeOverrides] = useState<Record<string, PipelineHandoffMode>>({})
+  const [togglingModeIds, setTogglingModeIds] = useState<Record<string, boolean>>({})
+  const togglingModeIdsRef = useRef(new Set<string>())
+
+  const togglePipelineHandoffMode = useCallback(
+    (nodeId: string, nextMode: PipelineHandoffMode) => {
+      if (togglingModeIdsRef.current.has(nodeId)) return
+      togglingModeIdsRef.current.add(nodeId)
+      setTogglingModeIds((prev) => ({ ...prev, [nodeId]: true }))
+      setHandoffModeOverrides((prev) => ({ ...prev, [nodeId]: nextMode }))
+      void (async () => {
+        try {
+          const res = await apiFetch(`/api/agents/${encodeURIComponent(nodeId)}/config`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ handoffMode: nextMode }),
+          })
+          if (!res.ok) {
+            setHandoffModeOverrides((prev) => {
+              if (!(nodeId in prev)) return prev
+              const next = { ...prev }
+              delete next[nodeId]
+              return next
+            })
+            return
+          }
+          if (typeof sessionView.refreshSessions === 'function') {
+            await sessionView.refreshSessions({ refresh: true })
+            setHandoffModeOverrides((prev) => {
+              if (!(nodeId in prev)) return prev
+              const next = { ...prev }
+              delete next[nodeId]
+              return next
+            })
+          }
+        } catch {
+          setHandoffModeOverrides((prev) => {
+            if (!(nodeId in prev)) return prev
+            const next = { ...prev }
+            delete next[nodeId]
+            return next
+          })
+        } finally {
+          togglingModeIdsRef.current.delete(nodeId)
+          setTogglingModeIds((prev) => {
+            if (!(nodeId in prev)) return prev
+            const next = { ...prev }
+            delete next[nodeId]
+            return next
+          })
+        }
+      })()
+    },
+    [sessionView],
+  )
+
   const renderPipelineGroup = (pipeline: SessionPipelineGroup, depth: 2 | 3 | 4) => {
     const pCollapsed = Boolean(collapsedProjects[pipeline.key])
     const progress = summarizePipelineProgress(pipeline, agentStates, agentStatusSnapshots)
-    const pTooltip = t('sidebar.pipelineGroupTitle', {
-      title: pipeline.label,
-      completed: progress.completedCount,
-      total: progress.totalCount,
-    })
+    let autoCount = 0
+    let manualCount = 0
+    for (const step of pipeline.steps) {
+      if (step.dependsOn.length === 0) continue
+      const mode = handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'
+      if (mode === 'auto') autoCount += 1
+      else manualCount += 1
+    }
+    const pTooltip =
+      autoCount + manualCount > 0
+        ? t('sidebar.pipelineGroupTitleWithModes', {
+            title: pipeline.label,
+            completed: progress.completedCount,
+            total: progress.totalCount,
+            auto: autoCount,
+            manual: manualCount,
+          })
+        : t('sidebar.pipelineGroupTitle', {
+            title: pipeline.label,
+            completed: progress.completedCount,
+            total: progress.totalCount,
+          })
     const openDagLabel = t('sidebar.pipelineOpenTopology', { title: pipeline.label })
     return (
       <div
@@ -751,6 +849,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                     blocked={Boolean(st?.blocked)}
                     prereqCompleted={st?.prereqCompleted ?? 0}
                     prereqTotal={st?.prereqTotal ?? step.dependsOn.length}
+                    handoffMode={handoffModeOverrides[step.session.id] ?? step.session.handoffMode ?? 'manual'}
+                    togglingHandoffMode={Boolean(togglingModeIds[step.session.id])}
+                    onToggleHandoffMode={togglePipelineHandoffMode}
                     onDelete={deleteChat}
                     onPin={pinChat}
                     onOpen={popover ? openSession : undefined}
