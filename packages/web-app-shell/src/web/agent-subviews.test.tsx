@@ -13,7 +13,7 @@ import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
 import { SessionRow } from './chat-sidebar-session-row.tsx'
-import { ChatHeaderMoreMenu, ChatHeaderTrajectoryButton } from './chat-session-title.tsx'
+import { ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { registerShellDataBridge } from './data-bridge.ts'
 import { Workbench } from './workbench.tsx'
 
@@ -58,7 +58,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('agent sidebar keeps single-line rows and moves trajectory button to chat header', () => {
+function openMoreMenu(view: ReturnType<typeof render>) {
+  const trigger = view.getByTestId('chat-header-more')
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+}
+
+describe('agent sidebar keeps single-line rows and moves trajectory action into the more menu', () => {
   it('does not render nested trajectory sub-rows or fold chevrons under agent rows', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
     const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
@@ -110,7 +115,7 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
     assert.equal(parentRow?.getAttribute('data-biu-path'), '/agents/s-1')
   })
 
-  it('hides the header trajectory button when no agent is selected', () => {
+  it('hides the trajectory item in the more menu when no agent is selected', async () => {
     const state = { sessions: [], agentId: null as string | null }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
@@ -119,12 +124,23 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
     } as unknown as SessionViewService
 
     const view = render(
-      <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />,
+      <ChatHeaderMoreMenu
+        useSessionView={useSessionView}
+        sessionView={sessionView}
+        localOnly={false}
+        onStartRename={() => undefined}
+        onOpenConfig={() => undefined}
+      />,
     )
-    assert.equal(view.queryByTestId('chat-header-trajectory'), null)
+    openMoreMenu(view)
+    await waitFor(() => {
+      assert.ok(view.getByTestId('chat-header-more-menu'))
+    })
+    assert.equal(view.queryByTestId('chat-more-trajectory'), null)
+    assert.ok(view.getByTestId('chat-more-config'))
   })
 
-  it('renders the header trajectory button and clicking it expands workbench and focuses the trajectory tab', () => {
+  it('renders the trajectory item in the more menu bottom group and clicking it closes the menu, expands workbench, and focuses trajectory', async () => {
     const state = { sessions: [makeSession('s-1', '研发助手')], agentId: 's-1' }
     const ensureTrajectory = vi.fn(async () => undefined)
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
@@ -142,16 +158,36 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
     })
     try {
       const view = render(
-        <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />,
+        <ChatHeaderMoreMenu
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          localOnly={false}
+          onStartRename={() => undefined}
+          onOpenConfig={() => undefined}
+        />,
       )
-      const btn = view.getByTestId('chat-header-trajectory')
-      assert.equal(btn.classList.contains('chat-view-header-expand'), true)
-      assert.equal(btn.getAttribute('title'), '轨迹')
-      assert.equal(btn.getAttribute('aria-label'), '轨迹')
-      assert.ok(btn.querySelector('svg'))
+      assert.equal(view.queryByTestId('chat-header-trajectory'), null)
 
-      fireEvent.click(btn)
+      openMoreMenu(view)
+      const menu = await view.findByTestId('chat-header-more-menu')
+      const item = view.getByTestId('chat-more-trajectory')
+      const shareItem = view.getByTestId('chat-more-share')
+      const configItem = view.getByTestId('chat-more-config')
+      const sep = menu.querySelector('.inspector-tab-context-sep')
+      assert.ok(sep)
+      assert.equal(item.classList.contains('inspector-tab-context-item'), true)
+      assert.equal(item.textContent?.trim(), '轨迹')
+      assert.ok(item.querySelector('svg'))
+      const children = [...menu.children]
+      assert.ok(children.indexOf(sep) < children.indexOf(item))
+      assert.ok(children.indexOf(item) < children.indexOf(shareItem))
+      assert.ok(children.indexOf(shareItem) < children.indexOf(configItem))
 
+      fireEvent.click(item)
+
+      await waitFor(() => {
+        assert.equal(view.queryByTestId('chat-header-more-menu'), null)
+      })
       assert.equal(ensureTrajectory.mock.calls.length, 1)
       assert.deepEqual(events, [
         { type: 'biu:workbench-open', detail: null },
@@ -163,15 +199,15 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
     }
   })
 
-  it('places the trajectory button in the chat header right toolbar next to the more menu', () => {
+  it('removes the standalone trajectory button from the chat header right toolbar', () => {
     const shellSource = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
     const match = shellSource.match(/<div className="chat-view-header-right">([\s\S]*?)<\/div>/)
     assert.ok(match, 'expected chat-view-header-right toolbar')
-    assert.match(match[1]!, /<ChatHeaderTrajectoryButton\b/)
+    assert.doesNotMatch(match[1]!, /<ChatHeaderTrajectoryButton\b/)
     assert.match(match[1]!, /<ChatHeaderMoreMenu\b/)
   })
 
-  it('opens a collapsed Workbench and activates the trajectory tab when clicking the header button', async () => {
+  it('opens a collapsed Workbench and activates the trajectory tab when clicking trajectory in the more menu', async () => {
     const ctx = new Context()
     await ctx.plugin(slots)
     ctx.slots.fill('root', () => null, {
@@ -224,7 +260,13 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
       }, [])
       return (
         <>
-          <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />
+          <ChatHeaderMoreMenu
+            useSessionView={useSessionView}
+            sessionView={sessionView}
+            localOnly={false}
+            onStartRename={() => undefined}
+            onOpenConfig={() => undefined}
+          />
           <Workbench
             open={open}
             width={520}
@@ -245,13 +287,16 @@ describe('agent sidebar keeps single-line rows and moves trajectory button to ch
       'workbench starts collapsed',
     )
 
+    openMoreMenu(view)
+    const trajectoryItem = await view.findByTestId('chat-more-trajectory')
     await act(async () => {
-      fireEvent.click(view.getByTestId('chat-header-trajectory'))
+      fireEvent.click(trajectoryItem)
     })
 
     assert.equal(openFired, 1)
     assert.ok(ensureTrajectory.mock.calls.length >= 1)
     await waitFor(() => {
+      assert.equal(view.queryByTestId('chat-header-more-menu'), null)
       assert.equal(view.getByTestId('session-inspector').classList.contains('is-closed'), false)
       const pane = view.getByTestId('inspector-trajectory')
       assert.equal(pane.classList.contains('is-active'), true)

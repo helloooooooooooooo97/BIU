@@ -665,35 +665,6 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
   )
 })
 
-export const ChatHeaderTrajectoryButton = memo(function ChatHeaderTrajectoryButton({
-  useSessionView,
-  sessionView,
-}: {
-  useSessionView: ReturnType<typeof bindSessionView>
-  sessionView: SessionViewService
-}) {
-  const t = useT('shell')
-  const sessionSource = sessionView ?? useSessionView
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  if (!agentId) return null
-  return (
-    <button
-      type="button"
-      className="chat-view-header-expand"
-      title={t('shell.trajectory')}
-      aria-label={t('shell.trajectory')}
-      data-testid="chat-header-trajectory"
-      onClick={() => {
-        void sessionView.ensureTrajectory()
-        emitAppEvent('biu:workbench-open')
-        emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
-      }}
-    >
-      <MapIcon {...chromeIcon} />
-    </button>
-  )
-})
-
 export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   useSessionView,
   sessionView,
@@ -728,6 +699,13 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
       () => undefined,
       () => setNaming(false),
     )
+  }
+
+  const handleOpenTrajectory = () => {
+    if (!agentId) return
+    void sessionView.ensureTrajectory()
+    emitAppEvent('biu:workbench-open')
+    emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
   }
 
   return (
@@ -789,6 +767,14 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                   <span>{t('sessionTitle.nameAria')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="inspector-tab-context-sep" />
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-trajectory"
+                  onSelect={() => handleOpenTrajectory()}
+                >
+                  <MapIcon className="size-3.5" aria-hidden />
+                  <span>{t('shell.trajectory')}</span>
+                </DropdownMenu.Item>
                 <DropdownMenu.Item
                   className="inspector-tab-context-item"
                   data-testid="chat-more-share"
