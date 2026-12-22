@@ -47,6 +47,7 @@ import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { ShellDataService } from './data-bridge.ts'
 import { chromeIcon } from './chrome-icon.ts'
 import { ChatDockStack, ChatStage } from '@biu/biu-ui/chat-pane'
+import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
 import {
   PluginModuleStage,
   ShellChannelStagePane,
@@ -78,7 +79,6 @@ import {
   ChevronDoubleRightIcon,
   ArrowsPointingOutIcon,
   MinusIcon,
-  MapIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 
@@ -479,7 +479,7 @@ function Shell(props: SlotProps) {
               className="inline-flex min-w-0 items-center gap-1.5 px-1 text-[13.5px] font-semibold text-(--biu-color-text)"
               data-testid="agent-view-crumb"
             >
-              <MapIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
+              <TimelineGanttIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
               <span className="truncate">{t('shell.trajectory')}</span>
             </span>
           </nav>

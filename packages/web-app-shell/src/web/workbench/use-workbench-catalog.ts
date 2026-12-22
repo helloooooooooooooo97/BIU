@@ -58,6 +58,7 @@ export function useWorkbenchExtraTabs(params: {
           label: resolvedLabel,
           Icon: extra.tabIcon as ComponentType<{ className?: string }> | undefined,
           iconName: typeof extra.tabIconName === 'string' ? extra.tabIconName : '',
+          leadingMascot: Boolean(extra.tabLeadingMascot) || id === 'trajectory',
           description: resolvedDesc,
           Tab: extra.Tab as ComponentType<Record<string, unknown>> | undefined,
           ensureTrajectory: Boolean(extra.ensureTrajectory),
@@ -95,6 +96,7 @@ function sameTabMeta(a: WorkbenchTabMeta, b: WorkbenchTabMeta): boolean {
     a.label === b.label &&
     a.Icon === b.Icon &&
     a.iconName === b.iconName &&
+    Boolean(a.leadingMascot) === Boolean(b.leadingMascot) &&
     a.description === b.description &&
     a.Tab === b.Tab &&
     a.ensureTrajectory === b.ensureTrajectory &&

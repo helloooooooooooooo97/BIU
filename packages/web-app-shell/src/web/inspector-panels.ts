@@ -31,6 +31,7 @@ const INSPECTOR_VIEW_OMIT = new Set([
   'tabLabel',
   'tabIcon',
   'tabIconName',
+  'tabLeadingMascot',
   'tabDescription',
   'inspectorPinned',
   'Tab',

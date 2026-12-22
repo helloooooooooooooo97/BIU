@@ -14,13 +14,13 @@ import {
   ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
-  MapIcon,
   PencilIcon,
   PlusIcon,
   ShareIcon,
   SparklesIcon,
 } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
+import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
@@ -792,7 +792,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                   data-testid="chat-more-trajectory"
                   onSelect={() => handleOpenTrajectory()}
                 >
-                  <MapIcon className="size-3.5" aria-hidden />
+                  <TimelineGanttIcon className="size-3.5" aria-hidden />
                   <span>{t('shell.trajectory')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Item

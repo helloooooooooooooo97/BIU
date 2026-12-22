@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./acp-cli-icon": "./src/acp-cli-icon.tsx",
+    "./timeline-icon": "./src/timeline-icon.tsx",
     "./ai-avatar": "./src/ai-avatar.tsx",
     "./workspace-avatar": "./src/workspace-avatar.tsx",
     "./bool-box": "./src/bool-box.tsx",

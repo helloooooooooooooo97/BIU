@@ -1228,3 +1228,108 @@ test('Agent-bound terminal tabs disable duplicate & split-duplicate (keeping spl
   emitAppEvent('biu:inspector-caption', { id: 'terminal::agent-ag1', label: '' })
   emitAppEvent('biu:inspector-caption', { id: 'terminal::plain-1', label: '' })
 })
+
+
+test('Workbench trajectory tab renders bound agent mascot first, then timeline icon, then label, and degrades gracefully without mascot', async () => {
+  const { TimelineGanttIcon } = await import('@biu/biu-ui/timeline-icon')
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', () => <div data-testid="mock-traj-pane">Trajectory</div>, {
+    key: 'trajectory',
+    props: () => ({
+      tabId: 'trajectory',
+      tabLabel: '轨迹',
+      tabIcon: TimelineGanttIcon,
+      tabLeadingMascot: true,
+      requiresSession: false,
+    }),
+  })
+
+  const listeners = new Set<() => void>()
+  let state: {
+    agentId: string | null
+    sessions: Array<{ id: string; title: string; updatedAt: number; mascot?: { shape: string; color: string; eye?: number } }>
+    busyAgents: Record<string, boolean>
+    focusCallId: null
+    inspectorReady: boolean
+    sessionInspector: undefined
+  } = {
+    agentId: 'agent-traj-1',
+    sessions: [
+      {
+        id: 'agent-traj-1',
+        title: '调试代理',
+        updatedAt: Date.now(),
+        mascot: { shape: 'gem', color: 'mint', eye: 1 },
+      },
+    ],
+    busyAgents: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: undefined,
+  }
+  const sessionView = {
+    get: () => state,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    patchInspector: async () => undefined,
+    ensureTrajectory: async () => undefined,
+    releaseTrajectory: () => undefined,
+    clearInspectCall: () => undefined,
+  }
+  const useSessionView = <T,>(selector: (s: typeof state) => T): T => selector(state)
+  const setState = (patch: Partial<typeof state>) => {
+    state = { ...state, ...patch }
+    for (const fn of listeners) fn()
+  }
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'trajectory' })
+  })
+
+  const tab = await view.findByTestId('inspector-tab-trajectory')
+  const mascot = tab.querySelector('.sidebar-mascot')
+  const timelineIcon = tab.querySelector('svg[data-icon="trajectory-timeline"]')
+  const label = tab.querySelector('.inspector-tab-label')
+
+  expect(mascot).not.toBeNull()
+  expect(timelineIcon).not.toBeNull()
+  expect(label?.textContent).toBe('轨迹')
+
+  // Verify strict DOM order: mascot -> timeline icon -> label
+  expect(Boolean(mascot!.compareDocumentPosition(timelineIcon!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  expect(Boolean(timelineIcon!.compareDocumentPosition(label!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+  // Graceful degradation when no agent is bound: no mascot, timeline icon + label remain
+  act(() => {
+    setState({ agentId: null, sessions: [] })
+  })
+  await waitFor(() => {
+    const degradedTab = view.getByTestId('inspector-tab-trajectory')
+    expect(degradedTab.querySelector('.sidebar-mascot')).toBeNull()
+    expect(degradedTab.querySelector('svg[data-icon="trajectory-timeline"]')).not.toBeNull()
+    expect(degradedTab.querySelector('.inspector-tab-label')?.textContent).toBe('轨迹')
+  })
+})
