@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import {
@@ -104,6 +106,51 @@ test('SidebarFilterMenu updates localStorage-backed prefs and resets cleanly', (
   fireEvent.click(remounted.getByTestId('demo-filter-trigger'))
   fireEvent.click(remounted.getByTestId('demo-filter-reset'))
   assert.equal(remounted.getByTestId('demo-filter-trigger').getAttribute('data-active'), 'false')
+})
+
+test('SidebarFilterMenu uses global popover classes and design tokens', () => {
+  const view = render(<DemoHarness />)
+  fireEvent.click(view.getByTestId('demo-filter-trigger'))
+
+  const popover = view.getByTestId('demo-filter-popover')
+  assert.ok(popover.classList.contains('sidebar-filter-menu'))
+  assert.equal(popover.className.includes('backdrop-blur'), false)
+  assert.equal(popover.className.includes('bg-(--biu-color-bg-elevated)'), false)
+
+  const statusRow = view.getByTestId('demo-filter-row-status')
+  assert.ok(statusRow.classList.contains('sidebar-filter-menu-item'))
+  fireEvent.click(statusRow)
+  assert.ok(statusRow.classList.contains('is-expanded'))
+
+  const selectedOpt = view.getByTestId('demo-filter-opt-status-all')
+  assert.ok(selectedOpt.classList.contains('sidebar-filter-menu-item'))
+  assert.ok(selectedOpt.classList.contains('is-active'))
+  assert.equal(selectedOpt.className.includes('bg-(--biu-color-bg-elevated)'), false)
+  assert.ok(selectedOpt.closest('.sidebar-filter-menu-sublist'))
+  assert.ok(popover.querySelector('.sidebar-filter-menu-sep'))
+  assert.ok(popover.querySelector('.sidebar-filter-menu-head'))
+  assert.ok(view.getByTestId('demo-filter-reset').classList.contains('sidebar-filter-menu-reset'))
+
+  const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../web/sidebar.css'), 'utf8')
+  assert.match(
+    sidebarCss,
+    /\.sidebar-filter-menu\s*\{[^}]*--biu-color-bg-hover:\s*var\(--biu-color-bg-popover-hover\)[^}]*padding:\s*var\(--biu-pad-flyout\)[^}]*border:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border-popover\)[^}]*border-radius:\s*var\(--biu-radius-popover\)[^}]*background:\s*var\(--biu-color-bg-popover\)[^}]*box-shadow:\s*var\(--biu-shadow-popover\)/s,
+  )
+  assert.match(
+    sidebarCss,
+    /\.sidebar-filter-menu-item\s*\{[^}]*padding:\s*var\(--biu-pad-flyout-item\)[^}]*border-radius:\s*var\(--biu-radius-md\)[^}]*font-size:\s*var\(--biu-font-size-4\)[^}]*font-weight:\s*var\(--biu-font-weight-medium\)[^}]*line-height:\s*1\.4/s,
+  )
+  assert.match(
+    sidebarCss,
+    /\.sidebar-filter-menu-item svg\s*\{[^}]*width:\s*16px[^}]*height:\s*16px/s,
+  )
+  assert.match(
+    sidebarCss,
+    /\.sidebar-filter-menu-sep\s*\{[^}]*background:\s*var\(--biu-color-divider-popover\)/s,
+  )
+
+  const styleCss = readFileSync(resolve(import.meta.dirname, '../../../web/style.css'), 'utf8')
+  assert.match(styleCss, /\.sidebar-row-menu,\s*\.sidebar-filter-menu,/)
 })
 
 test('timeBucketForTimestamp classifies timestamps into today / week / month / older', () => {

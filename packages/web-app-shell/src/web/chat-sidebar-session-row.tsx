@@ -578,6 +578,7 @@ export const AgentSectionActions = memo(function AgentSectionActions({
             defaultValue: 'all',
             options: [
               { value: 'all', label: t('sidebar.statusAll') },
+              { value: 'nonIdle', label: t('sidebar.statusNonIdle') },
               { value: 'busy', label: t('sidebar.statusBusy') },
               { value: 'idle', label: t('sidebar.statusIdle') },
             ],

@@ -1316,3 +1316,98 @@ test('ChatSidebar direct-renders small grouped lists without attaching redundant
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
 })
+
+test('status filter offers 非空闲 option between 全部 and 运行中, keeping waiting/working/error/review and updating group counts', async () => {
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+  const proj = { name: 'biu', path: '/repo/biu', boundAt: 1 }
+  const sessions: SessionListItem[] = [
+    { id: 's-wait', title: '等待审批', eventCount: 1, updatedAt: 600, project: proj },
+    { id: 's-work', title: '正在执行', eventCount: 1, updatedAt: 500, project: proj },
+    { id: 's-err', title: '执行出错', eventCount: 1, updatedAt: 400, project: proj },
+    { id: 's-rev', title: '等待查看', eventCount: 1, updatedAt: 300, project: proj },
+    { id: 's-idle', title: '空闲代理', eventCount: 1, updatedAt: 200, project: proj },
+    { id: 's-none', title: '默认空闲', eventCount: 1, updatedAt: 100, project: proj },
+  ]
+  const agentStates: Record<string, AgentActivityState> = {
+    's-wait': 'waiting',
+    's-work': 'working',
+    's-err': 'error',
+    's-rev': 'review',
+    's-idle': 'idle',
+  }
+  const state = {
+    sessions,
+    agentId: 's-work',
+    agentStates,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-work" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-trigger'))
+    })
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-row-status'))
+    })
+
+    const optIds = ['all', 'nonIdle', 'busy', 'idle']
+    const optLabels = optIds.map(
+      (id) => view.getByTestId(`sidebar-agents-filter-opt-status-${id}`).textContent?.trim(),
+    )
+    assert.deepEqual(optLabels, ['全部', '非空闲', '运行中', '空闲'])
+
+    // Verify option DOM order matches 全部 / 非空闲 / 运行中 / 空闲
+    const sublist = view.getByTestId('sidebar-agents-filter-opt-status-all').parentElement!
+    assert.deepEqual(
+      Array.from(sublist.children).map((el) => el.getAttribute('data-testid')),
+      optIds.map((id) => `sidebar-agents-filter-opt-status-${id}`),
+    )
+
+    // Initially all 6 sessions are visible in the project group
+    const groupCount = () =>
+      view.container.querySelector('.sidebar-group-head .sidebar-chat-count-num')?.textContent
+    assert.equal(groupCount(), '6')
+
+    // Selecting 非空闲 keeps waiting, working, error, review and hides idle / undefined
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-opt-status-nonIdle'))
+    })
+    assert.ok(view.queryByText('等待审批'))
+    assert.ok(view.queryByText('正在执行'))
+    assert.ok(view.queryByText('执行出错'))
+    assert.ok(view.queryByText('等待查看'))
+    assert.equal(view.queryByText('空闲代理'), null)
+    assert.equal(view.queryByText('默认空闲'), null)
+    assert.equal(groupCount(), '4')
+
+    // Switching to 运行中 narrows to working + waiting (existing busy behavior)
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-opt-status-busy'))
+    })
+    assert.ok(view.queryByText('等待审批'))
+    assert.ok(view.queryByText('正在执行'))
+    assert.equal(view.queryByText('执行出错'), null)
+    assert.equal(view.queryByText('等待查看'), null)
+    assert.equal(view.queryByText('空闲代理'), null)
+    assert.equal(groupCount(), '2')
+  } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
