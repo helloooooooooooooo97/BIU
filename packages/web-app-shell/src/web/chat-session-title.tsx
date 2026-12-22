@@ -13,6 +13,7 @@ import {
   ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
+  MapIcon,
   PencilIcon,
   PlusIcon,
   ShareIcon,
@@ -661,6 +662,35 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
           )
         : null}
     </nav>
+  )
+})
+
+export const ChatHeaderTrajectoryButton = memo(function ChatHeaderTrajectoryButton({
+  useSessionView,
+  sessionView,
+}: {
+  useSessionView: ReturnType<typeof bindSessionView>
+  sessionView: SessionViewService
+}) {
+  const t = useT('shell')
+  const sessionSource = sessionView ?? useSessionView
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  if (!agentId) return null
+  return (
+    <button
+      type="button"
+      className="chat-view-header-expand"
+      title={t('shell.trajectory')}
+      aria-label={t('shell.trajectory')}
+      data-testid="chat-header-trajectory"
+      onClick={() => {
+        void sessionView.ensureTrajectory()
+        emitAppEvent('biu:workbench-open')
+        emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
+      }}
+    >
+      <MapIcon {...chromeIcon} />
+    </button>
   )
 })
 

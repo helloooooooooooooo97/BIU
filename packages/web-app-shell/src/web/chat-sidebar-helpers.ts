@@ -19,7 +19,6 @@ import {
 } from '@biu/web-session-view'
 
 export type ChatMemberInfo = { id: string; name: string; avatar?: string }
-export type AgentSubView = '' | 'trajectory'
 
 export type AgentSidebarPrefs = {
   groupBy: string

@@ -195,7 +195,6 @@ export function useShellEventBridges({
   project,
   targetAgentHref,
   locationPathname,
-  locationSearch,
   navigate,
   sessionView,
   projectView,
@@ -211,7 +210,6 @@ export function useShellEventBridges({
   project: Parameters<ProjectViewService['attachSession']>[1]
   targetAgentHref: string
   locationPathname: string
-  locationSearch: string
   navigate: NavigateFunction
   sessionView: SessionViewService
   projectView: ProjectViewService
@@ -224,17 +222,15 @@ export function useShellEventBridges({
     void sessionView.ensureTrajectory()
   }, [activeAgentView, activeModule, agentId, routeChannelId, sessionView])
 
-  // 工具检查：在当前 Agent 主区原地切入轨迹视图
+  // 工具检查：在右侧工作台展开并聚焦当前 Agent 的轨迹标签页（不顶掉主聊天区）
   useEffect(() => {
     if (!focusCallId) return
     const targetId = routeAgentId || agentId
     if (!targetId) return
     void sessionView.ensureTrajectory()
-    const targetUrl = `${sessionAppPath(targetId)}?view=trajectory`
-    if (`${locationPathname}${locationSearch}` !== targetUrl) {
-      navigate(targetUrl)
-    }
-  }, [agentId, focusCallId, locationPathname, locationSearch, navigate, routeAgentId, sessionView])
+    emitAppEvent('biu:workbench-open')
+    emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
+  }, [agentId, focusCallId, routeAgentId, sessionView])
 
   // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将主区切到代理会话并展开聊天框
   useEffect(() => {

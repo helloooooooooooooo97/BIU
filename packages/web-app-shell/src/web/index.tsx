@@ -40,7 +40,7 @@ import {
   useAppModulesValue,
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
-import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
+import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu, ChatHeaderTrajectoryButton } from './chat-session-title.tsx'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { AuthGate } from './shell-auth-gate.tsx'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
@@ -354,7 +354,6 @@ function Shell(props: SlotProps) {
     project,
     targetAgentHref,
     locationPathname: location.pathname,
-    locationSearch: location.search,
     navigate,
     sessionView,
     projectView,
@@ -495,6 +494,7 @@ function Shell(props: SlotProps) {
         )}
       </div>
       <div className="chat-view-header-right">
+        <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />
         <ChatHeaderMoreMenu
           useSessionView={useSessionView}
           sessionView={sessionView}
