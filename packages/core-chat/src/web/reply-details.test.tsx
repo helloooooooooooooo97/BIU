@@ -64,6 +64,106 @@ describe('splitReplyForDisplay', () => {
   })
 })
 
+function acpSingleStepReply(streaming = false): Extract<ChatNode, { kind: 'reply' }> {
+  return {
+    id: 'r-acp-single',
+    kind: 'reply',
+    copyText: 'done',
+    durationMs: 2500,
+    stepCount: 1,
+    turn: 262,
+    streaming,
+    finished: !streaming,
+    steps: [
+      { step: 0, inputTokens: 8900, outputTokens: 2500, toolCount: 1, messageChars: 1800, durationMs: 2500 },
+    ],
+    parts: [
+      {
+        id: 't-acp-1',
+        kind: 'tool',
+        name: 'read_file',
+        callId: 'c-acp-1',
+        arguments: '{}',
+        step: 0,
+        result: { ok: true, detail: 'ok' },
+      },
+      { id: 'think-acp-1', kind: 'think', text: 'checking file', step: 0 },
+      { id: 'a-acp-final', kind: 'assistant', text: 'done', step: 0 },
+    ],
+  }
+}
+
+describe('ACP step-bar visibility', () => {
+  it('hides .chat-step-bar for ACP single-step turns and starts details directly with tool/think parts', () => {
+    const nodes: ChatNode[] = [{ id: 'u-acp', kind: 'user', text: 'check it' }, acpSingleStepReply()]
+    const { container } = render(
+      <ChatNodeList nodes={nodes} runtime="acp" onInspect={() => {}} onFork={async () => {}} />,
+    )
+
+    fireEvent.click(screen.getByTestId('details-toggle'))
+    const details = screen.getByTestId('reply-details')
+    expect(container.querySelectorAll('.chat-step-bar')).toHaveLength(0)
+    expect(details.firstElementChild?.classList.contains('tool-call')).toBe(true)
+    expect(screen.getByText('read_file')).toBeTruthy()
+    expect(screen.getByText('checking file')).toBeTruthy()
+  })
+
+  it('hides .chat-step-bar while streaming an ACP single-step turn and resolves runtime from sessions list', () => {
+    const nodes: ChatNode[] = [{ id: 'u-acp-live', kind: 'user', text: 'go' }, acpSingleStepReply(true)]
+    const { container } = render(
+      <ChatNodeList
+        nodes={nodes}
+        agentId="agent-acp-1"
+        sessions={[{ id: 'agent-acp-1', title: 'ACP', eventCount: 1, updatedAt: 1, runtime: 'acp' }]}
+        onInspect={() => {}}
+        onFork={async () => {}}
+      />,
+    )
+
+    expect(container.querySelectorAll('.chat-step-bar')).toHaveLength(0)
+    expect(screen.getByText('read_file')).toBeTruthy()
+  })
+
+  it('renders .chat-step-bar for native single-step, unspecified runtime, and ACP multi-step turns', () => {
+    // native single-step
+    const nativeSingle = render(
+      <ChatNodeList
+        nodes={[{ id: 'u-n', kind: 'user', text: 'go' }, acpSingleStepReply()]}
+        runtime="native"
+        onInspect={() => {}}
+        onFork={async () => {}}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('details-toggle'))
+    expect(nativeSingle.container.querySelectorAll('.chat-step-bar').length).toBeGreaterThan(0)
+    cleanup()
+
+    // unspecified runtime (legacy session without runtime field) preserves native multi-step bars
+    const legacyMulti = render(
+      <ChatNodeList
+        nodes={[{ id: 'u-old', kind: 'user', text: 'go' }, loopReply()]}
+        onInspect={() => {}}
+        onFork={async () => {}}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('details-toggle'))
+    expect(legacyMulti.container.querySelectorAll('.chat-step-bar')).toHaveLength(2)
+    cleanup()
+
+    // ACP real multi-step still renders .chat-step-bar
+    const acpMulti = render(
+      <ChatNodeList
+        nodes={[{ id: 'u-acp-multi', kind: 'user', text: 'go' }, loopReply()]}
+        runtime="acp"
+        onInspect={() => {}}
+        onFork={async () => {}}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('details-toggle'))
+    expect(acpMulti.container.querySelectorAll('.chat-step-bar')).toHaveLength(2)
+  })
+})
+
 describe('Details collapse UI', () => {
   it('defaults to final message only; Details expands tools/steps', () => {
     const nodes: ChatNode[] = [{ id: 'u-1', kind: 'user', text: 'do the thing' }, loopReply()]

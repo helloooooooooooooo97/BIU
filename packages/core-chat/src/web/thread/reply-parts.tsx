@@ -10,6 +10,7 @@ import {
   Square3Stack3DIcon,
   WrenchScrewdriverIcon,
 } from '@heroicons/react/16/solid'
+import type { SessionRuntime } from '@biu/types/session'
 import {
   formatTokens,
   type ChatNode,
@@ -32,6 +33,25 @@ import { UsageInline } from '../usage-inline.tsx'
 
 function stepLabel(step: number) {
   return `Step ${step + 1}`
+}
+
+/**
+ * ACP 模式下 runner 会为单回合包一层合成 step: 0，若无真实多步则隐藏重复的 .chat-step-bar。
+ * native 及未显式标记 runtime 的老会话保持原样渲染。
+ */
+export function shouldShowStepBars(
+  node: Extract<ChatNode, { kind: 'reply' }>,
+  runtime?: SessionRuntime,
+): boolean {
+  if (runtime !== 'acp') return true
+  if ((node.steps?.length ?? 0) > 1 || (node.stepCount ?? 0) > 1) return true
+  const distinctSteps = new Set<number>()
+  for (const part of node.parts) {
+    if (part.step == null) continue
+    distinctSteps.add(part.step)
+    if (distinctSteps.size > 1) return true
+  }
+  return false
 }
 
 const StepBar = memo(function StepBar({ stat, replyId }: { stat: ChatStepStat; replyId: string }) {
@@ -177,20 +197,30 @@ export const ReplyParts = memo(function ReplyParts({
   node,
   onInspect,
   expanded,
+  runtime,
 }: {
   node: Extract<ChatNode, { kind: 'reply' }>
   onInspect: (callId: string) => void
   /** true：展开渲染 Details；false：条件卸载折叠中的思考/工具节点，避免挂载上千隐藏 DOM */
   expanded: boolean
+  runtime?: SessionRuntime
 }) {
   const stepMap = useMemo(() => new Map((node.steps ?? []).map((item) => [item.step, item])), [node.steps])
   const streaming = Boolean(node.streaming)
   const split = useMemo(() => (streaming ? null : splitReplyForDisplay(node)), [node, streaming])
+  const allowStepBars = useMemo(() => shouldShowStepBars(node, runtime), [node, runtime])
 
   // 流式中结构还在变，整段展开渲染
   if (streaming || !split) {
     return (
-      <ReplyPartList parts={node.parts} stepMap={stepMap} onInspect={onInspect} showSteps replyId={node.id} streaming={streaming} />
+      <ReplyPartList
+        parts={node.parts}
+        stepMap={stepMap}
+        onInspect={onInspect}
+        showSteps={allowStepBars}
+        replyId={node.id}
+        streaming={streaming}
+      />
     )
   }
 
@@ -207,7 +237,7 @@ export const ReplyParts = memo(function ReplyParts({
             parts={detailParts}
             stepMap={stepMap}
             onInspect={onInspect}
-            showSteps
+            showSteps={allowStepBars}
             replyId={node.id}
             streaming={streaming}
           />
@@ -218,7 +248,7 @@ export const ReplyParts = memo(function ReplyParts({
         parts={finalParts}
         stepMap={stepMap}
         onInspect={onInspect}
-        showSteps={expanded}
+        showSteps={expanded && allowStepBars}
         replyId={node.id}
         streaming={streaming}
       />
