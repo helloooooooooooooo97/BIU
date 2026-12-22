@@ -155,6 +155,7 @@ export type HomeFeedSnapshot = {
   recentPages?: RecentPageRow[]
   recentViews?: RecentViewRow[]
   recentNotices?: RecentNoticeRow[]
+  unreadNoticeCount?: number
   agentBanners?: Record<string, RecentCardBanner>
   starredViews?: StarredViewItem[]
   starredRecords?: StarredRecordItem[]

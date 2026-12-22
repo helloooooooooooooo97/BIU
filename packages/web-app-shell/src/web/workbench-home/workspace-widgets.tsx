@@ -11,6 +11,7 @@ import {
 import { RecordIconView } from '@biu/biu-ui'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'
+import { formatUnreadNoticeBadge } from '../notice-open.ts'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { localizeBuiltinViewTitle } from '../inspector-panels.ts'
@@ -205,18 +206,27 @@ export const RecentPagesWidget = memo(function RecentPagesWidget({
  */
 export const ActivityWidget = memo(function ActivityWidget({
   recentNotices,
+  unreadNoticeCount,
   recentViews,
   onOpenNotice,
   onOpenCollection,
 }: {
   recentNotices: RecentNoticeRow[]
+  unreadNoticeCount?: number
   recentViews: RecentViewRow[]
   onOpenNotice: (notice: RecentNoticeRow) => void
   onOpenCollection: (path: string) => void
 }) {
   const { t, locale } = useI18n('shell')
   const [rightCardTab, setRightCardTab] = useState<'notices' | 'views'>('notices')
-  const unreadNoticeCount = useMemo(() => recentNotices.filter((item) => !item.read).length, [recentNotices])
+  const resolvedUnreadNoticeCount = useMemo(
+    () =>
+      typeof unreadNoticeCount === 'number' && Number.isFinite(unreadNoticeCount)
+        ? Math.max(0, Math.floor(unreadNoticeCount))
+        : recentNotices.filter((item) => !item.read).length,
+    [recentNotices, unreadNoticeCount],
+  )
+  const unreadBadge = formatUnreadNoticeBadge(resolvedUnreadNoticeCount)
   const effectiveRightTab =
     rightCardTab === 'notices' && !recentNotices.length && recentViews.length ? 'views' : rightCardTab
 
@@ -233,12 +243,13 @@ export const ActivityWidget = memo(function ActivityWidget({
           >
             <BellIcon className="size-3.5 shrink-0" />
             <span>{t('workbench.home.notices')}</span>
-            {unreadNoticeCount > 0 ? (
+            {unreadBadge ? (
               <span
                 className="workbench-home-unread-dot"
-                aria-label={t('workbench.home.unreadCount', { count: unreadNoticeCount })}
+                data-testid="workbench-home-unread-badge"
+                aria-label={t('workbench.home.unreadCount', { count: resolvedUnreadNoticeCount })}
               >
-                {unreadNoticeCount}
+                {unreadBadge}
               </span>
             ) : null}
           </button>

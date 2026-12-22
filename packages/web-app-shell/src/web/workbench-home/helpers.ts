@@ -212,9 +212,55 @@ export function extractCreatedId(data: Record<string, unknown> | undefined): str
   return ''
 }
 
+export async function fetchHomeNoticesSummary(
+  signal: AbortSignal,
+): Promise<{ recentNotices?: RecentNoticeRow[]; unreadNoticeCount?: number } | null> {
+  try {
+    const [noticesRes, unreadNoticesRes] = await Promise.all([
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+        signal,
+      }),
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: {
+          path: '/notices',
+          limit: 1,
+          offset: 0,
+          q: '',
+          sort: 'updatedAt',
+          dir: 'desc',
+          filter: JSON.stringify({ read: false }),
+          columns: 'id',
+        },
+        signal,
+      }),
+    ])
+    if (signal.aborted) return null
+    const out: { recentNotices?: RecentNoticeRow[]; unreadNoticeCount?: number } = {}
+    if (noticesRes.ok) {
+      const rows = Array.isArray((noticesRes.data as { items?: unknown }).items)
+        ? (noticesRes.data as { items: Array<Record<string, unknown>> }).items
+        : []
+      out.recentNotices = rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row))
+    }
+    if (unreadNoticesRes.ok) {
+      const total = (unreadNoticesRes.data as { total?: unknown }).total
+      if (typeof total === 'number' && Number.isFinite(total)) {
+        out.unreadNoticeCount = Math.max(0, Math.floor(total))
+      }
+    }
+    if (out.unreadNoticeCount === undefined && out.recentNotices) {
+      out.unreadNoticeCount = out.recentNotices.filter((row) => !row.read).length
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
 export async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFeedSnapshot | null> {
   try {
-    const [dataRes, pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
+    const [dataRes, pagesRes, viewsRes, noticesSummary, agentsRes, starredRes] = await Promise.all([
       callApiResult(FSDB_CONTRACTS.list, {
         query: {
           path: '/data',
@@ -254,10 +300,7 @@ export async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFe
         },
         signal,
       }),
-      callApiResult(FSDB_CONTRACTS.list, {
-        query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
-        signal,
-      }),
+      fetchHomeNoticesSummary(signal),
       callApiResult(FSDB_CONTRACTS.list, {
         query: {
           path: '/agents',
@@ -298,11 +341,11 @@ export async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFe
         .map(parseViewRow)
         .filter((row): row is RecentViewRow => Boolean(row && row.tablePath !== '/_inspector-catalog'))
     }
-    if (noticesRes.ok) {
-      const rows = Array.isArray((noticesRes.data as { items?: unknown }).items)
-        ? (noticesRes.data as { items: Array<Record<string, unknown>> }).items
-        : []
-      out.recentNotices = rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row))
+    if (noticesSummary?.recentNotices) {
+      out.recentNotices = noticesSummary.recentNotices
+    }
+    if (noticesSummary?.unreadNoticeCount !== undefined) {
+      out.unreadNoticeCount = noticesSummary.unreadNoticeCount
     }
     if (agentsRes.ok) {
       const rows = Array.isArray((agentsRes.data as { items?: unknown }).items)
