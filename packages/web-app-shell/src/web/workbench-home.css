@@ -1163,7 +1163,14 @@
   line-height: 1.4;
 }
 
-@container quick-access (max-width: 680px) {
+/*
+ * Stack all 3 groups vertically before side-by-side labels can truncate.
+ * Default groups span 2 + 3 + 3 = 8 flex columns with 24px outer gaps, 72px card
+ * padding, 40px inner grid gaps, and 50px per-tile chrome (icon + gap + padding):
+ * at 1200px the narrowest tile is ~131px (~81px for label text), fitting both
+ * Chinese labels and longer English labels like "Notifications" / "Components".
+ */
+@container quick-access (max-width: 1199px) {
   .workbench-home-shortcut-groups-row {
     flex-direction: column;
   }
@@ -1173,7 +1180,7 @@
   }
 
   .workbench-home-shortcuts {
-    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 132px), 1fr));
   }
 }
 
@@ -2377,10 +2384,6 @@
   .workbench-home-widgets,
   .workbench-home-canvas {
     grid-template-columns: 1fr;
-  }
-
-  .workbench-home-shortcuts {
-    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   }
 }
 }
