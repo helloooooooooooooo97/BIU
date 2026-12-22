@@ -12,6 +12,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Co
 import {
   AdjustmentsHorizontalIcon,
   Bars3BottomLeftIcon,
+  BookmarkSquareIcon,
   MagnifyingGlassIcon,
   PuzzlePieceIcon,
   WrenchScrewdriverIcon,
@@ -178,6 +179,7 @@ export type SessionConfigDialogProps = {
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
   capabilitiesSection?: ReactNode
+  onSaveAsTemplate?: (agentId: string) => void
 }
 
 async function fetchSessionInspectorPayload(
@@ -250,6 +252,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   useSessionView,
   sessionView,
   capabilitiesSection,
+  onSaveAsTemplate,
 }: SessionConfigDialogProps) {
   const locale = useLocale()
   const t = useT(SESSION_VIEW_I18N_NS)
@@ -561,8 +564,36 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
           <div className="scfg-pane">
             <div className="scfg-pane-inner">
               <header className="scfg-pane-head">
-                <h3 className="scfg-pane-title">{paneTitle}</h3>
-                <p className="scfg-pane-lead">{paneLead}</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="scfg-pane-title">{paneTitle}</h3>
+                    <p className="scfg-pane-lead">{paneLead}</p>
+                  </div>
+                  {effectiveTab === 'general' && agentId ? (
+                    <button
+                      type="button"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-(--biu-color-border) bg-(--biu-color-bg-subtle) px-2.5 py-1.5 text-xs font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover) disabled:opacity-50"
+                      disabled={busy}
+                      data-testid="config-save-as-template"
+                      onClick={() => {
+                        if (onSaveAsTemplate) {
+                          onSaveAsTemplate(agentId)
+                        } else if (typeof window !== 'undefined') {
+                          window.dispatchEvent(
+                            new CustomEvent('biu:open-save-template-dialog', {
+                              cancelable: true,
+                              detail: { agentId, defaultTitle: displayAgentTitle },
+                            }),
+                          )
+                        }
+                        onClose()
+                      }}
+                    >
+                      <BookmarkSquareIcon className="size-3.5 shrink-0" aria-hidden />
+                      <span>{isEn ? 'Save as template' : '另存为模板'}</span>
+                    </button>
+                  ) : null}
+                </div>
               </header>
 
               {error ? (

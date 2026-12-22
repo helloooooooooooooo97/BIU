@@ -78,6 +78,42 @@ export interface AgentSummary {
   [key: string]: unknown
 }
 
+export interface CreateAgentInput {
+  title?: string
+  runtime?: 'native' | 'acp'
+  projectPath?: string
+  createProject?: boolean
+  acp?: Record<string, unknown> | null
+  provider?: 'deepseek' | 'openai' | 'anthropic'
+  model?: string
+  templateId?: string
+  agentMode?: string
+  systemPrompt?: string
+  extraTools?: string[]
+  skills?: string[]
+  tools?: string[]
+  dependsOn?: string[]
+  pipelineTitle?: string
+  pipelinePrompt?: string
+  handoffMode?: 'manual' | 'auto'
+}
+
+export interface CreateAgentResponse {
+  id: string
+  title?: string
+  project?: {
+    name?: string
+    path?: string
+    repoRoot?: string
+    isWorktree?: boolean
+    worktreeName?: string
+    branch?: string
+    raceId?: string
+  }
+  config?: Record<string, unknown>
+  [key: string]: unknown
+}
+
 export type SwitchEngineRequest =
   | {
       kind: 'native'
@@ -375,8 +411,8 @@ export class BiuClient {
     return Array.isArray(res?.sessions) ? res.sessions : []
   }
 
-  createAgent(input: { title?: string; runtime?: 'native' | 'acp'; projectPath?: string } = {}) {
-    return this.post<{ id: string; title?: string; [key: string]: unknown }>('/api/agents', input)
+  createAgent(input: CreateAgentInput = {}) {
+    return this.post<CreateAgentResponse>('/api/agents', input)
   }
 
   getAgent(id: string, query: { turns?: number | 'all' } = {}) {

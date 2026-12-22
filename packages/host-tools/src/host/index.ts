@@ -136,10 +136,11 @@ export function runWithToolProgress<T>(onProgress: (detail: string) => void, fn:
   return toolProgressStorage.run(onProgress, fn)
 }
 
-/** 回合级工具策略（会话 config 覆盖全局 mode/extras）。 */
+/** 回合级工具策略（会话 config 覆盖全局 mode/extras/allowTools）。 */
 const toolPolicyStorage = new AsyncLocalStorage<{
   mode: AgentToolMode
   extras: ReadonlySet<string>
+  allowTools?: ReadonlySet<string>
 }>()
 
 const toolOriginStorage = new AsyncLocalStorage<ToolOrigin>()
@@ -155,12 +156,15 @@ export function runWithExtraTools<T>(names: readonly string[], fn: () => T): T {
 }
 
 export function runWithToolPolicy<T>(
-  policy: { mode: AgentToolMode; extras?: readonly string[] },
+  policy: { mode: AgentToolMode; extras?: readonly string[]; allowTools?: readonly string[] },
   fn: () => T,
 ): T {
   const extras = [...new Set((policy.extras ?? []).map((n) => n.trim()).filter(Boolean))]
-  return toolPolicyStorage.run({ mode: policy.mode, extras: new Set(extras) }, () =>
-    runWithExtraTools(extras, fn),
+  const allowList = [...new Set((policy.allowTools ?? []).map((n) => n.trim()).filter(Boolean))]
+  const allowTools = allowList.length > 0 ? new Set(allowList) : undefined
+  return toolPolicyStorage.run(
+    { mode: policy.mode, extras: new Set(extras), ...(allowTools ? { allowTools } : {}) },
+    () => runWithExtraTools(extras, fn),
   )
 }
 
@@ -399,21 +403,57 @@ export class ToolsService extends Service {
     return true
   }
 
+  private matchesToolNameSet(set: ReadonlySet<string> | undefined, name: string): boolean {
+    if (!set || set.size === 0) return false
+    if (set.has(name)) return true
+    for (const item of set) {
+      if (this.resolveName(item) === name) return true
+    }
+    return false
+  }
+
   private visibleByPolicy(name: string) {
     const policy = toolPolicyStorage.getStore()
     const mode = policy?.mode ?? this.getMode()
     const pinnedExtras = this.pinnedExtrasMap.get() ?? []
+    // 1. Plan mode ALWAYS enforces read-only visibility regardless of allowTools/extras.
+    if (mode === 'plan') {
+      if (!this.visibleInPlanMode(name)) return false
+      if (policy?.allowTools && policy.allowTools.size > 0) {
+        return (
+          this.matchesToolNameSet(policy.allowTools, name) ||
+          this.matchesToolNameSet(policy.extras, name) ||
+          this.matchesToolNameSet(extraToolsStorage.getStore(), name)
+        )
+      }
+      return true
+    }
+    // 2. Explicit allowTools whitelist (non-empty): only allow allowTools ∪ extras;
+    //    in file mode, ALSO intersect with FILE_TOOL_NAMES (and forbid store tools).
+    if (policy?.allowTools && policy.allowTools.size > 0) {
+      if (mode === 'file') {
+        if (this.originOf(name) === 'store') return false
+        if (!(FILE_TOOL_NAMES as readonly string[]).includes(name)) return false
+      }
+      if (this.matchesToolNameSet(policy.allowTools, name)) return true
+      if (
+        this.matchesToolNameSet(policy.extras, name) ||
+        this.matchesToolNameSet(extraToolsStorage.getStore(), name)
+      ) {
+        if (mode === 'minimal' && this.originOf(name) === 'store') return false
+        return true
+      }
+      return false
+    }
+    // 3. Existing standard / file / minimal + extras logic.
     if (mode === 'standard') return true
-    if (mode === 'plan') return this.visibleInPlanMode(name)
     if (this.originOf(name) === 'store') return false
     if (mode === 'file') return (FILE_TOOL_NAMES as readonly string[]).includes(name)
     if ((MINIMAL_TOOL_NAMES as readonly string[]).includes(name)) return true
-    if ((policy?.extras ?? new Set()).has(name)) return true
-    if ([...(policy?.extras ?? [])].some((item) => this.resolveName(item) === name)) return true
+    if (this.matchesToolNameSet(policy?.extras, name)) return true
     if (!policy && pinnedExtras.includes(name)) return true
     if (!policy && pinnedExtras.some((item) => this.resolveName(item) === name)) return true
-    if (extraToolsStorage.getStore()?.has(name)) return true
-    return [...(extraToolsStorage.getStore() ?? [])].some((item) => this.resolveName(item) === name)
+    return this.matchesToolNameSet(extraToolsStorage.getStore(), name)
   }
 
   private visible(name: string) {

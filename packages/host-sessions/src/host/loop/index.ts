@@ -20,7 +20,7 @@ import {
   currentTurnUserRequest,
   shouldAutoCompact,
 } from './auto-compact.ts'
-import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
+import { FILE_TOOL_NAMES, runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
 import { AcpRuntimeService } from '../acp/runtime.ts'
 
 function reportLoopWorking(ctx: Context, agentId: string, working: boolean, step?: number): void {
@@ -170,20 +170,35 @@ export class AgentLoop implements SteerableAgentRunner {
     let extras = [
       ...new Set(claimed.flatMap((item) => item.extraTools ?? []).map((name) => name.trim()).filter(Boolean)),
     ]
-    const effective = getChatPort(this.ctx)?.resolveEffective?.(this.agentId)?.effective
+    const chatPort = getChatPort(this.ctx)
+    const resolved = chatPort?.resolveEffectiveAsync
+      ? await chatPort.resolveEffectiveAsync(this.agentId)
+      : chatPort?.resolveEffective?.(this.agentId)
+    const effective = resolved?.effective
     const mode: AgentToolMode = (effective?.agentMode as AgentToolMode | undefined) ?? 'standard'
-    if (mode === 'minimal' && effective?.extraTools?.length) {
+    const allowTools = Array.isArray(effective?.tools)
+      ? [...new Set(effective.tools.map((name: unknown) => String(name).trim()).filter(Boolean))]
+      : []
+    if ((mode === 'minimal' || allowTools.length > 0) && effective?.extraTools?.length) {
       for (const name of effective.extraTools) {
-        if (!extras.includes(name)) extras.push(name)
+        const clean = String(name).trim()
+        if (clean && !extras.includes(clean)) extras.push(clean)
       }
     }
     // 极简是底座；Slash 增量放开。文件模式只开放 db_*。商店插件跟标准模式一起可见。
     if (mode === 'minimal') {
       extras = extras.filter((name) => this.ctx.tools.originOf(name) !== 'store')
     }
-    if (mode === 'file') extras = []
+    if (mode === 'file') {
+      extras = allowTools.length > 0
+        ? extras.filter((name) => (FILE_TOOL_NAMES as readonly string[]).includes(name))
+        : []
+    }
     return runWithAgent(this.agentId, () =>
-      runWithToolPolicy({ mode, extras }, () => this.runInSession(claimed, opts)),
+      runWithToolPolicy(
+        { mode, extras, ...(allowTools.length ? { allowTools } : {}) },
+        () => this.runInSession(claimed, opts),
+      ),
     )
   }
 

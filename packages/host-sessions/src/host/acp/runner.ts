@@ -3,14 +3,21 @@ import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
+import {
+  bindAgentTokenContext,
+  currentAccountId,
+  currentRequestWorkspaceId,
+  unbindAgentTokenContext,
+  unbindAgentTokenContextsByAgent,
+} from '@biu/host-runtime/data-paths'
+import { getAccountPort, getChatPort, getMcpPort, getSkillsPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   formatLiveUiContext,
   isSameAcpEngine,
   type ContentEditFile,
   type SessionAcpConfig,
+  type SessionConfig,
   type SessionEvent,
   type SessionEventBody,
 } from '@biu/types/session'
@@ -21,9 +28,16 @@ import {
   buildCliRemoteSessionPatch,
   buildTerminalAgentHandoff,
   findAcpRemoteSessionForCli,
+  type HandoffTemplateSkill,
   type TerminalAgentHandoffResult,
 } from '../handoff.ts'
 import { runWithAgent } from '../session-scope.ts'
+import {
+  buildAgentTokenContextForSession,
+  normalizeTemplateBaseMode,
+  reconstructAgentAncestorChain,
+  type TemplateBaseMode,
+} from './lineage.ts'
 import {
   AcpStdioClient,
   pickAcpPermissionOption,
@@ -948,6 +962,7 @@ export class AcpSessionPool {
 
   dispose(agentId: string): boolean {
     this.pendingConfigSyncs.delete(agentId)
+    unbindAgentTokenContextsByAgent(agentId)
     const entry = this.entries.get(agentId)
     if (!entry) return false
     this.entries.delete(agentId)
@@ -962,7 +977,8 @@ export class AcpSessionPool {
 
   disposeAll(): void {
     this.pendingConfigSyncs.clear()
-    for (const [, entry] of this.entries) {
+    for (const [agentId, entry] of this.entries) {
+      unbindAgentTokenContextsByAgent(agentId)
       entry.client.close()
       if (entry.revokeCliEnv) {
         const revoke = entry.revokeCliEnv
@@ -1049,6 +1065,8 @@ export class AcpAgentRunner implements AgentRunner {
   private async resolveBiuCliEnv(
     workspaceId: string | undefined,
     mcpEndpoint: LocalMcpEndpointInfo | null,
+    sessionConfig?: SessionConfig | null,
+    templateBaseMode?: TemplateBaseMode,
   ): Promise<AcpCliEnvResolution | null> {
     const origin = this.resolveLocalHostOrigin(mcpEndpoint)
     if (!origin) return null
@@ -1068,24 +1086,45 @@ export class AcpAgentRunner implements AgentRunner {
       const isMember = await store.isMemberAsync(accountId, trimmedWorkspaceId).catch(() => false)
       if (!isMember) return null
     }
+    const now = Date.now()
     const minted = await store.openSessionAsync(
       accountId,
       `acp-cli:${this.agentId.slice(0, 32)}`,
-      Date.now() + ACP_CLI_TOKEN_TTL_MS,
+      now + ACP_CLI_TOKEN_TTL_MS,
     )
     if (!minted?.token) return null
+    const sessionsSvc = this.ctx.sessions
+    const ancestorChain = await reconstructAgentAncestorChain(this.agentId, async (id) => {
+      if (id === this.agentId && sessionConfig) return sessionConfig
+      const peeked = sessionsSvc?.peek?.(id)
+      if (peeked?.config) return peeked.config
+      const summary = sessionsSvc?.peekSummary?.(id) ?? (await sessionsSvc?.peekSummaryAsync?.(id))
+      if (summary?.config) return summary.config
+      const loaded = await sessionsSvc?.get?.(id)
+      return loaded?.config
+    })
+    const tokenCtx = buildAgentTokenContextForSession({
+      agentId: this.agentId,
+      sessionConfig,
+      parentCallChain: ancestorChain,
+      templateBaseMode,
+      ttlMs: ACP_CLI_TOKEN_TTL_MS,
+      now,
+    })
+    bindAgentTokenContext(minted.token, tokenCtx)
     const env: Record<string, string> = {
       BIU_HOST_URL: origin,
       BIU_TOKEN: minted.token,
       BIU_AGENT_ID: this.agentId,
       ...(trimmedWorkspaceId ? { BIU_WORKSPACE_ID: trimmedWorkspaceId } : {}),
     }
-    const revoke = store.revokeSessionAsync
-      ? async () => {
-          await store.revokeSessionAsync!(minted.token)
-        }
-      : undefined
-    return { env, ...(revoke ? { revoke } : {}) }
+    const revoke = async () => {
+      unbindAgentTokenContext(minted.token)
+      if (store.revokeSessionAsync) {
+        await store.revokeSessionAsync(minted.token)
+      }
+    }
+    return { env, revoke }
   }
 
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
@@ -1152,8 +1191,21 @@ export class AcpAgentRunner implements AgentRunner {
     const workspaceId = await this.resolveWorkspaceId()
     const mcpEndpoint = await this.resolveBiuMcpEndpoint(workspaceId)
     const effectiveWorkspaceId = mcpEndpoint?.workspaceId?.trim() || workspaceId
+    const chatPort = getChatPort(this.ctx)
+    const effectiveChat = chatPort?.resolveEffectiveAsync
+      ? await chatPort.resolveEffectiveAsync(this.agentId).catch(() => chatPort.resolveEffective?.(this.agentId))
+      : chatPort?.resolveEffective?.(this.agentId)
+    const templateBaseMode =
+      normalizeTemplateBaseMode(effectiveChat?.effective?.agentMode) ??
+      normalizeTemplateBaseMode(record?.config?.agentMode)
+    const effectiveSystemPrompt = effectiveChat?.effective?.systemPrompt ?? record?.config?.systemPrompt
     const mcpMode = resolveAcpBiuMcpMode()
-    const biuMcpServers = mcpMode === 'attach' ? buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId) : []
+    // Read-only plan agents do not attach the shared local MCP endpoint (which lacks per-agent token isolation);
+    // they retain read-only access through their bound `plan`-mode `biu` CLI token.
+    const biuMcpServers =
+      mcpMode === 'attach' && templateBaseMode !== 'plan'
+        ? buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId)
+        : []
     let entry: PooledAcpEntry
     try {
       entry = await this.pool.acquire(
@@ -1169,7 +1221,8 @@ export class AcpAgentRunner implements AgentRunner {
         {
           mcpServers: biuMcpServers,
           workspaceId: effectiveWorkspaceId,
-          resolveCliEnv: () => this.resolveBiuCliEnv(effectiveWorkspaceId, mcpEndpoint),
+          resolveCliEnv: () =>
+            this.resolveBiuCliEnv(effectiveWorkspaceId, mcpEndpoint, record?.config, templateBaseMode),
         },
       )
     } catch (error) {
@@ -1449,14 +1502,30 @@ export class AcpAgentRunner implements AgentRunner {
       }
       let handoffPrefix = ''
       if (entry.freshSession && !entry.handoffInjected) {
+        let templateSkills: HandoffTemplateSkill[] | undefined
+        const effectiveSkillIds = effectiveChat?.effective?.skills
+        if (Array.isArray(effectiveSkillIds) && effectiveSkillIds.length > 0) {
+          const skillsPort = getSkillsPort(this.ctx)
+          const allSkills = skillsPort?.listAsync
+            ? await skillsPort.listAsync().catch(() => skillsPort.list?.() ?? [])
+            : (skillsPort?.list?.() ?? [])
+          const byId = new Map(allSkills.map((s) => [s.id, s]))
+          templateSkills = effectiveSkillIds.map((skillId) => {
+            const hit = byId.get(skillId)
+            return hit
+              ? { id: hit.id, name: hit.name, description: hit.description }
+              : { id: skillId, name: skillId }
+          })
+        }
         handoffPrefix = buildAcpHandoffPrefix({
           priorEvents,
           biuMcpAttached: entry.biuMcpAttached,
           biuCliAttached: entry.biuCliAttached,
           locale: promptLocale,
           mode: 'full',
-          systemPrompt: record?.config?.systemPrompt,
+          systemPrompt: effectiveSystemPrompt,
           goal: record?.config?.goal,
+          ...(templateSkills?.length ? { templateSkills } : {}),
         })
         entry.handoffInjected = true
         entry.freshSession = false

@@ -1,4 +1,5 @@
 export const AGENTS_COLLECTION_PATH = '/agents'
+export const AGENT_TEMPLATES_COLLECTION_PATH = '/agent-templates'
 export const DATA_COLLECTION_PATH = '/data'
 export const VIEWS_COLLECTION_PATH = '/views'
 export const TAGS_COLLECTION_PATH = '/tags'

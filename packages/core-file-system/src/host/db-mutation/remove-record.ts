@@ -8,12 +8,15 @@ import {
 } from '@biu/type-file-system'
 import {
   AGENTS_COLLECTION_PATH,
+  AGENT_TEMPLATES_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   normalizeCollectionPath,
+  splitResourcePath,
 } from '../../paths.ts'
 import {
   HARD_DELETE_PATHS,
@@ -21,7 +24,6 @@ import {
   isEditorContentSpec,
   rowIdOfView,
   schemaFor,
-  splitPath,
   viewRowKeys,
   withoutContent,
 } from '../db-query-helpers.ts'
@@ -40,32 +42,53 @@ export async function removeRecords(
   path: string,
   query: CollectionListQuery = {},
 ): Promise<DeleteRecordsResult> {
-  const parts = splitPath(path)
-  if (parts.length !== 1) throw new Error(`cannot delete: ${normalizeCollectionPath(path)}`)
-  const spec = host.collection(`/${parts[0]}`)
-  if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+  const split = splitResourcePath(path)
+  if (!split) throw new Error(`cannot delete: ${normalizeCollectionPath(path)}`)
+  const { collection, recordId } = split
+  let effectiveQuery: CollectionListQuery = query
+  if (recordId !== undefined) {
+    const hasQ = typeof query.q === 'string' && query.q.trim().length > 0
+    const hasFilter = Boolean(query.filter && Object.keys(query.filter).length > 0)
+    const rawIds = Array.isArray(query.ids) ? query.ids.map(String).filter(Boolean) : []
+    const conflictingIds = rawIds.length > 0 && (rawIds.length !== 1 || rawIds[0] !== recordId)
+    if (hasQ || hasFilter || conflictingIds) {
+      const err = new Error(
+        `conflicting delete query for record path ${normalizeCollectionPath(path)}: do not combine single-record path with q, filter, or non-matching ids`,
+      ) as Error & { status?: number }
+      err.status = 400
+      throw err
+    }
+    effectiveQuery = {
+      ...query,
+      ids: [recordId],
+      q: undefined,
+      filter: undefined,
+    }
+  }
+  const spec = host.collection(collection)
+  if (!spec) throw new Error(`unknown collection: ${collection}`)
   if (spec.path === DATA_COLLECTION_PATH) {
-    const ids = (query.ids ?? []).map(String).filter(Boolean)
+    const ids = (effectiveQuery.ids ?? []).map(String).filter(Boolean)
     const deleted: string[] = []
     for (const id of ids) {
       const stamp = parseStampRecordId(id)
       if (!stamp || stamp.collection === DATA_COLLECTION_PATH) continue
-      await removeRecords(host, stamp.collection, { ids: [stamp.recordId], purge: query.purge })
+      await removeRecords(host, stamp.collection, { ids: [stamp.recordId], purge: effectiveQuery.purge })
       deleted.push(id)
     }
     return { kind: 'deleted' as const, path: spec.path, ids: deleted }
   }
   if (!spec.records?.delete || !spec.remove) throw new Error(`collection cannot delete: ${spec.path}`)
-  if (!hasCollectionDeleteQuery(query)) throw new Error('delete requires ids, q, or filter')
+  if (!hasCollectionDeleteQuery(effectiveQuery)) throw new Error('delete requires ids, q, or filter')
   const schema = schemaFor(spec)
-  const q = query.q ?? ''
-  const filter = query.filter
-  const listQuery: CollectionListQuery = { q, filter, ids: query.ids }
+  const q = effectiveQuery.q ?? ''
+  const filter = effectiveQuery.filter
+  const listQuery: CollectionListQuery = { q, filter, ids: effectiveQuery.ids }
   const schemaFilter = typeof filter?.tag === 'string' && filter.tag !== '' ? filter.tag : ''
   if (schemaFilter && schema.fields.tag && spec.path !== TAGS_COLLECTION_PATH) {
     const stamped = await host.tags.stampedIdsAsync(spec.path, schemaFilter)
     if (!stamped.size) return { kind: 'deleted' as const, path: spec.path, ids: [] as string[] }
-    listQuery.ids = query.ids?.length ? query.ids.filter((id) => stamped.has(id)) : [...stamped]
+    listQuery.ids = effectiveQuery.ids?.length ? effectiveQuery.ids.filter((id) => stamped.has(id)) : [...stamped]
   }
   const directIdsOnly = Boolean(
     listQuery.ids?.length && !q && (!filter || Object.keys(filter).length === 0),
@@ -75,9 +98,9 @@ export async function removeRecords(
   if (directIdsOnly) {
     const fetched = await fetchRowsByIds(spec, listQuery.ids!)
     const { live, trash } = await partitionRowsByTrashAsync(host, spec, fetched)
-    purgingTrash = Boolean(query.purge && trash.length > 0)
-    targetRows = query.purge ? (trash.length ? trash : live) : live
-  } else if (query.purge) {
+    purgingTrash = Boolean(effectiveQuery.purge && trash.length > 0)
+    targetRows = effectiveQuery.purge ? (trash.length ? trash : live) : live
+  } else if (effectiveQuery.purge) {
     const matchedTrash = await host.query.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
     purgingTrash = matchedTrash.length > 0
     targetRows = matchedTrash.length
@@ -103,7 +126,7 @@ export async function removeRecords(
       const sqlDesc = await querySqlPageDescendantsAsync(host, direct.map((row) => String(row.id)))
       if (sqlDesc.length > 0) {
         const { live, trash } = await partitionRowsByTrashAsync(host, spec, sqlDesc)
-        const pool = query.purge
+        const pool = effectiveQuery.purge
           ? purgingTrash
             ? trash
             : (() => {
@@ -123,12 +146,12 @@ export async function removeRecords(
       }
     } else {
       let pool: DbRecord[]
-      if (query.purge && purgingTrash) {
+      if (effectiveQuery.purge && purgingTrash) {
         pool = await host.query.loadCollectionRows(spec, { trash: true })
       } else {
         const livePool = await host.query.loadCollectionRows(spec, { trash: false })
         pool = livePool
-        if (query.purge) {
+        if (effectiveQuery.purge) {
           const trashPool = await host.query.loadCollectionRows(spec, { trash: true })
           const seenPool = new Set(trashPool.map((row) => String(row.id)))
           pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
@@ -147,7 +170,20 @@ export async function removeRecords(
   }
   const ids = [...new Set(matched.map((row) => row.id))]
   if (!ids.length) return { kind: 'deleted' as const, path: spec.path, ids }
-  const hard = Boolean(query.purge) || HARD_DELETE_PATHS.has(spec.path)
+  if (
+    (spec.path === AGENT_TEMPLATES_COLLECTION_PATH || spec.path === SKILLS_COLLECTION_PATH) &&
+    matched.some((row) => row.builtin === true)
+  ) {
+    const builtinIds = matched.filter((row) => row.builtin === true).map((row) => String(row.id))
+    const err = new Error(`cannot delete built-in read-only record: ${builtinIds.join(', ')}`) as Error & {
+      status?: number
+      code?: string
+    }
+    err.status = 403
+    err.code = 'BUILTIN_READONLY'
+    throw err
+  }
+  const hard = Boolean(effectiveQuery.purge) || HARD_DELETE_PATHS.has(spec.path)
   if (spec.path === AGENTS_COLLECTION_PATH) host.disposeSessionAgents(ids)
   await host.tags.withPrefetchedOverlaysAsync(
     matched.map((row) => ({ collection: spec.path, recordId: String(row.id ?? '') })),

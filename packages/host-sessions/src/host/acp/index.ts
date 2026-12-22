@@ -37,8 +37,24 @@ export {
   buildCliRemoteSessionPatch,
   buildTerminalAgentHandoff,
   findAcpRemoteSessionForCli,
+  type HandoffTemplateSkill,
   type TerminalAgentHandoffResult,
 } from '../handoff.ts'
+
+export {
+  AgentGuardError,
+  DEFAULT_AGENT_MAX_ACTIVE_CHILDREN,
+  DEFAULT_AGENT_MAX_SPAWN_DEPTH,
+  agentMaxActiveChildren,
+  agentMaxSpawnDepth,
+  assertCanSendToAgent,
+  assertCanSpawnChildAgent,
+  buildAgentTokenContextForSession,
+  isReadOnlyPlanTokenBlockedRequest,
+  normalizeTemplateBaseMode,
+  reconstructAgentAncestorChain,
+  type TemplateBaseMode,
+} from './lineage.ts'
 
 export {
   ACP_CLI_TOKEN_TTL_MS,

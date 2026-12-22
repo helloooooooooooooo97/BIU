@@ -6,11 +6,32 @@ import {
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getSqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
-import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
+import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
+import {
+  AGENT_TEMPLATES_COLLECTION_PATH,
+  agentTemplatesCollection,
+  agentTemplateToRecord,
+  type AgentTemplatesCollectionHooks,
+} from './agent-templates-collection.ts'
+import {
+  AgentTemplatesStore,
+  BUILTIN_AGENT_TEMPLATE_IDS,
+  buildBuiltinAgentTemplate,
+  isBuiltinTemplateId,
+  listBuiltinAgentTemplates,
+  parseTemplateAcpConfigOptions,
+  type AgentTemplate,
+  type AgentTemplateProvider,
+  type AgentTemplateRuntime,
+  type AgentTemplateScopeOverride,
+  type BuiltinAgentTemplateId,
+  type CreateAgentTemplateInput,
+  type UpdateAgentTemplateInput,
+} from './agent-templates-store.ts'
 import type { ChatMessage } from './chat-types.ts'
 import type { ContextWindow } from '../shared/model-catalog.ts'
 import {
@@ -67,6 +88,27 @@ export {
 } from './chat-config.ts'
 export { computeTurnStats, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
 export {
+  AGENT_TEMPLATES_COLLECTION_PATH,
+  agentTemplatesCollection,
+  agentTemplateToRecord,
+  type AgentTemplatesCollectionHooks,
+} from './agent-templates-collection.ts'
+export {
+  AgentTemplatesStore,
+  BUILTIN_AGENT_TEMPLATE_IDS,
+  buildBuiltinAgentTemplate,
+  isBuiltinTemplateId,
+  listBuiltinAgentTemplates,
+  parseTemplateAcpConfigOptions,
+  type AgentTemplate,
+  type AgentTemplateProvider,
+  type AgentTemplateRuntime,
+  type AgentTemplateScopeOverride,
+  type BuiltinAgentTemplateId,
+  type CreateAgentTemplateInput,
+  type UpdateAgentTemplateInput,
+} from './agent-templates-store.ts'
+export {
   HANDOFF_GIT_MAX_CHARS,
   HANDOFF_PREVIEW_REPLY_MAX_CHARS,
   HANDOFF_REPLY_MAX_CHARS,
@@ -89,6 +131,7 @@ export {
 } from './pipeline-handoff.ts'
 
 export class ChatService extends Service {
+  readonly templatesStore = new AgentTemplatesStore()
   private activeAccountId = ''
   private configs: TenantStateMap<ChatConfig>
   private loadingConfigs = new Map<string, Promise<ChatConfig>>()
@@ -117,17 +160,48 @@ export class ChatService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'chat')
     this.configs = new TenantStateMap(ctx, { granularity: 'account' })
+    this.templatesStore.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
+    const initialDriver = getSqlDriverPort(ctx)
+    if (initialDriver) {
+      this.templatesStore.attachSqlDriver(initialDriver)
+      void this.templatesStore.hydrateAsync().catch(() => undefined)
+    }
+    ctx.inject(['sqlDriver'], (inner) => {
+      const driver = getSqlDriverPort(inner)
+      if (!driver) return
+      this.templatesStore.attachSqlDriver(driver)
+      void this.templatesStore.hydrateAsync().catch(() => undefined)
+      return () => {
+        if (this.templatesStore.sqlDriverPort() === driver) {
+          this.templatesStore.attachSqlDriver(null)
+        }
+      }
+    })
+    ctx.inject(['database'], (inner) => {
+      inner.database.register(
+        agentTemplatesCollection(this.templatesStore, {
+          onMutate: () => {
+            this.ctx.emit('hub/change')
+          },
+        }),
+      )
+    })
+    ctx.on('workspace/deleted', (payload) => {
+      void this.templatesStore.purgeWorkspaceAsync(payload.workspaceId).catch(() => undefined)
+    })
+    ctx.effect(() => () => {
+      this.templatesStore.dispose()
+    }, 'chat.templates.dispose')
+
     ctx.systemPrompt.register('chat.persona', () => {
       const isEn = currentPromptLocale() === 'en-US'
       const agentId = currentAgentId()
-      if (agentId) {
-        const override = this.ctx.sessions.peek(agentId)?.config?.systemPrompt
-        if (typeof override === 'string' && override.trim()) {
-          if (isEn && override.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
-            return DEFAULT_CHAT_SYSTEM_PROMPT_EN
-          }
-          return override
+      const resolvedPrompt = this.resolveEffective(agentId || undefined).effective.systemPrompt
+      if (typeof resolvedPrompt === 'string') {
+        if (isEn && resolvedPrompt.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
+          return DEFAULT_CHAT_SYSTEM_PROMPT_EN
         }
+        return resolvedPrompt
       }
       if (isEn && this.config.systemPrompt.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
         return DEFAULT_CHAT_SYSTEM_PROMPT_EN
@@ -200,12 +274,19 @@ export class ChatService extends Service {
   }
 
   publicView() {
-    return buildChatPublicView(this.ctx, this.config)
+    return buildChatPublicView(this.ctx, this.config, this.templatesStore)
   }
 
-  /** 全局默认 + 会话覆盖（不含 apiKey）。 */
+  /** 全局默认 + 模板引用 + 会话覆盖（不含 apiKey）。 */
   resolveEffective(agentId?: string | null) {
-    return resolveEffectiveSessionConfig(this.ctx, this.config, agentId)
+    return resolveEffectiveSessionConfig(this.ctx, this.config, agentId, this.templatesStore)
+  }
+
+  /** 异步预热账号配置与模板缓存后再解析会话有效配置。 */
+  async resolveEffectiveAsync(agentId?: string | null) {
+    await this.activateAccount()
+    await this.templatesStore.hydrateAsync().catch(() => undefined)
+    return resolveEffectiveSessionConfig(this.ctx, this.config, agentId, this.templatesStore)
   }
 
   /** 读取当前账号的新建代理默认执行引擎与 ACP CLI 配置（不含 remoteSessionId / 任何密钥）。 */
@@ -272,7 +353,15 @@ export class ChatService extends Service {
    * addEndpoint / addModel / removeCustom* 管理自定义入口与模型。
    */
   async patch(next: ChatConfigPatch, opts?: { persist?: boolean }) {
-    applyChatConfigPatch(this.config, next)
+    const resolvedPatch: ChatConfigPatch = { ...next }
+    if (typeof resolvedPatch.templateId === 'string' && resolvedPatch.templateId.trim()) {
+      const tid = resolvedPatch.templateId.trim()
+      const tpl = await this.templatesStore.getAsync(tid)
+      if (tpl && !isAgentToolMode(resolvedPatch.agentMode)) {
+        resolvedPatch.agentMode = tpl.baseMode
+      }
+    }
+    applyChatConfigPatch(this.config, resolvedPatch)
     this.syncLlm()
     this.syncToolsMode()
     if (opts?.persist !== false) {
@@ -314,9 +403,13 @@ export class ChatService extends Service {
     this.syncLlm()
     this.syncToolsMode()
     const agent = await this.ctx.agents.create(agentId)
-    const effective = this.resolveEffective(agent.agentId).effective
+    const effective = (await this.resolveEffectiveAsync(agent.agentId)).effective
     const result = await runWithToolPolicy(
-      { mode: effective.agentMode, extras: effective.extraTools },
+      {
+        mode: effective.agentMode,
+        extras: effective.extraTools,
+        ...(effective.tools?.length ? { allowTools: effective.tools } : {}),
+      },
       () => agent.send(last, resolvedLocale ? { locale: resolvedLocale } : undefined),
     )
     return { text: result.text, agentId: agent.agentId, steps: result.steps }

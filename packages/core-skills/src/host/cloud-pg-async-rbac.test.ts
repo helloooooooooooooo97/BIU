@@ -308,10 +308,10 @@ describe('core-skills Cloud PG async RBAC (no sync authz/DB calls)', () => {
             ],
           })
 
-          // 1. listEnabledAsync filters out unauthorized skill
+          // 1. listEnabledAsync filters out unauthorized skill (built-in biu-orchestrate remains available)
           const enabled = await skills.listEnabledAsync()
           assert.deepEqual(
-            enabled.map((s) => s.id).sort(),
+            enabled.filter((s) => !s.builtin).map((s) => s.id).sort(),
             ['allowed-skill', 'manual-skill'],
           )
 

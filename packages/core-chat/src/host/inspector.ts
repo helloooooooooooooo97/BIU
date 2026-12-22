@@ -70,14 +70,33 @@ export function isToolActiveForSession(opts: {
   name: string
   mode: AgentToolMode
   pinnedExtras: readonly string[]
+  allowTools?: readonly string[]
   origin?: 'core' | 'store'
   planModeAllowed?: boolean
 }): boolean {
-  if (opts.mode === 'standard') return true
   if (opts.mode === 'plan') {
-    if (typeof opts.planModeAllowed === 'boolean') return opts.planModeAllowed
-    return isStaticPlanModeTool(opts.name)
+    const allowedInPlan =
+      typeof opts.planModeAllowed === 'boolean' ? opts.planModeAllowed : isStaticPlanModeTool(opts.name)
+    if (!allowedInPlan) return false
+    if (opts.allowTools && opts.allowTools.length > 0) {
+      return opts.allowTools.includes(opts.name) || opts.pinnedExtras.includes(opts.name)
+    }
+    return true
   }
+  if (opts.allowTools && opts.allowTools.length > 0) {
+    const isStore = opts.origin === 'store' || toolSourceOf(opts.name, opts.origin) === 'store'
+    if (opts.mode === 'file') {
+      if (isStore) return false
+      if (!(FILE_TOOL_NAMES as readonly string[]).includes(opts.name)) return false
+    }
+    if (opts.allowTools.includes(opts.name)) return true
+    if (opts.pinnedExtras.includes(opts.name)) {
+      if (opts.mode === 'minimal' && isStore) return false
+      return true
+    }
+    return false
+  }
+  if (opts.mode === 'standard') return true
   if (opts.origin === 'store' || toolSourceOf(opts.name, opts.origin) === 'store') return false
   if (opts.mode === 'file') return (FILE_TOOL_NAMES as readonly string[]).includes(opts.name)
   if ((MINIMAL_TOOL_NAMES as readonly string[]).includes(opts.name)) return true
@@ -89,6 +108,7 @@ export function buildInspectorTools(
   opts: {
     mode: AgentToolMode
     pinnedExtras: readonly string[]
+    allowTools?: readonly string[]
     isPlanModeAllowed?: (name: string) => boolean
   },
 ): InspectorToolRow[] {
@@ -107,6 +127,7 @@ export function buildInspectorTools(
           name: item.name,
           mode: opts.mode,
           pinnedExtras: opts.pinnedExtras,
+          allowTools: opts.allowTools,
           origin: item.origin,
           planModeAllowed,
         }),
@@ -129,12 +150,29 @@ export function registerChatInspectorRoutes(
     const record = await visibleSession(id)
     if (!record) return route.send(404, { error: 'unknown session' })
     await ctx.chat.activateAccount()
-    const resolved = ctx.chat.resolveEffective(id)
+    const resolved =
+      typeof ctx.chat.resolveEffectiveAsync === 'function'
+        ? await ctx.chat.resolveEffectiveAsync(id)
+        : ctx.chat.resolveEffective(id)
     const mode: AgentToolMode = normalizeAgentMode(resolved.effective.agentMode)
     const pinnedExtras = Array.isArray(resolved.effective.extraTools) ? resolved.effective.extraTools : []
+    const toolsWhitelist = Array.isArray((resolved.effective as { tools?: unknown }).tools)
+      ? ((resolved.effective as { tools?: string[] }).tools ?? [])
+      : []
+    const skills = Array.isArray((resolved.effective as { skills?: unknown }).skills)
+      ? ((resolved.effective as { skills?: string[] }).skills ?? [])
+      : []
+    const templateId =
+      typeof (resolved.effective as { templateId?: unknown }).templateId === 'string'
+        ? ((resolved.effective as { templateId?: string }).templateId ?? mode)
+        : mode
+    const templateMissing = Boolean(
+      (resolved.effective as { templateMissing?: unknown }).templateMissing,
+    )
     const tools = buildInspectorTools(ctx.tools.catalog(), {
       mode,
       pinnedExtras,
+      allowTools: toolsWhitelist,
       isPlanModeAllowed:
         typeof ctx.tools.isPlanModeAllowed === 'function'
           ? (name) => ctx.tools.isPlanModeAllowed(name)
@@ -165,7 +203,11 @@ export function registerChatInspectorRoutes(
       agentId: id,
       title,
       agentMode: mode,
+      templateId,
+      templateMissing,
       extraTools: pinnedExtras,
+      skills,
+      toolsWhitelist,
       agentState,
       defaults: resolved.defaults,
       config: resolved.config ?? null,

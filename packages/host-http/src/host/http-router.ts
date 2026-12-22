@@ -5,7 +5,16 @@ import FindMyWay, { type HTTPMethod, type Instance as FindMyWayInstance } from '
 import { LRUCache } from 'lru-cache'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { getHttpEnvConfig } from '@biu/host-runtime'
-import { currentPluginId, runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import {
+  currentPluginId,
+  resolveAgentTokenContext,
+  runWithAccount,
+  runWithAgent,
+  runWithAgentCallChain,
+  runWithAgentTokenContext,
+  runWithPromptLocale,
+  runWithRequestWorkspace,
+} from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
@@ -318,6 +327,121 @@ function isAccountControlRoute(pathname: string) {
 
 function isOpsRoute(pathname: string) {
   return pathname === '/api/ops' || pathname.startsWith('/api/ops/')
+}
+
+const PLAN_READ_ONLY_DB_ACTIONS = new Set([
+  'progress',
+  'inspect',
+  'read',
+  'list',
+  'stat',
+  'search',
+  'diff',
+  'get',
+  'query',
+  'status',
+  'retrieve',
+  'preview',
+])
+
+const PLAN_READ_ONLY_TOOLS = new Set([
+  'db_list',
+  'db_read',
+  'db_stat',
+  'skill_list',
+  'skill_read',
+  'fs_list',
+  'fs_read',
+  'clock_now',
+  'web_search',
+  'web_fetch',
+  'job_list',
+  'subagent_list',
+  'subagent_status',
+  'workbench_get',
+])
+
+function isPlanReadOnlyTool(toolName: string, args: unknown): boolean {
+  const name = toolName.trim()
+  if (!name) return false
+  if (PLAN_READ_ONLY_TOOLS.has(name)) return true
+  if (name === 'db_content') {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return true
+    const rec = args as Record<string, unknown>
+    return rec.value === undefined && rec.doc === undefined && rec.patch === undefined
+  }
+  if (name === 'db_action') {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+    const action = String((args as Record<string, unknown>).action ?? '').trim().toLowerCase()
+    return PLAN_READ_ONLY_DB_ACTIONS.has(action)
+  }
+  return false
+}
+
+function needsBodyForPlanCheck(method: Method, pathname: string): boolean {
+  if (method !== 'POST') return false
+  return (
+    pathname === '/api/db/action' ||
+    pathname === '/api/db/tool' ||
+    pathname === '/api/mcp' ||
+    pathname.startsWith('/api/mcp/')
+  )
+}
+
+function isPlanTokenBlockedHttpRequest(method: string, pathname: string, body?: unknown): boolean {
+  const upperMethod = String(method ?? 'GET').toUpperCase()
+  if (upperMethod === 'GET' || upperMethod === 'HEAD' || upperMethod === 'OPTIONS') return false
+  if (!pathname.startsWith('/api/')) return false
+  if (upperMethod === 'POST' && (pathname === '/api/db/grouped-list' || pathname === '/api/db/view-bootstrap')) {
+    return false
+  }
+  if (upperMethod === 'POST' && pathname === '/api/db/action') {
+    const action =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? String((body as Record<string, unknown>).action ?? '').trim().toLowerCase()
+        : ''
+    return !PLAN_READ_ONLY_DB_ACTIONS.has(action)
+  }
+  if (upperMethod === 'POST' && pathname === '/api/db/tool') {
+    const rec = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+    const name = typeof rec?.name === 'string' ? rec.name : ''
+    return !isPlanReadOnlyTool(name, rec?.args)
+  }
+  if (upperMethod === 'POST' && (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/'))) {
+    const rec = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+    const rpcMethod = typeof rec?.method === 'string' ? rec.method.trim() : ''
+    if (rpcMethod !== 'tools/call') return false
+    const params =
+      rec?.params && typeof rec.params === 'object' && !Array.isArray(rec.params)
+        ? (rec.params as Record<string, unknown>)
+        : null
+    const name = typeof params?.name === 'string' ? params.name : ''
+    return !isPlanReadOnlyTool(name, params?.arguments)
+  }
+  if (
+    pathname === '/api/agents' ||
+    pathname.startsWith('/api/agents/') ||
+    pathname === '/api/db/create' ||
+    pathname === '/api/db/update' ||
+    pathname === '/api/db/batch-update' ||
+    pathname === '/api/db/delete' ||
+    pathname === '/api/db/restore' ||
+    pathname === '/api/db/duplicate' ||
+    pathname === '/api/db/content' ||
+    pathname.startsWith('/api/db/content/') ||
+    pathname.startsWith('/api/db/file') ||
+    pathname.startsWith('/api/db/pages/') ||
+    pathname.startsWith('/api/db/banner-gallery') ||
+    pathname === '/api/page/sandbox/patch' ||
+    pathname.startsWith('/api/chat/') ||
+    pathname === '/api/profile'
+  ) {
+    return true
+  }
+  if (upperMethod === 'PUT' || upperMethod === 'PATCH' || upperMethod === 'DELETE') {
+    return true
+  }
+  return false
 }
 
 function isPresignRedirectAssetPattern(pattern: string): boolean {
@@ -855,7 +979,8 @@ export class HttpRouter {
         }
       }
       try {
-        const { accountToken, legacyToken, token } = extractRequestTokens(req)
+        const { bearerToken, accountToken, legacyToken, token } = extractRequestTokens(req)
+        const agentTokenCtx = bearerToken ? resolveAgentTokenContext(bearerToken) : null
         let accountId = ''
         let ticketWorkspace = ''
         const accountStore = getAccountPort(ctx)?.store
@@ -955,6 +1080,15 @@ export class HttpRouter {
             return
           }
         }
+        if (agentTokenCtx?.templateBaseMode === 'plan') {
+          const parsedBody = needsBodyForPlanCheck(method, url.pathname) ? parseJson(await body()) : undefined
+          if (isPlanTokenBlockedHttpRequest(method, url.pathname, parsedBody)) {
+            recordAuthOnce()
+            context.send(403, { error: '只读 plan 模板代理禁止执行写操作', code: 'AGENT_READONLY_PLAN_DENIED' })
+            if (pendingSend) await pendingSend
+            return
+          }
+        }
         if (effectiveWorkspace) obs?.setTraceWorkspace(effectiveWorkspace)
         recordAuthOnce()
         await runWithAccount(accountId, () =>
@@ -980,7 +1114,15 @@ export class HttpRouter {
                 return
               }
             }
-            await match.handler(context)
+            if (agentTokenCtx) {
+              await runWithAgentTokenContext(agentTokenCtx, () =>
+                runWithAgent(agentTokenCtx.callerAgentId, () =>
+                  runWithAgentCallChain({ chain: agentTokenCtx.callChain }, () => match.handler(context)),
+                ),
+              )
+            } else {
+              await match.handler(context)
+            }
           }),
         )
         if (pendingSend) await pendingSend
@@ -995,6 +1137,25 @@ export class HttpRouter {
         } else if (error instanceof BadRequestError) {
           if (!responseCommitted && !pendingSend && !res.headersSent) {
             context.send(400, { error: error.message, code: 'BAD_REQUEST' })
+          }
+        } else if (
+          error instanceof Error &&
+          typeof (error as Error & { status?: unknown }).status === 'number' &&
+          (error as Error & { status: number }).status >= 400 &&
+          (error as Error & { status: number }).status < 500
+        ) {
+          const status = Math.floor((error as Error & { status: number }).status)
+          const rawCode = (error as Error & { code?: unknown }).code
+          const code =
+            typeof rawCode === 'string' && rawCode.trim()
+              ? rawCode.trim()
+              : status === 403
+                ? 'FORBIDDEN'
+                : status === 404
+                  ? 'NOT_FOUND'
+                  : 'BAD_REQUEST'
+          if (!responseCommitted && !pendingSend && !res.headersSent) {
+            context.send(status, { error: error.message || String(error), code })
           }
         } else {
           ctx.logger('http').error(error)

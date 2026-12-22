@@ -150,11 +150,13 @@ test('/skills rows are Skill records, not Page pointers', async () => {
   const spec = (ctx.database as FakeDatabase).specs.find((item) => item.path === '/skills')!
   await spec.create!([{ title: 'ABC', description: '需要执行 ABC 流程时使用', files: fixture.files }])
   const rows = await spec.list()
+  const userRows = rows.filter((row) => !row.builtin)
 
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0]?.title, 'ABC')
-  assert.equal(rows[0]?.enabled, true)
-  assert.equal(rows[0]?.rootPageId, undefined)
+  assert.equal(userRows.length, 1)
+  assert.equal(userRows[0]?.title, 'ABC')
+  assert.equal(userRows[0]?.enabled, true)
+  assert.equal(userRows[0]?.rootPageId, undefined)
+  assert.ok(rows.some((row) => row.id === 'biu-orchestrate' && row.builtin === true))
   assert.equal(spec.schema.fields.source?.type, 'url')
   assert.equal(spec.schema.fields.files?.type, 'file')
   assert.equal(spec.schema.fields.fileList?.writable, false)
@@ -456,7 +458,7 @@ test('skills prompt section localizes cleanly for en-US vs zh-CN', async () => {
   const { ctx } = await boot()
   const emptyEn = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
   assert.match(emptyEn, /Install skills from GitHub: use db_create \/skills/)
-  assert.match(emptyEn, /No skills in \/skills are currently auto-enabled for this agent\./)
+  assert.match(emptyEn, /biu-orchestrate/)
   assert.doesNotMatch(emptyEn, /[\u4e00-\u9fff]/)
 
   ctx.skills.create({

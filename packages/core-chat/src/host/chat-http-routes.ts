@@ -3,9 +3,13 @@ import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-runtime/cloud-folders'
 import {
   currentAccountId,
+  currentAgentCallChain,
+  currentAgentId,
+  currentAgentTokenContext,
   currentPromptLocale,
   currentRequestWorkspaceId,
   normalizePromptLocale,
+  runWithAgentCallChain,
   runWithPromptLocale,
   type PromptLocale,
 } from '@biu/host-runtime/data-paths'
@@ -19,6 +23,9 @@ import {
   resolveGitWorktreeInfoBatch,
 } from '@biu/host-sessions'
 import {
+  AgentGuardError,
+  assertCanSendToAgent,
+  assertCanSpawnChildAgent,
   buildAcpConfigFromPreset,
   inferAcpPreset,
   listAcpPresetsWithAvailability,
@@ -53,6 +60,10 @@ import {
 import { safeParse } from '@biu/types/api-schema'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { ChatConfigPatch } from './chat-config.ts'
+import {
+  parseTemplateAcpConfigOptions,
+  type AgentTemplate,
+} from './agent-templates-store.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/host-http/binary'
 import {
   computeTurnStats,
@@ -381,6 +392,29 @@ function resolveRoutePromptLocale(
   return normalizePromptLocale(explicit) ?? parseOptionalRequestLocale(headers) ?? currentPromptLocale() ?? null
 }
 
+function buildTemplateAcpConfig(tpl: AgentTemplate): SessionAcpConfig | undefined {
+  const parsed = tpl.acpCommand ? parseAcpCommandLine(tpl.acpCommand) : null
+  const configOptions = parseTemplateAcpConfigOptions(tpl.acpConfigOptions)
+  if (!parsed) {
+    if (!tpl.acpModel && !configOptions) return undefined
+    const fallback = buildAcpConfigFromPreset('gemini')
+    if (!fallback) return undefined
+    return stripAcpRemoteSessionId({
+      ...fallback,
+      ...(tpl.acpModel ? { model: tpl.acpModel } : {}),
+      ...(configOptions ? { configOptions } : {}),
+    })
+  }
+  const preset = inferAcpPreset(parsed.command, parsed.args)
+  return stripAcpRemoteSessionId({
+    ...(preset ? { preset } : {}),
+    command: parsed.command,
+    ...(parsed.args.length ? { args: parsed.args } : {}),
+    ...(tpl.acpModel ? { model: tpl.acpModel } : {}),
+    ...(configOptions ? { configOptions } : {}),
+  })
+}
+
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
 
@@ -396,6 +430,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       acp?: Record<string, unknown> | null
       provider?: SessionConfig['provider']
       model?: string
+      templateId?: string
+      agentMode?: string
+      systemPrompt?: string
+      extraTools?: string[]
+      skills?: string[]
+      tools?: string[]
       dependsOn?: string[]
       pipelineTitle?: string
       pipelinePrompt?: string
@@ -410,30 +450,108 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       if (!seededConfig) seededConfig = {}
       return seededConfig
     }
+    const callerTokenCtx = currentAgentTokenContext()
+    const callerAgentId = callerTokenCtx?.callerAgentId ?? currentAgentId()?.trim()
+    if (callerTokenCtx || callerAgentId) {
+      let callerSpawnDepth = callerTokenCtx?.spawnDepth
+      if (callerSpawnDepth === undefined && callerAgentId) {
+        const callerSummary = ctx.sessions.peekSummary?.(callerAgentId) ?? (await ctx.sessions.get(callerAgentId))
+        callerSpawnDepth = callerSummary?.config?.spawnDepth
+      }
+      let activeChildCount: number | undefined
+      if (callerAgentId) {
+        try {
+          const summaries = await ctx.sessions.listSummaries()
+          activeChildCount = summaries.filter((s) => {
+            if (s.config?.spawnedBy !== callerAgentId) return false
+            const st = readAgentStateSnapshot(ctx, s.id)?.state
+            return st === 'working' || st === 'waiting'
+          }).length
+        } catch {
+          activeChildCount = undefined
+        }
+      }
+      try {
+        const lineage = assertCanSpawnChildAgent({
+          callerTokenCtx,
+          callerAgentId,
+          callerSpawnDepth,
+          activeChildCount,
+        })
+        if (lineage.spawnedBy) ensureConfig().spawnedBy = lineage.spawnedBy
+        if (lineage.spawnDepth !== undefined) ensureConfig().spawnDepth = lineage.spawnDepth
+      } catch (error) {
+        if (error instanceof AgentGuardError) {
+          return route.send(error.status, { error: error.message, code: error.code })
+        }
+        throw error
+      }
+    }
+    const rawTemplateId = typeof payload.templateId === 'string' ? payload.templateId.trim() : ''
+    const tpl = rawTemplateId ? await chat.templatesStore?.getAsync?.(rawTemplateId) : null
     const allowLocalAcp = Boolean(getRuntimeCapabilities().allowLocalDiskState)
     if (allowLocalAcp) {
       if (payload.runtime === 'acp') {
         const explicitAcp = stripAcpRemoteSessionId(payload.acp)
         const fallbackAcp = explicitAcp ?? stripAcpRemoteSessionId(buildAcpConfigFromPreset('gemini'))
         if (fallbackAcp) {
-          seededConfig = { runtime: 'acp', acp: fallbackAcp }
+          ensureConfig().runtime = 'acp'
+          ensureConfig().acp = fallbackAcp
         }
-      } else if (payload.runtime !== 'native') {
+      } else if (payload.runtime === 'native') {
+        ensureConfig().runtime = 'native'
+      } else if (tpl?.runtime === 'acp') {
+        const tplAcp = buildTemplateAcpConfig(tpl) ?? stripAcpRemoteSessionId(buildAcpConfigFromPreset('gemini'))
+        if (tplAcp) {
+          ensureConfig().runtime = 'acp'
+          ensureConfig().acp = tplAcp
+        }
+      } else if (tpl?.runtime === 'native') {
+        ensureConfig().runtime = 'native'
+      } else {
         await chat.activateAccount?.()
         const defaults = chat.getDefaultAcpRuntime?.()
         if (defaults?.runtime === 'acp' && defaults.acp) {
           const inherited = stripAcpRemoteSessionId(defaults.acp)
           if (inherited) {
-            seededConfig = { runtime: 'acp', acp: inherited }
+            ensureConfig().runtime = 'acp'
+            ensureConfig().acp = inherited
           }
         }
       }
     }
+    if (rawTemplateId) {
+      ensureConfig().templateId = rawTemplateId
+      if (tpl) {
+        ensureConfig().agentMode = isAgentToolMode(payload.agentMode) ? payload.agentMode : tpl.baseMode
+      } else if (isAgentToolMode(rawTemplateId) && !isAgentToolMode(payload.agentMode)) {
+        ensureConfig().agentMode = rawTemplateId
+      }
+    }
+    if (isAgentToolMode(payload.agentMode)) {
+      ensureConfig().agentMode = payload.agentMode
+    }
     if (payload.provider === 'deepseek' || payload.provider === 'openai' || payload.provider === 'anthropic') {
       ensureConfig().provider = payload.provider
+    } else if (tpl?.provider === 'deepseek' || tpl?.provider === 'openai' || tpl?.provider === 'anthropic') {
+      ensureConfig().provider = tpl.provider
     }
     if (typeof payload.model === 'string' && payload.model.trim()) {
       ensureConfig().model = payload.model.trim()
+    } else if (tpl?.model) {
+      ensureConfig().model = tpl.model
+    }
+    if (typeof payload.systemPrompt === 'string') {
+      ensureConfig().systemPrompt = payload.systemPrompt
+    }
+    if (Array.isArray(payload.extraTools)) {
+      ensureConfig().extraTools = [...new Set(payload.extraTools.map((n) => String(n).trim()).filter(Boolean))]
+    }
+    if (Array.isArray(payload.skills)) {
+      ensureConfig().skills = [...new Set(payload.skills.map((n) => String(n).trim()).filter(Boolean))]
+    }
+    if (Array.isArray(payload.tools)) {
+      ensureConfig().tools = [...new Set(payload.tools.map((n) => String(n).trim()).filter(Boolean))]
     }
     if (Array.isArray(payload.dependsOn) && payload.dependsOn.length > 0) {
       try {
@@ -518,6 +636,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         provider?: SessionConfig['provider']
         systemPrompt?: string | null
         agentMode?: AgentToolMode
+        templateId?: string | null
+        skills?: string[] | null
+        tools?: string[] | null
         extraTools?: string[]
         tag?: SessionConfig['tag']
         tags?: string[]
@@ -554,12 +675,6 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           if (!('runtime' in patch)) patch.runtime = 'native'
         }
       }
-      if (patch.runtime === 'acp' && !patch.acp) {
-        const cur = ctx.sessions.peek(route.params.id)?.config ?? (await ctx.sessions.get(route.params.id))?.config
-        if (!cur?.acp?.command) {
-          patch.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
-        }
-      }
       if (typeof payload.model === 'string') patch.model = payload.model
       if (payload.provider === 'deepseek' || payload.provider === 'openai' || payload.provider === 'anthropic') {
         patch.provider = payload.provider
@@ -569,6 +684,61 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
       if (isAgentToolMode(payload.agentMode)) patch.agentMode = payload.agentMode
       if (Array.isArray(payload.extraTools)) patch.extraTools = payload.extraTools.map((name) => String(name))
+      if ('skills' in payload) {
+        if (payload.skills === null) patch.skills = null
+        else if (Array.isArray(payload.skills)) patch.skills = payload.skills.map((name) => String(name))
+      }
+      if ('tools' in payload) {
+        if (payload.tools === null) patch.tools = null
+        else if (Array.isArray(payload.tools)) patch.tools = payload.tools.map((name) => String(name))
+      }
+      if ('templateId' in payload) {
+        if (payload.templateId === null || !String(payload.templateId ?? '').trim()) {
+          patch.templateId = null
+        } else {
+          const tid = String(payload.templateId).trim()
+          patch.templateId = tid
+          const tpl = await chat.templatesStore?.getAsync?.(tid)
+          if (tpl) {
+            if (!('agentMode' in patch)) patch.agentMode = tpl.baseMode
+            if (payload.applyTemplateDefaults === true) {
+              if (
+                tpl.runtime === 'acp' &&
+                getRuntimeCapabilities().allowLocalDiskState &&
+                !('runtime' in patch) &&
+                !('acp' in patch)
+              ) {
+                const tplAcp = buildTemplateAcpConfig(tpl)
+                if (tplAcp) {
+                  patch.runtime = 'acp'
+                  patch.acp = tplAcp
+                }
+              } else if (tpl.runtime === 'native' && !('runtime' in patch)) {
+                patch.runtime = 'native'
+              }
+              if (
+                (tpl.provider === 'deepseek' || tpl.provider === 'openai' || tpl.provider === 'anthropic') &&
+                !('provider' in patch)
+              ) {
+                patch.provider = tpl.provider
+              }
+              if (tpl.model && !('model' in patch)) {
+                patch.model = tpl.model
+              }
+            }
+          } else if (isAgentToolMode(tid) && !('agentMode' in patch)) {
+            patch.agentMode = tid
+          }
+        }
+      } else if (isAgentToolMode(payload.agentMode)) {
+        patch.templateId = payload.agentMode
+      }
+      if (patch.runtime === 'acp' && !patch.acp) {
+        const cur = ctx.sessions.peek(route.params.id)?.config ?? (await ctx.sessions.get(route.params.id))?.config
+        if (!cur?.acp?.command) {
+          patch.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+        }
+      }
       if (payload.tag && typeof payload.tag === 'object' && !Array.isArray(payload.tag)) {
         patch.tag = payload.tag as SessionConfig['tag']
       }
@@ -622,6 +792,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           runtime?: SessionRuntime | null
           acp?: SessionAcpConfig | null
           systemPrompt?: string | null
+          templateId?: string | null
+          skills?: string[] | null
+          tools?: string[] | null
           inspector?: SessionConfig['inspector'] | null
           dependsOn?: string[] | null
           pipelineTitle?: string | null
@@ -639,7 +812,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           await chat.patch?.({ defaultRuntime: 'native' })
         }
       }
-      const resolved = chat.resolveEffective(record.id)
+      const resolved =
+        typeof chat.resolveEffectiveAsync === 'function'
+          ? await chat.resolveEffectiveAsync(record.id)
+          : chat.resolveEffective(record.id)
       const agentState = readAgentStateSnapshot(ctx, record.id, { config: record.config })
       route.send(200, {
         id: record.id,
@@ -1091,8 +1267,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const effectiveTools = chat.resolveEffective(record.id).effective
     const toolsSchemaTokens = estimateTokens(
       JSON.stringify(
-        runWithToolPolicy({ mode: effectiveTools.agentMode, extras: effectiveTools.extraTools }, () =>
-          ctx.tools.schemas(),
+        runWithToolPolicy(
+          { mode: effectiveTools.agentMode, extras: effectiveTools.extraTools, allowTools: effectiveTools.tools },
+          () => ctx.tools.schemas(),
         ),
       ),
     )
@@ -1234,6 +1411,21 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!sessionRecord) {
       return
     }
+    let nextCallChain: string[] | null = null
+    try {
+      const checked = assertCanSendToAgent({
+        targetAgentId: route.params.id,
+        callerTokenCtx: currentAgentTokenContext(),
+        callerAgentId: currentAgentId(),
+        callChain: currentAgentCallChain()?.chain,
+      })
+      if (checked.nextChain.length > 0) nextCallChain = checked.nextChain
+    } catch (error) {
+      if (error instanceof AgentGuardError) {
+        return route.send(error.status, { error: error.message, code: error.code })
+      }
+      throw error
+    }
     const liveContext = sanitizeLiveUiContext(payload.liveContext)
     if (liveContext && (liveContext.clientId || liveContext.workbenchMode || liveContext.workbenchId)) {
       const workbench =
@@ -1367,7 +1559,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       })
     }
     try {
-      const turn = await runWithPromptLocale(requestLocale, () => agent.send(text, sendOpts))
+      const runSend = () => runWithPromptLocale(requestLocale, () => agent.send(text, sendOpts))
+      const turn = await (nextCallChain ? runWithAgentCallChain({ chain: nextCallChain }, runSend) : runSend())
       const agentState = readAgentStateSnapshot(ctx, agent.agentId)
       const active = isAgentStateActive(agentState.state)
       route.send(200, {

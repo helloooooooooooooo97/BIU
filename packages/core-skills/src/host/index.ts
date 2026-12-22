@@ -21,12 +21,21 @@ import {
   bindObservability,
   getAccountPort,
   getBlobPort,
+  getChatPort,
   getObservabilityPort,
   getSqlDriverPort,
   type AccountActorPort,
   type BlobStorePort,
 } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
+import { readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
+import {
+  builtinSkillRecords,
+  builtinSkillToRecord,
+  createBuiltinReadOnlyError,
+  getBuiltinSkill,
+  isBuiltinSkill,
+} from './builtin-skills.ts'
 import { skillsCollection } from './collection.ts'
 import {
   LEGACY_MIGRATED,
@@ -57,6 +66,7 @@ export class SkillsService extends Service {
   private defaultStore: SkillsStore
   private workspaceStores = new BoundedMap<string, SkillsStore>(MAX_WORKSPACE_STORES_CACHE)
   private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
+  private builtinEditorSynced = new Set<string>()
 
   constructor(ctx: Context) {
     super(ctx, 'skills')
@@ -71,6 +81,9 @@ export class SkillsService extends Service {
           this.workspaceStores.delete(safe)
           for (const key of [...this.userEnabledCache.keys()]) {
             if (key.startsWith(`${safe}\0`)) this.userEnabledCache.delete(key)
+          }
+          for (const key of [...this.builtinEditorSynced]) {
+            if (key.startsWith(`${String(workspaceId ?? '').trim()}\0`)) this.builtinEditorSynced.delete(key)
           }
         }
       })
@@ -89,6 +102,7 @@ export class SkillsService extends Service {
         offRevoked()
         this.workspaceStores.clear()
         this.userEnabledCache.clear()
+        this.builtinEditorSynced.clear()
       }
     }, 'skills.workspace-cleanup')
     ctx.inject(['systemPrompt'], (inner) => {
@@ -188,6 +202,7 @@ export class SkillsService extends Service {
   }
 
   private canReadSkill(id: string): boolean {
+    if (isBuiltinSkill(id)) return true
     if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
@@ -201,6 +216,7 @@ export class SkillsService extends Service {
   }
 
   private async canReadSkillAsync(id: string): Promise<boolean> {
+    if (isBuiltinSkill(id)) return true
     if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization as
       | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
@@ -348,6 +364,7 @@ export class SkillsService extends Service {
   }
 
   private legacyEnabledForViewer(skill: SkillRecord): boolean {
+    if (isBuiltinSkill(skill.id)) return skill.enabled
     const scope = this.userEnabledScope()
     if (!scope) return skill.enabled
     const map = this.loadUserEnabledMap(scope.wsId, scope.accountId)
@@ -359,6 +376,7 @@ export class SkillsService extends Service {
   }
 
   private async legacyEnabledForViewerAsync(skill: SkillRecord): Promise<boolean> {
+    if (isBuiltinSkill(skill.id)) return skill.enabled
     const scope = this.userEnabledScope()
     if (!scope) return skill.enabled
     const map = await this.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
@@ -392,11 +410,17 @@ export class SkillsService extends Service {
   }
 
   resolveSkillViewerActivation(skill: SkillRecord): EffectiveViewerActivation {
+    if (isBuiltinSkill(skill.id)) {
+      return resolveViewerActivation('skill', emptyActivationBundle(), skill.enabled)
+    }
     const legacy = this.legacyEnabledForViewer(skill)
     return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
   }
 
   async resolveSkillViewerActivationAsync(skill: SkillRecord): Promise<EffectiveViewerActivation> {
+    if (isBuiltinSkill(skill.id)) {
+      return resolveViewerActivation('skill', emptyActivationBundle(), skill.enabled)
+    }
     const legacy = await this.legacyEnabledForViewerAsync(skill)
     const ctx = await this.activationContextAsync()
     if (!ctx) {
@@ -413,6 +437,13 @@ export class SkillsService extends Service {
   }
 
   resolveSkillAgentActivation(skill: SkillRecord, agentId: string): EffectiveAgentActivation {
+    if (isBuiltinSkill(skill.id)) {
+      return resolveAgentActivation('skill', emptyActivationBundle(), {
+        agentId,
+        usePersonalOverride: true,
+        legacyEnabled: skill.enabled,
+      })
+    }
     const legacy = this.legacyEnabledForViewer(skill)
     return resolveAgentActivation('skill', emptyActivationBundle(), {
       agentId,
@@ -422,6 +453,13 @@ export class SkillsService extends Service {
   }
 
   async resolveSkillAgentActivationAsync(skill: SkillRecord, agentId: string): Promise<EffectiveAgentActivation> {
+    if (isBuiltinSkill(skill.id)) {
+      return resolveAgentActivation('skill', emptyActivationBundle(), {
+        agentId,
+        usePersonalOverride: true,
+        legacyEnabled: skill.enabled,
+      })
+    }
     const legacy = await this.legacyEnabledForViewerAsync(skill)
     const ctx = await this.activationContextAsync()
     if (!ctx) {
@@ -449,14 +487,85 @@ export class SkillsService extends Service {
     })
   }
 
-  private withAccountEnabled(skill: SkillRecord): SkillRecord & { activationScope?: string } {
+  private withAccountEnabled(
+    skill: SkillRecord & { builtin?: boolean },
+  ): SkillRecord & { activationScope?: string; builtin?: boolean } {
     const view = this.resolveSkillViewerActivation(skill)
-    return { ...skill, enabled: view.enabled, activationScope: view.summary }
+    const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
+    return { ...skill, enabled: view.enabled, activationScope: view.summary, ...(builtin ? { builtin: true } : {}) }
   }
 
-  private async withAccountEnabledAsync(skill: SkillRecord): Promise<SkillRecord & { activationScope?: string }> {
+  private async withAccountEnabledAsync(
+    skill: SkillRecord & { builtin?: boolean },
+  ): Promise<SkillRecord & { activationScope?: string; builtin?: boolean }> {
     const view = await this.resolveSkillViewerActivationAsync(skill)
-    return { ...skill, enabled: view.enabled, activationScope: view.summary }
+    const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
+    return { ...skill, enabled: view.enabled, activationScope: view.summary, ...(builtin ? { builtin: true } : {}) }
+  }
+
+  private mergeWithBuiltins(userSkills: SkillRecord[]): Array<SkillRecord & { builtin?: boolean }> {
+    const merged: Array<SkillRecord & { builtin?: boolean }> = [...builtinSkillRecords()]
+    for (const skill of userSkills) {
+      if (!isBuiltinSkill(skill.id)) merged.push(skill)
+    }
+    return merged.sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
+  }
+
+  private async ensureBuiltinEditorContentAsync(record: SkillRecord, force = false): Promise<void> {
+    const rawSql = getSqlDriverPort(this.ctx)
+    if (!rawSql) return
+    const wsId = currentRequestWorkspaceId().trim()
+    const cacheKey = `${wsId}\0${record.id}`
+    if (!force && this.builtinEditorSynced.has(cacheKey)) return
+    const sql = wsId ? rawSql.forWorkspace(wsId) : rawSql
+    try {
+      const existing = await readEditorDocRecordAsync(sql, '/skills', record.id)
+      if (existing.body !== record.notes) {
+        await writeEditorContentAsync(sql, '/skills', record.id, record.notes)
+      }
+      this.builtinEditorSynced.add(cacheKey)
+    } catch {
+      // SQL driver may be unavailable or read-only in minimal test contexts.
+    }
+  }
+
+  private resolveTemplateSkillIdsSync(agentId: string | undefined): Set<string> {
+    if (!agentId) return new Set()
+    try {
+      const chat = getChatPort(this.ctx) as
+        | {
+            resolveEffective?: (agentId?: string | null) => { effective?: { skills?: readonly string[] } } | undefined
+          }
+        | undefined
+      const ids = chat?.resolveEffective?.(agentId)?.effective?.skills
+      if (!Array.isArray(ids)) return new Set()
+      return new Set(ids.map((id) => String(id ?? '').trim()).filter(Boolean))
+    } catch {
+      return new Set()
+    }
+  }
+
+  private async resolveTemplateSkillIdsAsync(agentId: string | undefined): Promise<Set<string>> {
+    if (!agentId) return new Set()
+    try {
+      const chat = getChatPort(this.ctx) as
+        | {
+            resolveEffective?: (agentId?: string | null) => { effective?: { skills?: readonly string[] } } | undefined
+            resolveEffectiveAsync?: (
+              agentId?: string | null,
+            ) => Promise<{ effective?: { skills?: readonly string[] } } | undefined>
+          }
+        | undefined
+      const resolved =
+        typeof chat?.resolveEffectiveAsync === 'function'
+          ? await chat.resolveEffectiveAsync(agentId)
+          : chat?.resolveEffective?.(agentId)
+      const ids = resolved?.effective?.skills
+      if (!Array.isArray(ids)) return new Set()
+      return new Set(ids.map((id) => String(id ?? '').trim()).filter(Boolean))
+    } catch {
+      return new Set()
+    }
   }
 
   private async primeUserEnabledScopeAsync() {
@@ -464,22 +573,32 @@ export class SkillsService extends Service {
     if (scope) await this.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
   }
 
-  list(): Array<SkillRecord & { activationScope?: string }> {
-    return (this.activeStore()?.list() ?? []).map((skill) => this.withAccountEnabled(skill))
+  list(): Array<SkillRecord & { activationScope?: string; builtin?: boolean }> {
+    const store = this.activeStore()
+    if (!store) return []
+    return this.mergeWithBuiltins(store.list()).map((skill) => this.withAccountEnabled(skill))
   }
 
-  async listAsync(): Promise<Array<SkillRecord & { activationScope?: string }>> {
+  async listAsync(): Promise<Array<SkillRecord & { activationScope?: string; builtin?: boolean }>> {
     await this.primeUserEnabledScopeAsync()
-    const raw = (await this.activeStore()?.listAsync()) ?? []
+    const store = this.activeStore()
+    if (!store) return []
+    const raw = this.mergeWithBuiltins(await store.listAsync())
     return Promise.all(raw.map((skill) => this.withAccountEnabledAsync(skill)))
   }
 
   listEnabled() {
+    const store = this.activeStore()
+    if (!store) return []
     const agentId = currentAgentId()
-    const raw = this.activeStore()?.list() ?? []
+    const templateSkillIds = this.resolveTemplateSkillIdsSync(agentId)
+    const raw = this.mergeWithBuiltins(store.list())
     return raw
       .filter((skill) => {
-        if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
+        if (!this.canReadSkill(skill.id)) return false
+        if (templateSkillIds.has(skill.id)) return true
+        if (!skill.description.trim()) return false
+        if (isBuiltinSkill(skill.id)) return true
         if (agentId) return this.resolveSkillAgentActivation(skill, agentId).autoInject
         return this.resolveSkillViewerActivation(skill).enabled
       })
@@ -488,14 +607,24 @@ export class SkillsService extends Service {
 
   async listEnabledAsync() {
     await this.primeUserEnabledScopeAsync()
+    const store = this.activeStore()
+    if (!store) return []
     const agentId = currentAgentId()
-    const raw = (await this.activeStore()?.listAsync()) ?? []
-    const out: Array<SkillRecord & { activationScope?: string }> = []
+    const templateSkillIds = await this.resolveTemplateSkillIdsAsync(agentId)
+    const raw = this.mergeWithBuiltins(await store.listAsync())
+    const out: Array<SkillRecord & { activationScope?: string; builtin?: boolean }> = []
     for (const skill of raw) {
-      if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
-      const allowed = agentId
-        ? (await this.resolveSkillAgentActivationAsync(skill, agentId)).autoInject
-        : (await this.resolveSkillViewerActivationAsync(skill)).enabled
+      if (!(await this.canReadSkillAsync(skill.id))) continue
+      if (templateSkillIds.has(skill.id)) {
+        out.push(await this.withAccountEnabledAsync(skill))
+        continue
+      }
+      if (!skill.description.trim()) continue
+      const allowed = isBuiltinSkill(skill.id)
+        ? true
+        : agentId
+          ? (await this.resolveSkillAgentActivationAsync(skill, agentId)).autoInject
+          : (await this.resolveSkillViewerActivationAsync(skill)).enabled
       if (allowed) out.push(await this.withAccountEnabledAsync(skill))
     }
     return out
@@ -520,13 +649,25 @@ export class SkillsService extends Service {
   }
 
   recordOrNull(id: string) {
-    const skill = this.activeStore()?.get(id) ?? null
+    const store = this.activeStore()
+    if (!store) return null
+    const builtin = getBuiltinSkill(id)
+    if (builtin) return this.withAccountEnabled(builtinSkillToRecord(builtin))
+    const skill = store.get(id) ?? null
     return skill ? this.withAccountEnabled(skill) : null
   }
 
   async recordOrNullAsync(id: string) {
     await this.primeUserEnabledScopeAsync()
-    const skill = (await this.activeStore()?.getAsync(id)) ?? null
+    const store = this.activeStore()
+    if (!store) return null
+    const builtin = getBuiltinSkill(id)
+    if (builtin) {
+      const rec = builtinSkillToRecord(builtin)
+      await this.ensureBuiltinEditorContentAsync(rec)
+      return this.withAccountEnabledAsync(rec)
+    }
+    const skill = (await store.getAsync(id)) ?? null
     return skill ? this.withAccountEnabledAsync(skill) : null
   }
 
@@ -536,6 +677,7 @@ export class SkillsService extends Service {
   }
 
   async filesOfAsync(id: string): Promise<string[]> {
+    if (isBuiltinSkill(id)) return []
     try {
       return (await this.activeStore()?.listFilesAsync(id)) ?? []
     } catch {
@@ -559,14 +701,19 @@ export class SkillsService extends Service {
   }
 
   record(id: string) {
-    const skill = this.requireStore().get(id)
+    const store = this.requireStore()
+    const builtin = getBuiltinSkill(id)
+    if (builtin) return this.withAccountEnabled(builtinSkillToRecord(builtin))
+    const skill = store.get(id)
     if (!skill) throw new Error(`unknown skill: ${id}`)
     return this.withAccountEnabled(skill)
   }
 
   read(id: string) {
     if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
-    const raw = this.requireStore().get(id)
+    const store = this.requireStore()
+    const builtin = getBuiltinSkill(id)
+    const raw = builtin ? builtinSkillToRecord(builtin) : store.get(id)
     if (!raw) throw new Error(`unknown skill: ${id}`)
     return this.formatReadSkill(id, raw)
   }
@@ -574,7 +721,9 @@ export class SkillsService extends Service {
   async readAsync(id: string) {
     if (!(await this.canReadSkillAsync(id))) throw new Error(`permission denied: skill ${id}`)
     await this.primeUserEnabledScopeAsync()
-    const raw = await this.requireStore().getAsync(id)
+    const store = this.requireStore()
+    const builtin = getBuiltinSkill(id)
+    const raw = builtin ? builtinSkillToRecord(builtin) : await store.getAsync(id)
     if (!raw) throw new Error(`unknown skill: ${id}`)
     return this.formatReadSkillAsync(id, raw)
   }
@@ -618,6 +767,7 @@ export class SkillsService extends Service {
   }
 
   create(input: Parameters<SkillsStore['create']>[0]) {
+    if (input.id && isBuiltinSkill(input.id)) throw createBuiltinReadOnlyError(input.id, 'write')
     const created = this.requireStore().create(input)
     const scope = this.userEnabledScope()
     if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, created.id, created.enabled)
@@ -626,6 +776,7 @@ export class SkillsService extends Service {
   }
 
   async createAsync(input: Parameters<SkillsStore['create']>[0]) {
+    if (input.id && isBuiltinSkill(input.id)) throw createBuiltinReadOnlyError(input.id, 'write')
     const created = await this.requireStore().createAsync(input)
     const scope = this.userEnabledScope()
     if (scope) await this.writeUserEnabledAsync(scope.wsId, scope.accountId, created.id, created.enabled)
@@ -638,6 +789,7 @@ export class SkillsService extends Service {
   }
 
   async importAsync(input: SkillImportInput) {
+    if (input.id && isBuiltinSkill(input.id)) throw createBuiltinReadOnlyError(input.id, 'write')
     const created = await this.requireStore().importAsync(input)
     const scope = this.userEnabledScope()
     if (scope) await this.writeUserEnabledAsync(scope.wsId, scope.accountId, created.id, created.enabled)
@@ -673,6 +825,7 @@ export class SkillsService extends Service {
   }
 
   patch(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
+    if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
     const scope = this.userEnabledScope()
     if (scope && patch.enabled !== undefined) {
       const existing = this.requireStore().get(id)
@@ -685,6 +838,11 @@ export class SkillsService extends Service {
   }
 
   async patchAsync(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
+    const builtin = getBuiltinSkill(id)
+    if (builtin) {
+      await this.ensureBuiltinEditorContentAsync(builtinSkillToRecord(builtin), true)
+      throw createBuiltinReadOnlyError(id, 'update')
+    }
     const scope = this.userEnabledScope()
     if (scope && patch.enabled !== undefined) {
       const { enabled, ...sharedPatch } = patch
@@ -703,6 +861,7 @@ export class SkillsService extends Service {
   }
 
   setEnabled(id: string, enabled: boolean) {
+    if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
     const scope = this.userEnabledScope()
     const actCtx = this.activationContext()
     if (scope) {
@@ -716,6 +875,7 @@ export class SkillsService extends Service {
   }
 
   async setEnabledAsync(id: string, enabled: boolean) {
+    if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
     const scope = this.userEnabledScope()
     const actCtx = await this.activationContextAsync()
     if (scope) {
@@ -784,10 +944,12 @@ export class SkillsService extends Service {
   }
 
   remove(id: string) {
+    if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'delete')
     return this.removeAsync(id)
   }
 
   async removeAsync(id: string) {
+    if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'delete')
     const removed = await this.requireStore().removeAsync(id)
     if (removed) await this.afterRemoveAsync(id)
     return removed
@@ -807,12 +969,15 @@ export class SkillsService extends Service {
           'source 写上游 URL（仓库或具体 md），版权可追溯。',
         ]
     const lines = skills.map((skill) => {
+      const builtin = getBuiltinSkill(skill.id)
+      const displayName = (isEn && builtin?.nameEn) || skill.name
+      const displayDesc = ((isEn && builtin?.descriptionEn) || skill.description).trim() || displayName
       if (isEn) {
         const src = skill.source ? ` (source: ${skill.source})` : ''
-        return `- ${skill.id} (${skill.name}): ${skill.description}${src}`
+        return `- ${skill.id} (${displayName}): ${displayDesc}${src}`
       }
       const src = skill.source ? ` 来源 ${skill.source}` : ''
-      return `- ${skill.id}（${skill.name}）：${skill.description}${src}`
+      return `- ${skill.id}（${displayName}）：${displayDesc}${src}`
     })
     const manualLine = manual.length
       ? [
@@ -842,13 +1007,22 @@ export class SkillsService extends Service {
   }
 
   promptSection(locale?: string | null) {
+    const store = this.activeStore()
     const agentId = currentAgentId()
-    const raw = this.activeStore()?.list() ?? []
+    const templateSkillIds = this.resolveTemplateSkillIdsSync(agentId)
+    const raw = store ? this.mergeWithBuiltins(store.list()) : []
     const skills: SkillRecord[] = []
     const manual: SkillRecord[] = []
     for (const skill of raw) {
-      if (!skill.description.trim() || !this.canReadSkill(skill.id)) continue
-      if (agentId) {
+      if (!this.canReadSkill(skill.id)) continue
+      if (templateSkillIds.has(skill.id)) {
+        skills.push(skill)
+        continue
+      }
+      if (!skill.description.trim()) continue
+      if (isBuiltinSkill(skill.id)) {
+        skills.push(skill)
+      } else if (agentId) {
         const act = this.resolveSkillAgentActivation(skill, agentId)
         if (act.autoInject) skills.push(skill)
         else if (act.active) manual.push(skill)
@@ -861,13 +1035,22 @@ export class SkillsService extends Service {
 
   async promptSectionAsync(locale?: string | null): Promise<string> {
     await this.primeUserEnabledScopeAsync()
+    const store = this.activeStore()
     const agentId = currentAgentId()
-    const raw = (await this.activeStore()?.listAsync()) ?? []
+    const templateSkillIds = await this.resolveTemplateSkillIdsAsync(agentId)
+    const raw = store ? this.mergeWithBuiltins(await store.listAsync()) : []
     const skills: SkillRecord[] = []
     const manual: SkillRecord[] = []
     for (const skill of raw) {
-      if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
-      if (agentId) {
+      if (!(await this.canReadSkillAsync(skill.id))) continue
+      if (templateSkillIds.has(skill.id)) {
+        skills.push(skill)
+        continue
+      }
+      if (!skill.description.trim()) continue
+      if (isBuiltinSkill(skill.id)) {
+        skills.push(skill)
+      } else if (agentId) {
         const act = await this.resolveSkillAgentActivationAsync(skill, agentId)
         if (act.autoInject) skills.push(skill)
         else if (act.active) manual.push(skill)
@@ -990,6 +1173,12 @@ export function apply(ctx: Context) {
   ctx.effect(() => () => clearTimeout(migrationTimer))
 }
 
+export {
+  BUILTIN_SKILLS,
+  getBuiltinSkill,
+  isBuiltinSkill,
+  type BuiltinSkillDef,
+} from './builtin-skills.ts'
 export type { SkillImportFile, SkillImportInput, SkillRecord } from './store.ts'
 export { skillRoot } from './store.ts'
 
