@@ -1281,3 +1281,193 @@ test('ACP approval control distinguishes all 3 modes (hold / accept-edits / auto
   assert.deepEqual(postedModes, ['accept-edits', 'auto', 'hold'])
   assert.equal(refreshApprovals.mock.calls.length, 3)
 })
+
+test('ComposerModelMenu renders three-state ACP status badges and keeps terminal button active for unauthenticated CLIs', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'opencode',
+      label: 'OpenCode',
+      command: 'opencode',
+      args: ['acp'],
+      commandLine: 'opencode acp',
+      note: 'OpenCode',
+      available: false,
+      installed: false,
+      authenticated: false,
+      status: 'not_installed' as const,
+      installedNative: false,
+      viaNpx: false,
+      installCommand: 'curl -fsSL https://opencode.ai/install | bash',
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini CLI',
+      command: 'gemini',
+      args: ['--acp'],
+      commandLine: 'gemini --acp',
+      note: 'Google Gemini CLI',
+      available: true,
+      installed: true,
+      authenticated: false,
+      status: 'unauthenticated' as const,
+      installedNative: true,
+      viaNpx: false,
+    },
+    {
+      id: 'codex',
+      label: 'Codex CLI',
+      command: 'npx',
+      args: ['-y', '@zed-industries/codex-acp'],
+      commandLine: 'npx -y @zed-industries/codex-acp',
+      note: 'OpenAI Codex CLI',
+      available: true,
+      installed: true,
+      authenticated: true,
+      status: 'ready' as const,
+      installedNative: true,
+      viaNpx: true,
+    },
+  ]
+
+  const selectedAcp: string[] = []
+  const openedTerminals: Array<{ cliId?: string; mode?: string }> = []
+  const off = onAppEvent('biu:open-terminal-tab', (detail: OpenTerminalTabEventDetail | undefined) => {
+    if (detail) openedTerminals.push({ cliId: detail.cliId, mode: detail.mode })
+  })
+
+  try {
+    render(
+      createElement(ComposerModelMenu, {
+        models,
+        current: models[0]!,
+        endpointLabels: { deepseek: 'DeepSeek' },
+        mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+        capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+        acpSupported: true,
+        acpPresets: presets,
+        activeAcp: null,
+        onSelect: () => undefined,
+        onMode: () => undefined,
+        onAddModels: () => undefined,
+        onSelectAcp: (preset) => selectedAcp.push(preset.id),
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('composer-acp-row'))
+
+    // Order: ready (codex) -> unauthenticated (gemini) -> not_installed (opencode)
+    const optionIds = Array.from(document.body.querySelectorAll('[data-testid^="composer-acp-option-"]'))
+      .map((el) => el.getAttribute('data-testid'))
+      .filter((id): id is string => Boolean(id && id !== 'composer-acp-option-native'))
+    assert.deepEqual(optionIds, [
+      'composer-acp-option-codex',
+      'composer-acp-option-gemini',
+      'composer-acp-option-opencode',
+    ])
+
+    // Ready: green dot + 已就绪 + terminal button
+    const codexOpt = screen.getByTestId('composer-acp-option-codex')
+    assert.equal(codexOpt.getAttribute('data-status'), 'ready')
+    assert.match(codexOpt.textContent ?? '', /已就绪/)
+    assert.ok(codexOpt.querySelector('.composer-acp-dot.is-ready'))
+    assert.ok(screen.getByTestId('composer-acp-terminal-codex'))
+
+    // Unauthenticated: amber dot + 未登录 (not green, not dimmed) + terminal button clickable
+    const geminiOpt = screen.getByTestId('composer-acp-option-gemini')
+    assert.equal(geminiOpt.getAttribute('data-status'), 'unauthenticated')
+    assert.match(geminiOpt.textContent ?? '', /未登录/)
+    assert.ok(geminiOpt.querySelector('.composer-acp-dot.is-unauthenticated'))
+    assert.equal(geminiOpt.querySelector('.composer-acp-dot.is-ready'), null)
+    assert.ok(geminiOpt.classList.contains('is-unauthenticated'))
+    assert.equal(geminiOpt.classList.contains('is-uninstalled'), false)
+
+    const geminiTerminalBtn = screen.getByTestId('composer-acp-terminal-gemini')
+    fireEvent.click(geminiTerminalBtn)
+    assert.deepEqual(openedTerminals, [{ cliId: 'gemini', mode: 'interactive' }])
+    assert.equal(selectedAcp.length, 0)
+
+    // Clicking unauthenticated row selects it without showing install hint
+    fireEvent.click(geminiOpt)
+    assert.deepEqual(selectedAcp, ['gemini'])
+    assert.equal(screen.queryByTestId('composer-acp-install-hint'), null)
+
+    // Not installed: grey dot + 未安装 + dimmed + no terminal button
+    const openCodeOpt = screen.getByTestId('composer-acp-option-opencode')
+    assert.equal(openCodeOpt.getAttribute('data-status'), 'not_installed')
+    assert.match(openCodeOpt.textContent ?? '', /未安装/)
+    assert.ok(openCodeOpt.querySelector('.composer-acp-dot.is-missing'))
+    assert.ok(openCodeOpt.classList.contains('is-uninstalled'))
+    assert.equal(screen.queryByTestId('composer-acp-terminal-opencode'), null)
+  } finally {
+    off()
+  }
+})
+
+test('useComposerAcp promotes cached unauthenticated preset to ready when model probe succeeds', async () => {
+  window.localStorage.setItem(
+    'biu:composer-acp-presets:v1',
+    JSON.stringify({
+      supported: true,
+      fetchedAt: Date.now(),
+      presets: [
+        {
+          id: 'gemini',
+          label: 'Gemini CLI',
+          command: 'gemini',
+          args: ['--acp'],
+          commandLine: 'gemini --acp',
+          note: 'Google Gemini CLI',
+          available: true,
+          installed: true,
+          authenticated: false,
+          status: 'unauthenticated',
+          installedNative: true,
+          viaNpx: false,
+        },
+      ],
+    }),
+  )
+
+  callApiResultMock.mockImplementation(async (contract: unknown) => {
+    if (contract === CONFIG_CONTRACTS.getAcpModels) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          models: {
+            currentModelId: 'gemini-2.5-pro',
+            availableModels: [{ modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' }],
+          },
+        },
+      }
+    }
+    return { ok: false, status: 404 }
+  })
+
+  renderHook(() =>
+    useComposerAcp({
+      agentId: 'agent-auth-refresh',
+      activeSession: {
+        id: 'agent-auth-refresh',
+        runtime: 'acp',
+        acp: { preset: 'gemini', command: 'gemini', args: ['--acp'] },
+      } as never,
+      approvalMode: 'auto',
+      modelOpen: true,
+      ensureSession: async () => 'agent-auth-refresh',
+    }),
+  )
+
+  await waitFor(() => {
+    const raw = window.localStorage.getItem('biu:composer-acp-presets:v1')
+    assert.ok(raw)
+    const parsed = JSON.parse(raw) as { fetchedAt: number; presets: Array<{ status?: string; authenticated?: boolean }> }
+    assert.equal(parsed.presets[0]?.status, 'ready')
+    assert.equal(parsed.presets[0]?.authenticated, true)
+    assert.equal(parsed.fetchedAt, 0)
+  })
+})

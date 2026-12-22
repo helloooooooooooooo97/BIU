@@ -3,12 +3,19 @@ export {
   ACP_SCRUBBED_BIU_ENV_KEYS,
   buildAcpConfigFromPreset,
   buildAcpProcessEnv,
+  detectAcpPresetAuth,
   findAcpPreset,
   inferAcpPreset,
   listAcpPresetsWithAvailability,
+  resetAcpPresetsCache,
   resolveAcpBinaryPath,
+  resolveAcpPresetStatus,
+  type AcpAuthProbeDeps,
+  type AcpAuthProbeResult,
   type AcpPresetDef,
   type AcpPresetStatus,
+  type KeychainLookupResult,
+  type ListAcpPresetsOptions,
 } from './presets.ts'
 
 export {

@@ -361,8 +361,16 @@ html:not(.dark) .composer-plus {
   background: #10b981;
 }
 
+.composer-acp-dot.is-unauthenticated {
+  background: var(--biu-color-warning, #f59e0b);
+}
+
 .composer-acp-dot.is-missing {
   background: #a1a1aa;
+}
+
+.composer-model-item-tag.is-unauthenticated {
+  color: var(--biu-color-warning-on-surface, var(--biu-color-warning, #f59e0b));
 }
 
 .composer-acp-install {

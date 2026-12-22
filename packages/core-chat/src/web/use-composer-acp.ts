@@ -6,7 +6,12 @@ import {
 } from '@biu/web-client/agent-status'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
-import type { SessionAcpConfig, SessionRuntime, SwitchEngineRequest } from '@biu/types/session'
+import type {
+  AcpPresetAuthStatus,
+  SessionAcpConfig,
+  SessionRuntime,
+  SwitchEngineRequest,
+} from '@biu/types/session'
 import type { ApprovalMode, SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
@@ -19,6 +24,10 @@ export interface ComposerAcpPreset {
   commandLine: string
   note: string
   available: boolean
+  installed?: boolean
+  authenticated?: boolean
+  status?: AcpPresetAuthStatus
+  authStatus?: AcpPresetAuthStatus
   installedNative?: boolean
   viaNpx?: boolean
   installCommand?: string
@@ -221,6 +230,10 @@ function removeStorageItem(key: string): void {
   }
 }
 
+function isValidAcpAuthStatus(value: unknown): value is AcpPresetAuthStatus {
+  return value === 'ready' || value === 'unauthenticated' || value === 'not_installed'
+}
+
 function sanitizePresets(raw: unknown): ComposerAcpPreset[] {
   if (!Array.isArray(raw)) return []
   const out: ComposerAcpPreset[] = []
@@ -231,6 +244,12 @@ function sanitizePresets(raw: unknown): ComposerAcpPreset[] {
     if (typeof obj.label !== 'string' || !obj.label.trim()) continue
     if (typeof obj.command !== 'string' || !obj.command.trim()) continue
     const args = Array.isArray(obj.args) ? obj.args.filter((a): a is string => typeof a === 'string') : []
+    const status = isValidAcpAuthStatus(obj.status)
+      ? obj.status
+      : isValidAcpAuthStatus(obj.authStatus)
+        ? obj.authStatus
+        : undefined
+    const authStatus = isValidAcpAuthStatus(obj.authStatus) ? obj.authStatus : status
     out.push({
       id: obj.id,
       label: obj.label,
@@ -240,6 +259,10 @@ function sanitizePresets(raw: unknown): ComposerAcpPreset[] {
       commandLine: typeof obj.commandLine === 'string' ? obj.commandLine : [obj.command, ...args].join(' '),
       note: typeof obj.note === 'string' ? obj.note : '',
       available: Boolean(obj.available),
+      ...(typeof obj.installed === 'boolean' ? { installed: obj.installed } : {}),
+      ...(typeof obj.authenticated === 'boolean' ? { authenticated: obj.authenticated } : {}),
+      ...(status ? { status } : {}),
+      ...(authStatus ? { authStatus } : {}),
       ...(typeof obj.installedNative === 'boolean' ? { installedNative: obj.installedNative } : {}),
       ...(typeof obj.viaNpx === 'boolean' ? { viaNpx: obj.viaNpx } : {}),
       ...(typeof obj.installCommand === 'string' ? { installCommand: obj.installCommand } : {}),
@@ -459,6 +482,32 @@ async function fetchSessionAcpModels(agentId: string): Promise<ComposerAcpModelC
   }
 }
 
+function markPresetAuthenticatedInCache(acp: SessionAcpConfig): void {
+  if (!cachedPresets?.presets.length) return
+  let changed = false
+  const nextPresets = cachedPresets.presets.map((preset) => {
+    const match = acp.preset
+      ? preset.id === acp.preset
+      : preset.command === acp.command &&
+        JSON.stringify(preset.args ?? []) === JSON.stringify(acp.args ?? [])
+    if (!match) return preset
+    const currentStatus = preset.status ?? preset.authStatus
+    if (currentStatus !== 'unauthenticated' && preset.authenticated !== false) return preset
+    if (preset.installed === false || preset.installedNative === false) return preset
+    changed = true
+    return {
+      ...preset,
+      authenticated: true,
+      status: 'ready' as const,
+      authStatus: 'ready' as const,
+    }
+  })
+  if (changed) {
+    // Mark cache stale so next menu open also re-verifies with the host.
+    persistPresetsSnapshot({ ...cachedPresets, presets: nextPresets }, 0)
+  }
+}
+
 async function fetchPresetAcpModels(acp: SessionAcpConfig): Promise<ComposerAcpModelCatalog | null> {
   hydrateFromStorage()
   const key = acpModelCacheKey(acp)
@@ -499,6 +548,7 @@ async function fetchPresetAcpModels(acp: SessionAcpConfig): Promise<ComposerAcpM
       const parsed = parseModelCatalog(res.data.models)
       if (parsed?.availableModels.length || parsed?.configOptions?.length) {
         saveModelCatalog(key, parsed)
+        markPresetAuthenticatedInCache(acp)
       } else {
         failedProbeAtByKey.set(key, Date.now())
       }

@@ -229,10 +229,17 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
   })
   ctx.http.route('GET', '/api/chat/acp/presets', async (route) => {
     const supported = Boolean(getRuntimeCapabilities().allowLocalDiskState)
-    route.send(200, {
-      supported,
-      presets: supported ? await listAcpPresetsWithAvailability() : [],
-    })
+    try {
+      route.send(200, {
+        supported,
+        presets: supported ? await listAcpPresetsWithAvailability() : [],
+      })
+    } catch {
+      route.send(200, {
+        supported,
+        presets: [],
+      })
+    }
   })
   ctx.http.route('POST', '/api/chat/acp/models', async (route) => {
     if (!getRuntimeCapabilities().allowLocalDiskState) {
