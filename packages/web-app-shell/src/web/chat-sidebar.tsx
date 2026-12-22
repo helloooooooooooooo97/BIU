@@ -612,7 +612,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   toggleProjectGroup(group.key)
                                 }}
                               >
-                                <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                                <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
                                   {isTimeGroup ? (
                                     <span className="sidebar-rail-icon sidebar-group-fold">
                                       <span className="sidebar-group-fold-face">
@@ -680,7 +680,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                               toggleProjectGroup(wt.key)
                                             }}
                                           >
-                                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                                            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
                                               <WorktreeFoldGlyph collapsed={wtCollapsed} />
                                             </span>
                                             <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>

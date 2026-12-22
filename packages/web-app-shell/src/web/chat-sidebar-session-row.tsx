@@ -224,7 +224,7 @@ export const SessionRow = memo(function SessionRow({
     acpBadge ? (
       <button
         type="button"
-        className="ml-1.5 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
+        className="ml-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-acp-badge"
         title={runtimeTooltip}
         aria-label={runtimeTooltip}
@@ -235,7 +235,7 @@ export const SessionRow = memo(function SessionRow({
     ) : (
       <button
         type="button"
-        className="ml-1.5 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
+        className="ml-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-native-badge"
         title={runtimeTooltip}
         aria-label={runtimeTooltip}

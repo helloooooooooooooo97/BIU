@@ -278,7 +278,7 @@ export function ChannelSidebarItemRow({
             {hasThreads ? (
               <button
                 type="button"
-                className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
+                className="group/fold relative grid size-4 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
                 title={
                   threadExpanded
                     ? t('sidebar.collapseThreads', { name: ch.name })
@@ -309,7 +309,7 @@ export function ChannelSidebarItemRow({
                 </span>
               </button>
             ) : (
-              <span className="relative grid size-6 shrink-0 place-items-center" aria-hidden>
+              <span className="relative grid size-4 shrink-0 place-items-center" aria-hidden>
                 <span className={`sidebar-rail-icon relative${isDm ? '' : ' opacity-85'}`}>
                   {channelFace}
                 </span>
@@ -428,7 +428,7 @@ export function ChannelSidebarItemRow({
                       title={t('sidebar.threadTitleCount', { title: thread.title, count: thread.replyCount })}
                       onClick={() => popoverClose?.()}
                     >
-                      <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                      <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
                         <span className="sidebar-rail-icon">
                           <ChatBubbleBottomCenterTextIcon className="size-4 shrink-0" />
                         </span>

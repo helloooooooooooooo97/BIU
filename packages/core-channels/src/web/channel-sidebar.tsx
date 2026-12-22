@@ -423,7 +423,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                               toggleSection(collapseKey)
                             }}
                           >
-                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
                               <span className="sidebar-rail-icon sidebar-group-fold">
                                 <span className="sidebar-group-fold-face">
                                   {isTime ? (
