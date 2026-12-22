@@ -8,6 +8,7 @@ import {
   type DbRecord,
 } from '@biu/type-file-system'
 import {
+  AGENTS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   EDITOR_BLOCKS_COLLECTION_PATH,
@@ -40,7 +41,8 @@ export function actorSuffixForCollection(
     specPath === MCP_COLLECTION_PATH ||
     specPath === WORKSPACE_MEMBERS_COLLECTION_PATH ||
     specPath === CHANNELS_COLLECTION_PATH ||
-    specPath === PLUGINS_COLLECTION_PATH
+    specPath === PLUGINS_COLLECTION_PATH ||
+    specPath === AGENTS_COLLECTION_PATH
     ? `\t${actor ? actorCacheKey(actor) : currentAccountId()}`
     : ''
 }

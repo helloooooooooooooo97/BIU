@@ -1,4 +1,4 @@
-import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
@@ -6,6 +6,7 @@ import {
   createSqlParams,
   executeBatchInsert,
   executeNativeOrFallback,
+  greatestSql,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
   sqlBatchChunkSize,
@@ -100,6 +101,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     string,
     { eventCount: number; updatedAt: number; value: SessionLastTurnEnd | null }
   >()
+  private reviewedCursorMemo = new Map<string, number>()
   /**
    * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, agentId)` for
    * local single-writer SQLite drivers. Avoids redundant `SELECT ... FROM agents` and
@@ -185,6 +187,138 @@ export class AsyncSqlSessionStore implements SessionStore {
 
   private memoKey(wsId: string, id: string): string {
     return `${wsId}\0${id}`
+  }
+
+  private resolveAccountId(explicitAccountId?: string): string {
+    const raw = explicitAccountId !== undefined ? explicitAccountId : currentAccountId()
+    return String(raw ?? '').trim() || 'local'
+  }
+
+  private reviewedCursorKey(wsId: string, accountId: string, agentId: string): string {
+    return `${wsId}\0${accountId}\0${agentId}`
+  }
+
+  private rememberReviewedCursor(wsId: string, accountId: string, agentId: string, reviewedAt: number): void {
+    if (!agentId || !Number.isFinite(reviewedAt) || reviewedAt <= 0) return
+    if (this.reviewedCursorMemo.size > 8192) {
+      this.reviewedCursorMemo.clear()
+    }
+    const key = this.reviewedCursorKey(wsId, accountId, agentId)
+    const prev = this.reviewedCursorMemo.get(key) ?? 0
+    this.reviewedCursorMemo.set(key, Math.max(prev, reviewedAt))
+  }
+
+  private forgetReviewedCursorsForAgent(wsId: string, agentId: string): void {
+    const suffix = `\0${agentId}`
+    for (const key of [...this.reviewedCursorMemo.keys()]) {
+      if ((key.startsWith(`${wsId}\0`) || key.startsWith('\0')) && key.endsWith(suffix)) {
+        this.reviewedCursorMemo.delete(key)
+      }
+    }
+  }
+
+  getReviewedAt(agentId: string, explicitAccountId?: string): number | undefined {
+    const id = String(agentId ?? '').trim()
+    if (!id) return undefined
+    const filter = this.resolveFilter()
+    const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
+    const accountId = this.resolveAccountId(explicitAccountId)
+    const hit = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
+    return typeof hit === 'number' && Number.isFinite(hit) && hit > 0 ? hit : undefined
+  }
+
+  async getReviewedAtAsync(agentId: string, explicitAccountId?: string): Promise<number | undefined> {
+    const id = String(agentId ?? '').trim()
+    if (!id) return undefined
+    const map = await this.hydrateReviewedAts([id], explicitAccountId)
+    return map.get(id)
+  }
+
+  async hydrateReviewedAts(
+    agentIds: ReadonlyArray<string>,
+    explicitAccountId?: string,
+  ): Promise<Map<string, number>> {
+    const out = new Map<string, number>()
+    const uniqueIds = [...new Set(agentIds.map((id) => String(id ?? '').trim()).filter(Boolean))]
+    if (!uniqueIds.length) return out
+    const filter = this.resolveFilter()
+    const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
+    const accountId = this.resolveAccountId(explicitAccountId)
+    const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    const CHUNK = sqlBatchChunkSize(wsDriver, { pg: 500, sqlite: 200 })
+    try {
+      for (let offset = 0; offset < uniqueIds.length; offset += CHUNK) {
+        const chunkIds = uniqueIds.slice(offset, offset + CHUNK)
+        const p = createSqlParams(wsDriver.dialect)
+        const acctPh = p.add(accountId)
+        const rows = await queryNativeOrFallback<{ agent_id: string; reviewed_at: number | string }>(
+          wsDriver,
+          `SELECT agent_id, reviewed_at
+           FROM agent_read_cursors
+           WHERE account_id = ${acctPh} AND agent_id ${p.inList(chunkIds, 'text')}`,
+          p.params,
+        )
+        const seen = new Set<string>()
+        for (const row of rows) {
+          const id = String(row.agent_id ?? '').trim()
+          const ts = Number(row.reviewed_at)
+          if (!id || !Number.isFinite(ts) || ts <= 0) continue
+          seen.add(id)
+          this.rememberReviewedCursor(wsId, accountId, id, ts)
+          out.set(id, this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id)) ?? ts)
+        }
+        for (const id of chunkIds) {
+          if (!seen.has(id)) {
+            const cached = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
+            if (typeof cached === 'number' && cached > 0) out.set(id, cached)
+          }
+        }
+      }
+    } catch {
+      // Minimal/legacy SQLite fixtures without agent_read_cursors fall back cleanly to memory cache
+      for (const id of uniqueIds) {
+        const cached = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
+        if (typeof cached === 'number' && cached > 0) out.set(id, cached)
+      }
+    }
+    return out
+  }
+
+  async markReviewed(agentId: string, reviewedAt: number, explicitAccountId?: string): Promise<number> {
+    const id = String(agentId ?? '').trim()
+    if (!id) return 0
+    const ts = Number.isFinite(reviewedAt) && reviewedAt > 0 ? Math.floor(reviewedAt) : Date.now()
+    const now = Date.now()
+    const filter = this.resolveFilter()
+    const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
+    const accountId = this.resolveAccountId(explicitAccountId)
+    const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    const p = createSqlParams(wsDriver.dialect)
+    const acctPh = p.add(accountId)
+    const agPh = p.add(id)
+    const tsPh = p.add(ts)
+    const nowPh = p.add(now)
+    const maxReviewedSql = greatestSql(wsDriver.dialect, 'agent_read_cursors.reviewed_at', 'EXCLUDED.reviewed_at')
+    const maxUpdatedSql = greatestSql(wsDriver.dialect, 'agent_read_cursors.updated_at', 'EXCLUDED.updated_at')
+    await executeNativeOrFallback(
+      wsDriver,
+      `INSERT INTO agent_read_cursors (account_id, agent_id, reviewed_at, updated_at)
+       VALUES (${acctPh}, ${agPh}, ${tsPh}, ${nowPh})
+       ON CONFLICT (account_id, agent_id) DO UPDATE SET
+         reviewed_at = ${maxReviewedSql},
+         updated_at = ${maxUpdatedSql}`,
+      p.params,
+    )
+    const readP = createSqlParams(wsDriver.dialect)
+    const row = await queryOneNativeOrFallback<{ reviewed_at: number | string }>(
+      wsDriver,
+      `SELECT reviewed_at FROM agent_read_cursors WHERE account_id = ${readP.add(accountId)} AND agent_id = ${readP.add(id)}`,
+      readP.params,
+    )
+    const stored = Number(row?.reviewed_at)
+    const effective = Number.isFinite(stored) && stored > 0 ? Math.max(stored, ts) : ts
+    this.rememberReviewedCursor(wsId, accountId, id, effective)
+    return this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id)) ?? effective
   }
 
   private rememberSummary(wsId: string, summary: SessionSummary) {
@@ -1308,6 +1442,16 @@ export class AsyncSqlSessionStore implements SessionStore {
     await executeNativeOrFallback(evDriver, `DELETE FROM events WHERE agent_id = ${pEv.add(id)}`, pEv.params)
     const pAg = createSqlParams(wsDriver.dialect)
     const res = await executeNativeOrFallback(wsDriver, `DELETE FROM agents WHERE id = ${pAg.add(id)}`, pAg.params)
+    try {
+      const pCur = createSqlParams(wsDriver.dialect)
+      await executeNativeOrFallback(
+        wsDriver,
+        `DELETE FROM agent_read_cursors WHERE agent_id = ${pCur.add(id)}`,
+        pCur.params,
+      )
+    } catch {
+      /* ignore if table absent in minimal test schema */
+    }
     let deleted = Number(res.changes) > 0
 
     if (this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
@@ -1323,6 +1467,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       deleted = deleted || Number(baseRes.changes) > 0
     }
     this.forgetSummary(wsId, id)
+    this.forgetReviewedCursorsForAgent(wsId, id)
     this.invalidatePersistedState(wsId, id)
     return deleted
   }
@@ -1330,6 +1475,7 @@ export class AsyncSqlSessionStore implements SessionStore {
   close() {
     this.summaryMemo.clear()
     this.lastTurnEndMemo.clear()
+    this.reviewedCursorMemo.clear()
     this.persistedState.clear()
     this.activeSaves.clear()
     if (this.ownsDriver) {

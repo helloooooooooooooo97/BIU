@@ -1,3 +1,4 @@
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
@@ -10,6 +11,44 @@ export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, AsyncSqlSessionStore, type S
 export class MemorySessionStore implements SessionStore {
   private records = new Map<string, SessionRecord>()
   private touched = new Map<string, number>()
+  private reviewedCursors = new Map<string, number>()
+
+  private cursorKey(agentId: string, accountId?: string): string {
+    const acct = String(accountId !== undefined ? accountId : currentAccountId()).trim() || 'local'
+    return `${acct}\0${agentId}`
+  }
+
+  getReviewedAt(agentId: string, accountId?: string): number | undefined {
+    const id = String(agentId ?? '').trim()
+    if (!id) return undefined
+    const hit = this.reviewedCursors.get(this.cursorKey(id, accountId))
+    return typeof hit === 'number' && Number.isFinite(hit) && hit > 0 ? hit : undefined
+  }
+
+  async getReviewedAtAsync(agentId: string, accountId?: string): Promise<number | undefined> {
+    return this.getReviewedAt(agentId, accountId)
+  }
+
+  async hydrateReviewedAts(agentIds: ReadonlyArray<string>, accountId?: string): Promise<Map<string, number>> {
+    const out = new Map<string, number>()
+    for (const raw of agentIds) {
+      const id = String(raw ?? '').trim()
+      if (!id) continue
+      const ts = this.getReviewedAt(id, accountId)
+      if (ts !== undefined) out.set(id, ts)
+    }
+    return out
+  }
+
+  async markReviewed(agentId: string, reviewedAt: number, accountId?: string): Promise<number> {
+    const id = String(agentId ?? '').trim()
+    if (!id) return 0
+    const ts = Number.isFinite(reviewedAt) && reviewedAt > 0 ? Math.floor(reviewedAt) : Date.now()
+    const key = this.cursorKey(id, accountId)
+    const next = Math.max(this.reviewedCursors.get(key) ?? 0, ts)
+    this.reviewedCursors.set(key, next)
+    return next
+  }
 
   async load(id: string) {
     return this.records.get(id)
@@ -66,6 +105,10 @@ export class MemorySessionStore implements SessionStore {
 
   async delete(id: string) {
     this.touched.delete(id)
+    const suffix = `\0${id}`
+    for (const key of [...this.reviewedCursors.keys()]) {
+      if (key.endsWith(suffix)) this.reviewedCursors.delete(key)
+    }
     return this.records.delete(id)
   }
 }
@@ -150,6 +193,31 @@ export class SessionStoreService extends Service implements SessionStore {
       return inner.hydrateLastTurnEnds(items, explicitWsId)
     }
     return new Map()
+  }
+
+  getReviewedAt(agentId: string, accountId?: string): number | undefined {
+    return this.inner.getReviewedAt?.(agentId, accountId)
+  }
+
+  async getReviewedAtAsync(agentId: string, accountId?: string): Promise<number | undefined> {
+    if (typeof this.inner.getReviewedAtAsync === 'function') {
+      return this.inner.getReviewedAtAsync(agentId, accountId)
+    }
+    return this.inner.getReviewedAt?.(agentId, accountId)
+  }
+
+  async hydrateReviewedAts(agentIds: ReadonlyArray<string>, accountId?: string): Promise<Map<string, number>> {
+    if (typeof this.inner.hydrateReviewedAts === 'function') {
+      return this.inner.hydrateReviewedAts(agentIds, accountId)
+    }
+    return new Map()
+  }
+
+  async markReviewed(agentId: string, reviewedAt: number, accountId?: string): Promise<number> {
+    if (typeof this.inner.markReviewed === 'function') {
+      return this.inner.markReviewed(agentId, reviewedAt, accountId)
+    }
+    return Number.isFinite(reviewedAt) && reviewedAt > 0 ? Math.floor(reviewedAt) : Date.now()
   }
 
   async patchMascotAsync(

@@ -1,5 +1,6 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { asPersonList, compareOrderKeys, isTagFieldType, normalizeSchemaValue, personKey } from '@biu/type-file-system'
+import { agentActivityStateRank } from '@biu/types/session'
 import { fsSharedT } from './shared/locales/index.ts'
 
 export const TAG_FLAT_PREFIX = 'tag::'
@@ -428,6 +429,12 @@ export function compareRecords(a: DbRecord, b: DbRecord, field: string, dir: 'as
     if (!sa && sb) return 1
     return 0
   }
+  if (field === 'activityState') {
+    const ra = agentActivityStateRank(a.activityState)
+    const rb = agentActivityStateRank(b.activityState)
+    if (ra === rb) return 0
+    return dir === 'desc' ? rb - ra : ra - rb
+  }
   const av = readTagFieldValue(a, field)
   const bv = readTagFieldValue(b, field)
   const an = Number(av)
@@ -441,10 +448,17 @@ export function compareRecords(a: DbRecord, b: DbRecord, field: string, dir: 'as
 export function sortRecordsBy(rows: DbRecord[], sorts: SortRule[]) {
   const rules = sorts.filter((item) => item.field)
   if (!rules.length) return rows
+  const hasActivityStateSort = rules.some((rule) => rule.field === 'activityState')
+  const hasUpdatedAtSort = rules.some((rule) => rule.field === 'updatedAt')
   return [...rows].sort((a, b) => {
     for (const rule of rules) {
       const c = compareRecords(a, b, rule.field, rule.dir)
       if (c !== 0) return c
+    }
+    if (hasActivityStateSort && !hasUpdatedAtSort) {
+      const ua = Number(a.updatedAt) || 0
+      const ub = Number(b.updatedAt) || 0
+      if (ua !== ub) return ub - ua
     }
     return String(a.id).localeCompare(String(b.id))
   })

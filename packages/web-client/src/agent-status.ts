@@ -47,6 +47,8 @@ export {
 
 /** Minimum dwell time (ms) a focused, visible pane stays open before auto-clearing `'review'`. */
 export const REVIEW_DWELL_MS = 500
+/** Debounce window (ms) for coalescing monotonic review cursor writes to the server. */
+export const REVIEW_SYNC_DEBOUNCE_MS = 250
 export const AGENT_REVIEWED_STORAGE_KEY = 'biu:agent-reviewed:v2'
 const MAX_REVIEWED_ENTRIES = 200
 
@@ -95,6 +97,123 @@ const hostSnapshots = new Map<string, HostAgentStateSnapshot>()
 /** In-memory review cache (mirrors localStorage when available, works seamlessly in non-DOM tests too). */
 let reviewedMemory = new Map<string, ReviewedWatermark>()
 let reviewedHydratedFromStorage = false
+/** Highest timestamp confirmed sent/received from the server per agentId (monotonic gating). */
+const lastSyncedReviewedAt = new Map<string, number>()
+/** Pending debounced review cursor pushes keyed by agentId. */
+const pendingReviewSync = new Map<string, { ts: number; timer: ReturnType<typeof setTimeout> | null }>()
+
+function clearPendingReviewSyncs(): void {
+  for (const entry of pendingReviewSync.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer)
+  }
+  pendingReviewSync.clear()
+  lastSyncedReviewedAt.clear()
+}
+
+function sendReviewedAtToServer(agentId: string, ts: number): void {
+  if (!agentId || !Number.isFinite(ts) || ts <= 0) return
+  if (ts <= (lastSyncedReviewedAt.get(agentId) ?? 0)) return
+  lastSyncedReviewedAt.set(agentId, ts)
+  try {
+    const promise = callApiResult(SESSION_CONTRACTS.markReviewed, {
+      params: { id: agentId },
+      body: { reviewedAt: Math.floor(ts) },
+    })
+    if (promise && typeof promise.then === 'function') {
+      void promise.then(
+        (res) => {
+          if (res?.ok && res.data && typeof (res.data as { reviewedAt?: unknown }).reviewedAt === 'number') {
+            const saved = (res.data as { reviewedAt: number }).reviewedAt
+            if (saved > (lastSyncedReviewedAt.get(agentId) ?? 0)) {
+              lastSyncedReviewedAt.set(agentId, saved)
+            }
+          } else if (!res?.ok) {
+            // Allow retry on next review/reconnect if server write failed (e.g. offline)
+            if ((lastSyncedReviewedAt.get(agentId) ?? 0) === ts) {
+              lastSyncedReviewedAt.delete(agentId)
+            }
+          }
+        },
+        () => {
+          if ((lastSyncedReviewedAt.get(agentId) ?? 0) === ts) {
+            lastSyncedReviewedAt.delete(agentId)
+          }
+        },
+      )
+    }
+  } catch {
+    if ((lastSyncedReviewedAt.get(agentId) ?? 0) === ts) {
+      lastSyncedReviewedAt.delete(agentId)
+    }
+  }
+}
+
+function scheduleAgentReviewedSync(agentId: string, ts: number): void {
+  const id = agentId.trim()
+  if (!id || !Number.isFinite(ts) || ts <= 0) return
+  if (ts <= (lastSyncedReviewedAt.get(id) ?? 0)) return
+  const existing = pendingReviewSync.get(id)
+  if (existing && ts <= existing.ts) return
+  if (existing?.timer !== null && existing?.timer !== undefined) {
+    clearTimeout(existing.timer)
+  }
+  const entry = {
+    ts: Math.max(existing?.ts ?? 0, ts),
+    timer: null as ReturnType<typeof setTimeout> | null,
+  }
+  entry.timer = setTimeout(() => {
+    const cur = pendingReviewSync.get(id)
+    if (cur !== entry) return
+    pendingReviewSync.delete(id)
+    sendReviewedAtToServer(id, cur.ts)
+  }, REVIEW_SYNC_DEBOUNCE_MS)
+  pendingReviewSync.set(id, entry)
+}
+
+/** Immediately flush pending debounced server review syncs (optional single agentId). */
+export function flushAgentReviewedSync(agentId?: string): void {
+  if (agentId !== undefined) {
+    const id = agentId.trim()
+    const entry = pendingReviewSync.get(id)
+    if (!entry) return
+    if (entry.timer !== null) clearTimeout(entry.timer)
+    pendingReviewSync.delete(id)
+    sendReviewedAtToServer(id, entry.ts)
+    return
+  }
+  for (const [id, entry] of [...pendingReviewSync.entries()]) {
+    if (entry.timer !== null) clearTimeout(entry.timer)
+    pendingReviewSync.delete(id)
+    sendReviewedAtToServer(id, entry.ts)
+  }
+}
+
+/**
+ * Merge a server-persisted `reviewedAt` cursor monotonically (`Math.max`) into local cache.
+ * Returns `true` when the local watermark advanced.
+ */
+export function mergeAgentReviewedFromServer(agentId: string, serverReviewedAt?: number | null): boolean {
+  const id = typeof agentId === 'string' ? agentId.trim() : ''
+  if (!id || typeof serverReviewedAt !== 'number' || !Number.isFinite(serverReviewedAt) || serverReviewedAt <= 0) {
+    return false
+  }
+  const prev = getReviewedEntry(id) ?? {}
+  if (serverReviewedAt > (lastSyncedReviewedAt.get(id) ?? 0)) {
+    lastSyncedReviewedAt.set(id, serverReviewedAt)
+  }
+  const nextAt = Math.max(prev.at ?? 0, serverReviewedAt)
+  const nextErrorAt = Math.max(prev.errorAt ?? 0, serverReviewedAt)
+  if (nextAt === prev.at && nextErrorAt === prev.errorAt) {
+    return false
+  }
+  reviewedMemory.set(id, {
+    ...prev,
+    at: nextAt,
+    errorAt: nextErrorAt,
+  })
+  persistReviewedMap()
+  return true
+}
 
 function readStorageReviewedMap(): Map<string, ReviewedWatermark> {
   if (typeof localStorage === 'undefined') return reviewedMemory
@@ -193,6 +312,7 @@ export function writeAgentReviewedAt(agentId: string, ts = Date.now()): void {
 }
 
 export function clearAgentReviewedForTests(): void {
+  clearPendingReviewSyncs()
   reviewedMemory = new Map()
   reviewedHydratedFromStorage = false
   if (typeof localStorage !== 'undefined') {
@@ -427,15 +547,20 @@ function maybeAutoSuppressFocusedReview(
   const prevActive = prevHost ? isAgentStateActive(prevHost.state) : false
   if (!prevActive && prevHost !== undefined) return
   const prev = getReviewedEntry(host.agentId) ?? {}
+  const nextAt = Math.max(prev.at ?? 0, endedAt)
   reviewedMemory.set(host.agentId, {
     ...prev,
     ...(completedRev > 0 ? { rev: Math.max(prev.rev ?? 0, completedRev) } : {}),
-    ...(endedAt > 0 ? { at: Math.max(prev.at ?? 0, endedAt) } : {}),
+    ...(endedAt > 0 ? { at: nextAt } : {}),
   })
   persistReviewedMap()
+  if (endedAt > 0) {
+    scheduleAgentReviewedSync(host.agentId, nextAt)
+  }
 }
 
 registerWorkspaceCache('web-agent-status', () => {
+  clearPendingReviewSyncs()
   hostSnapshots.clear()
   activeAgentIdForReview = null
   if (statusStore.getSnapshot().size > 0) {
@@ -550,6 +675,7 @@ export function hydrateHostAgentStates(
   items: ReadonlyArray<{
     id: string
     agentState?: HostAgentStateSnapshot
+    reviewedAt?: number
     title?: string
     mascot?: AgentStatusMascot
   }>,
@@ -573,6 +699,21 @@ export function hydrateHostAgentStates(
     const id = typeof item?.id === 'string' ? item.id.trim() : ''
     if (!id) continue
     presentIds.add(id)
+    const serverReviewedAt =
+      typeof item.reviewedAt === 'number' && Number.isFinite(item.reviewedAt) && item.reviewedAt > 0
+        ? item.reviewedAt
+        : undefined
+    const reviewAdvanced = serverReviewedAt !== undefined && mergeAgentReviewedFromServer(id, serverReviewedAt)
+    // If local cursor is strictly ahead of server (e.g. reviewed offline), push it back up monotonically.
+    const localAt = getReviewedEntry(id)?.at
+    const hostForSync = item.agentState ?? hostSnapshots.get(id)
+    if (
+      localAt !== undefined &&
+      localAt > (serverReviewedAt ?? 0) &&
+      hostForSync?.state !== 'error'
+    ) {
+      scheduleAgentReviewedSync(id, localAt)
+    }
     const existing = nextMap.get(id)
     const incoming = item.agentState
     if (incoming && typeof incoming.revision === 'number' && Number.isFinite(incoming.revision)) {
@@ -597,15 +738,23 @@ export function hydrateHostAgentStates(
           changed = true
         }
       } else if (existing && incoming.revision === existing.revision) {
-        const nextTitle = item.title !== undefined ? item.title : existing.title
-        const nextMascot = item.mascot !== undefined ? item.mascot : existing.mascot
-        if ((nextTitle ?? '') !== (existing.title ?? '') || !sameMascot(nextMascot, existing.mascot)) {
-          nextMap.set(id, {
-            ...existing,
-            ...(nextTitle ? { title: nextTitle } : {}),
-            ...(nextMascot ? { mascot: nextMascot } : {}),
-          })
-          changed = true
+        if (reviewAdvanced && prevHost) {
+          const rebuilt = buildSnapshot(prevHost, { title: item.title, mascot: item.mascot }, existing)
+          if (!sameSnapshot(existing, rebuilt)) {
+            nextMap.set(id, rebuilt)
+            changed = true
+          }
+        } else {
+          const nextTitle = item.title !== undefined ? item.title : existing.title
+          const nextMascot = item.mascot !== undefined ? item.mascot : existing.mascot
+          if ((nextTitle ?? '') !== (existing.title ?? '') || !sameMascot(nextMascot, existing.mascot)) {
+            nextMap.set(id, {
+              ...existing,
+              ...(nextTitle ? { title: nextTitle } : {}),
+              ...(nextMascot ? { mascot: nextMascot } : {}),
+            })
+            changed = true
+          }
         }
       }
       continue
@@ -781,6 +930,13 @@ export function markAgentReviewed(agentId: string, opts?: { includeError?: boole
   }
   reviewedMemory.set(id, nextEntry)
   persistReviewedMap()
+  // Never push a single-column server cursor update that would prematurely clear an unreviewed error
+  // when a dwell timer calls markAgentReviewed(id, { includeError: false }).
+  const hostIsError = (host?.state ?? existing?.hostState) === 'error'
+  if (includeError || !hostIsError) {
+    const syncTs = includeError ? Math.max(nextAt, nextEntry.errorAt ?? 0) : nextAt
+    scheduleAgentReviewedSync(id, syncTs)
+  }
 
   if (!existing || !host) return
   const rebuilt = buildSnapshot(host, undefined, existing)

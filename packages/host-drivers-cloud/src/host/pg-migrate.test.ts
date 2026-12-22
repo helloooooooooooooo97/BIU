@@ -195,31 +195,31 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_tenant_a".account_chat_configs')))
     assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
 
-    // 4. Incremental v6 -> LATEST upgrade applies v7, v8, v9 and is idempotent on re-run
+    // 4. Incremental v6 -> LATEST upgrade applies v7, v8, v9, v10 and is idempotent on re-run
     await setPgSchemaVersion(queryable, 6, 'ws_v6_upgrade')
     const r4 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.equal(r4.fromVersion, 6)
     assert.equal(r4.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r4.appliedVersions, [7, 8, 9])
+    assert.deepEqual(r4.appliedVersions, [7, 8, 9, 10])
     const r5 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.deepEqual(r5.appliedVersions, [])
 
-    // 5. Incremental v7 -> LATEST upgrade applies v8 & v9
+    // 5. Incremental v7 -> LATEST upgrade applies v8, v9 & v10
     await setPgSchemaVersion(queryable, 7, 'ws_v7_upgrade')
     const countBeforeV7 = mock.queries.length
     const r6 = await ensurePgCoreMigrations(queryable, 'ws_v7_upgrade')
     assert.equal(r6.fromVersion, 7)
     assert.equal(r6.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r6.appliedVersions, [8, 9])
+    assert.deepEqual(r6.appliedVersions, [8, 9, 10])
     assert.ok(mock.queries.slice(countBeforeV7).some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_v7_upgrade".account_chat_configs')))
 
-    // 6. Incremental v8 -> v9 upgrade applies only rename_agent_session_id_columns with unquoted schema literal
+    // 6. Incremental v8 -> LATEST upgrade applies rename_agent_session_id_columns + agent_read_cursors_table
     await setPgSchemaVersion(queryable, 8, 'ws_v8_upgrade')
     const countBeforeV8 = mock.queries.length
     const r7 = await ensurePgCoreMigrations(queryable, 'ws_v8_upgrade')
     assert.equal(r7.fromVersion, 8)
     assert.equal(r7.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r7.appliedVersions, [9])
+    assert.deepEqual(r7.appliedVersions, [9, 10])
     const v9Queries = mock.queries.slice(countBeforeV8)
     assert.ok(
       v9Queries.some(
@@ -229,6 +229,9 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
           q.sql.includes('idx_content_turns_agent') &&
           q.sql.includes('events_agent_seq'),
       ),
+    )
+    assert.ok(
+      v9Queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_v8_upgrade".agent_read_cursors')),
     )
   })
 

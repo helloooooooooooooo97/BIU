@@ -1,6 +1,7 @@
 import {
   CREATE_ACCESS_REQUESTS_SQL,
   CREATE_ACCOUNT_CHAT_CONFIGS_SQL,
+  CREATE_AGENT_READ_CURSORS_SQL,
   CREATE_CONTENT_MENTIONS_SQL,
   CREATE_EDITOR_YJS_SQL,
   CREATE_MCP_SERVERS_SQL,
@@ -686,5 +687,8 @@ export const MIGRATIONS_V61_LATEST: Migration[] = [
         }
       }
     }
+  } },
+  { version: 83, module: 'sessions', name: 'agent_read_cursors_table', up: (db) => {
+    db.exec(CREATE_AGENT_READ_CURSORS_SQL)
   } },
 ]

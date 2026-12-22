@@ -1595,3 +1595,107 @@ test('GET /api/agents enriches legacy project records with git worktree repoRoot
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 })
+
+test('POST /api/agents/:id/review persists per-account monotonic cursors and GET /api/agents exposes reviewedAt', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  const routes = new Map<string, (route: unknown) => Promise<void> | void>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route: (method: string, path: string, handler: (route: unknown) => Promise<void> | void) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+  const stubChat = {
+    activateAccount: async () => {},
+    syncRuntimeLlm: () => {},
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+    complete: async () => ({ text: 'ok' }),
+  } as unknown as ChatService
+  registerChatHttpRoutes(ctx, stubChat)
+
+  const invoke = async (
+    method: string,
+    path: string,
+    opts: { params?: Record<string, string>; body?: unknown; headers?: Record<string, string>; accountId?: string } = {},
+  ) => {
+    const handler = routes.get(`${method} ${path}`)
+    assert.ok(handler, `missing route ${method} ${path}`)
+    let status = 0
+    let json: Record<string, unknown> = {}
+    const route = {
+      params: opts.params ?? {},
+      query: new URLSearchParams(),
+      req: { headers: opts.headers ?? {} },
+      json: async () => opts.body,
+      send: (s: number, body: Record<string, unknown>) => {
+        status = s
+        json = body
+      },
+    }
+    if (opts.accountId) {
+      await runWithAccount(opts.accountId, () => handler(route))
+    } else {
+      await handler(route)
+    }
+    return { status, json }
+  }
+
+  try {
+    const rec = await ctx.sessions.create('rev-http-1')
+    await ctx.sessions.append(rec.id, { type: 'turn/start', turn: 1 })
+    const endEv = await ctx.sessions.append(rec.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+
+    // Missing session -> 404
+    const missing = await invoke('POST', '/api/agents/:id/review', {
+      params: { id: 'no-such-agent' },
+      body: { reviewedAt: endEv.ts },
+      accountId: 'acc-a',
+    })
+    assert.equal(missing.status, 404)
+
+    // Invalid reviewedAt -> 400
+    const bad = await invoke('POST', '/api/agents/:id/review', {
+      params: { id: rec.id },
+      body: { reviewedAt: -5 },
+      accountId: 'acc-a',
+    })
+    assert.equal(bad.status, 400)
+
+    // Account A marks reviewed; older write does not regress; Account B remains isolated
+    const r1 = await invoke('POST', '/api/agents/:id/review', {
+      params: { id: rec.id },
+      body: { reviewedAt: endEv.ts },
+      accountId: 'acc-a',
+    })
+    assert.equal(r1.status, 200)
+    assert.equal(r1.json.ok, true)
+    assert.equal(r1.json.reviewedAt, endEv.ts)
+
+    const rOlder = await invoke('POST', '/api/agents/:id/review', {
+      params: { id: rec.id },
+      body: { reviewedAt: Math.max(1, endEv.ts - 5000) },
+      accountId: 'acc-a',
+    })
+    assert.equal(rOlder.status, 200)
+    assert.equal(rOlder.json.reviewedAt, endEv.ts)
+
+    const listA = await invoke('GET', '/api/agents', { accountId: 'acc-a' })
+    const listB = await invoke('GET', '/api/agents', { accountId: 'acc-b' })
+    const itemA = ((listA.json.sessions as Array<{ id: string; reviewedAt?: number }>) ?? []).find((s) => s.id === rec.id)
+    const itemB = ((listB.json.sessions as Array<{ id: string; reviewedAt?: number }>) ?? []).find((s) => s.id === rec.id)
+    assert.equal(itemA?.reviewedAt, endEv.ts)
+    assert.equal(itemB?.reviewedAt, undefined)
+
+    // Empty body defaults to current timestamp (>= previous)
+    const rDefault = await invoke('POST', '/api/agents/:id/review', {
+      params: { id: rec.id },
+      accountId: 'acc-b',
+    })
+    assert.equal(rDefault.status, 200)
+    assert.ok(Number(rDefault.json.reviewedAt) > 0)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

@@ -254,6 +254,20 @@ export const SESSION_CONTRACTS = {
     }),
   }),
 
+  markReviewed: defineApiContract({
+    method: 'POST',
+    path: '/api/agents/:id/review',
+    body: z.object({
+      reviewedAt: z.optional(z.number()),
+    }),
+    response: z.looseObject({
+      ok: z.literal(true),
+      agentId: z.string(),
+      reviewedAt: z.number(),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
+    }),
+  }),
+
   updateConfig: defineApiContract({
     method: 'PATCH',
     path: '/api/agents/:id/config',

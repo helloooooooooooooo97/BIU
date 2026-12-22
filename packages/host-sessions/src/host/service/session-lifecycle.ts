@@ -350,20 +350,30 @@ export class SessionLifecycleController {
         items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
         explicitWsId?: string,
       ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
+      hydrateReviewedAts?: (ids: ReadonlyArray<string>) => Promise<Map<string, number>>
     }
     const driver = typeof store.sqlDriverForWorkspace === 'function' ? store.sqlDriverForWorkspace() : null
     if (!driver) return null
     const page = await queryAgentsListPageAsync(driver, query)
-    if (!page || !page.rows.length || typeof store.hydrateLastTurnEnds !== 'function') {
+    if (!page || !page.rows.length) {
       return page
     }
-    const ends = await store.hydrateLastTurnEnds(
-      page.rows.map((row) => ({
-        id: String(row.id ?? ''),
-        eventCount: Number(row.eventCount) || 0,
-        updatedAt: Number(row.updatedAt) || 0,
-      })),
-    )
+    const ids = page.rows.map((row) => String(row.id ?? '')).filter(Boolean)
+    const [ends] = await Promise.all([
+      typeof store.hydrateLastTurnEnds === 'function'
+        ? store.hydrateLastTurnEnds(
+            page.rows.map((row) => ({
+              id: String(row.id ?? ''),
+              eventCount: Number(row.eventCount) || 0,
+              updatedAt: Number(row.updatedAt) || 0,
+            })),
+          )
+        : Promise.resolve(new Map<string, { endedAt: number; reason?: string } | undefined>()),
+      typeof store.hydrateReviewedAts === 'function'
+        ? store.hydrateReviewedAts(ids)
+        : Promise.resolve(new Map<string, number>()),
+    ])
+    if (!ends.size) return page
     return {
       ...page,
       rows: page.rows.map((row) => {

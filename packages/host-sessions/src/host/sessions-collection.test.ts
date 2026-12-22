@@ -13,7 +13,7 @@ import {
   titlePromptForLocale,
 } from './sessions-collection.ts'
 import { runWithAgent } from './session-scope.ts'
-import { runWithAgentCallChain, runWithPromptLocale } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithAgentCallChain, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { Context } from 'cordis'
 import { getRecordWarnings } from '@biu/type-file-system'
 import * as sessionStore from '@biu/host-sessions/store'
@@ -644,13 +644,14 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
     getReviewedAt: (id) => (id === 'ag-rev' ? 2000 : id === 'ag-idle' ? 1500 : undefined),
   })
 
-  // Schema registers read-only computed activityState + turn-outcome fields
+  // Schema registers read-only computed sortable activityState + turn-outcome fields
   assert.deepEqual(spec.schema.fields.activityState, {
     type: 'select',
     label: '状态',
-    enum: ['idle', 'working', 'waiting', 'review', 'error'],
+    enum: ['waiting', 'working', 'error', 'review', 'idle'],
     computed: true,
     writable: false,
+    sortable: true,
   })
   assert.equal(spec.schema.fields.lastTurnEndedAt?.writable, false)
   assert.equal(spec.schema.fields.lastTurnEndReason?.writable, false)
@@ -684,6 +685,30 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
   assert.equal(filteredPage?.total, 1)
   assert.equal(filteredPage?.rows[0]?.id, 'ag-err')
   assert.equal(filteredPage?.rows[0]?.activityState, 'error')
+
+  // listPage supports semantic priority sorting by activityState in memory (asc & desc)
+  const sortedAsc = await spec.listPage?.({
+    ids: summaries.map((s) => s.id),
+    sortField: 'activityState',
+    sortDir: 'asc',
+    offset: 0,
+    limit: 20,
+  })
+  assert.deepEqual(
+    sortedAsc?.rows.map((r) => r.activityState),
+    ['waiting', 'working', 'error', 'review', 'idle'],
+  )
+  const sortedDesc = await spec.listPage?.({
+    ids: summaries.map((s) => s.id),
+    sortField: 'activityState',
+    sortDir: 'desc',
+    offset: 0,
+    limit: 20,
+  })
+  assert.deepEqual(
+    sortedDesc?.rows.map((r) => r.activityState),
+    ['idle', 'review', 'error', 'working', 'waiting'],
+  )
 
   // Updating activityState via db_update is ignored (never persisted to config)
   await spec.update?.('ag-idle', { activityState: 'working' })
@@ -1286,6 +1311,53 @@ test('/agents query and inspect support seq and raw full event JSON with safe ba
   assert.equal(inspectedRegular.eventCount, 3)
   assert.equal(inspectedRegular.recent.length, 1)
   assert.equal(inspectedRegular.recent[0]?.role, 'user')
+})
+
+test('sessionsCollection wires per-account reviewedAt so user A clearing review/error never clears user B', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  try {
+    const spec = registeredSpecs[0]!
+    const revAgent = await ctx.sessions.create('ag-review-iso')
+    await ctx.sessions.append(revAgent.id, { type: 'turn/start', turn: 1 })
+    const endEv = await ctx.sessions.append(revAgent.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+
+    // Both accounts seed an initial cursor before the turn ended
+    await ctx.sessions.markReviewed(revAgent.id, endEv.ts - 1000, 'acc-a')
+    await ctx.sessions.markReviewed(revAgent.id, endEv.ts - 1000, 'acc-b')
+
+    const beforeA = await runWithAccount('acc-a', () => spec.list())
+    const beforeB = await runWithAccount('acc-b', () => spec.list())
+    assert.equal(beforeA.find((r) => r.id === revAgent.id)?.activityState, 'review')
+    assert.equal(beforeB.find((r) => r.id === revAgent.id)?.activityState, 'review')
+
+    // User A reviews the turn; User B must still see 'review'
+    await ctx.sessions.markReviewed(revAgent.id, endEv.ts, 'acc-a')
+    const afterA = await runWithAccount('acc-a', () => spec.list())
+    const afterB = await runWithAccount('acc-b', () => spec.list())
+    assert.equal(afterA.find((r) => r.id === revAgent.id)?.activityState, 'idle')
+    assert.equal(afterB.find((r) => r.id === revAgent.id)?.activityState, 'review')
+
+    // Error clearing is also isolated per account
+    const errAgent = await ctx.sessions.create('ag-err-iso')
+    await ctx.sessions.append(errAgent.id, { type: 'turn/start', turn: 1 })
+    const errEnd = await ctx.sessions.append(errAgent.id, { type: 'turn/end', turn: 1, reason: 'rate_limit' })
+    await ctx.sessions.markReviewed(errAgent.id, errEnd.ts, 'acc-a')
+    assert.equal((await runWithAccount('acc-a', () => spec.get?.(errAgent.id)))?.activityState, 'idle')
+    assert.equal((await runWithAccount('acc-b', () => spec.get?.(errAgent.id)))?.activityState, 'error')
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })
 
 
