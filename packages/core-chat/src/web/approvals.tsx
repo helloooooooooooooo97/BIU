@@ -2,8 +2,9 @@ import './chat-dock.css'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, memo, type ReactNode, type RefObject } from 'react'
 import {
+  ArrowDownIcon,
   BoltIcon,
   ClipboardDocumentListIcon,
   CommandLineIcon,
@@ -14,6 +15,7 @@ import {
   PencilSquareIcon,
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
+import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { HeadlessDismiss } from '@biu/biu-ui'
@@ -27,8 +29,37 @@ import {
 import { SessionProjectPanel } from './project-panel.tsx'
 import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
+import { getChatScrollAway, requestChatScrollToBottom, subscribeChatScrollAway } from './thread/scroll-bottom-store.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
+
+const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { agentId: string | null }) {
+  const t = useT(CHAT_I18N_NS)
+  const away = useSyncExternalStore(subscribeChatScrollAway, getChatScrollAway, () => false)
+  const busy = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
+    () => false,
+  )
+  const label = t('dock.scrollToBottom')
+  return (
+    <button
+      type="button"
+      className={`dock-icon-btn dock-scroll-bottom-btn${away ? ' is-visible' : ''}`}
+      data-testid="chat-scroll-to-bottom"
+      aria-label={label}
+      data-dock-tip={label}
+      aria-hidden={!away}
+      tabIndex={away ? 0 : -1}
+      onClick={() => requestChatScrollToBottom()}
+    >
+      <ArrowDownIcon className="size-4" aria-hidden />
+      {away && busy ? (
+        <span className="dock-scroll-bottom-dot" aria-hidden="true" data-testid="chat-scroll-bottom-dot" />
+      ) : null}
+    </button>
+  )
+})
 
 type AgentMode = 'minimal' | 'file' | 'plan' | 'standard'
 type DockAgentScopeMode = 'minimal' | 'file' | 'standard'
@@ -284,6 +315,7 @@ export function ApprovalsRail(props: SlotProps) {
           </button>
         </div>
         <div className="chat-dock-toolbar-end flex min-w-0 flex-1 items-center justify-end gap-1">
+          <ScrollToBottomButton agentId={agentId} />
           {overlayOpen ? (
             <button
               type="button"

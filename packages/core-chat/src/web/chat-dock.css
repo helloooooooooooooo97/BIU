@@ -214,6 +214,45 @@ html.dark .chat-config-banner-action {
   cursor: default;
 }
 
+.dock-scroll-bottom-btn {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px) scale(0.92);
+  transition:
+    opacity 0.16s var(--biu-ease-standard, ease),
+    transform 0.16s var(--biu-ease-standard, ease),
+    visibility 0.16s linear,
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.dock-scroll-bottom-btn.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.dock-scroll-bottom-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-icon-dot);
+  box-shadow: 0 0 0 1.5px var(--biu-color-bg-muted);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-scroll-bottom-btn {
+    transition: none;
+  }
+}
+
 .dock-icon-menu {
   --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
   position: absolute;

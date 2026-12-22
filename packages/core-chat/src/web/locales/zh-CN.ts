@@ -7,6 +7,7 @@ export const zhCN = {
   'dock.sessionControls': '代理控制',
   'dock.collapseSession': '收起代理',
   'dock.viewSession': '查看代理',
+  'dock.scrollToBottom': '回到底部',
   'approval.pending': '待确认',
   'approval.title': '审批 · {name}',
   'approval.allow': '允许',
