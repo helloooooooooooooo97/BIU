@@ -16,15 +16,21 @@ test('tool panels match the step bar CSS tokens and render bash/diff/chart/artif
     readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
   assert.match(css, /\.chat-step-bar\s*\{[^}]*background:\s*var\(--biu-color-bg-subtle\)/s)
-  assert.match(
-    css,
-    /\.tool-call-head:hover::before,\s*\.tool-call-head\.is-open::before\s*\{[^}]*background-color:\s*var\(--biu-color-bg-subtle\)/s,
-  )
+  assert.doesNotMatch(css, /\.tool-call-head::before/)
+  assert.doesNotMatch(css, /\.tool-call-head:hover::before/)
+  assert.doesNotMatch(css, /\.tool-call-head\.is-open::before/)
   assert.doesNotMatch(css, /\.tool-call-head\.is-open\.is-ok::before/)
   assert.doesNotMatch(css, /\.tool-call-head\.is-open\.is-fail::before/)
   assert.match(css, /\.tool-call-chevron\.is-ok\s*\{[^}]*color:\s*var\(--biu-color-ink-green\)/s)
   assert.match(css, /\.tool-call-chevron\.is-fail\s*\{[^}]*color:\s*var\(--biu-color-ink-red\)/s)
   assert.match(css, /\.tool-call-head\s*\{[^}]*overflow:\s*hidden/s)
+  assert.match(css, /\.tool-call-head\s*\{[^}]*padding:\s*0;/s)
+  assert.match(css, /\.tool-call-head\s*\{[^}]*gap:\s*0;/s)
+  assert.match(css, /\.tool-call-chars\s*\{[^}]*padding:\s*0 0 0 6px;/s)
+  assert.match(css, /\.tool-call-head:hover:not\(\.is-running\) \.tool-call-title[\s\S]*?color:\s*var\(--biu-color-text\)/)
+  assert.match(css, /\.tool-call-head:hover \.tool-call-chevron:not\(\.is-ok\):not\(\.is-fail\)[\s\S]*?color:\s*var\(--biu-color-icon-active\)/)
+  assert.match(css, /html:not\(\.dark\) \.tool-call-head:hover:not\(\.is-running\) \.tool-call-title[\s\S]*?color:\s*var\(--biu-color-text\)/)
+  assert.match(css, /\.tool-call-toggle:focus-visible\s*\{[^}]*outline:/s)
   assert.match(css, /\.tool-call-toggle\s*\{[^}]*overflow:\s*hidden/s)
   assert.match(
     css,
