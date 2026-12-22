@@ -29,6 +29,7 @@ import {
   adaptTagFieldValue,
   asStringList,
   enumDisplayLabel,
+  enumDisplayTone,
   formatField,
   isRecordLinkField,
   matchActionWhen,
@@ -437,7 +438,12 @@ export function DefaultCell({
     return (
       <TagChips>
         {tags.map((tag) => (
-          <TagChip key={tag} id={tag} label={enumDisplayLabel(field, tag)} />
+          <TagChip
+            key={tag}
+            id={tag}
+            label={enumDisplayLabel(field, tag)}
+            tone={enumDisplayTone(field, tag)}
+          />
         ))}
       </TagChips>
     )

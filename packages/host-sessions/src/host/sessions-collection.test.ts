@@ -615,7 +615,12 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
     computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete', reviewedAt: 2000 }),
     'review',
   )
-  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete' }), 'idle')
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete' }), 'review')
+  assert.equal(
+    computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete', reviewedAt: 3000 }),
+    'idle',
+  )
+  assert.equal(computeSessionActivityState({ busy: false }), 'idle')
 
   const summaries = [
     { id: 'ag-wait', version: 1, eventCount: 2, title: 'Waiting', updatedAt: 500 },
@@ -760,6 +765,14 @@ test('FSDB /agents schema registers read-only computed activityState and synthes
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'idle')
     ctx.agentState.reportTerminalState(liveAgent.id, { exitCode: 1 })
     assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'error')
+
+    // Never-reviewed completed turn via live AgentStateService snapshot must report 'review' (matching frontend hasHostUnreadReview)
+    const revSnapAgent = await ctx.sessions.create('fsdb-live-review-unseen')
+    await ctx.sessions.append(revSnapAgent.id, { type: 'turn/start', turn: 1 })
+    const revSnapEnd = await ctx.sessions.append(revSnapAgent.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+    assert.equal((await registeredSpec.get?.(revSnapAgent.id))?.activityState, 'review')
+    await ctx.sessions.markReviewed(revSnapAgent.id, revSnapEnd.ts)
+    assert.equal((await registeredSpec.get?.(revSnapAgent.id))?.activityState, 'idle')
   } finally {
     await ctx.fiber.dispose()
   }

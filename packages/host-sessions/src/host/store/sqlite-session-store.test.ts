@@ -1109,7 +1109,7 @@ test('lastTurnEndReason and lastTurnEndedAt survive service restart without full
     const pageById = new Map(page.rows.map((r) => [r.id, r]))
     assert.equal(pageById.get('s-ok')?.lastTurnEndedAt, okEndTs)
     assert.equal(pageById.get('s-ok')?.lastTurnEndReason, 'complete')
-    assert.equal(pageById.get('s-ok')?.activityState, 'idle')
+    assert.equal(pageById.get('s-ok')?.activityState, 'review')
     assert.equal(pageById.get('s-err')?.lastTurnEndedAt, errEndTs)
     assert.equal(pageById.get('s-err')?.lastTurnEndReason, 'rate_limit')
     assert.equal(pageById.get('s-err')?.activityState, 'error')

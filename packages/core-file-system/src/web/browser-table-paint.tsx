@@ -26,6 +26,7 @@ import {
   asStringList,
   columnHeadTip,
   enumDisplayLabel,
+  enumDisplayTone,
   formatField,
   isRecordLinkField,
   parseTagFlatColumnKey,
@@ -445,7 +446,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           </span>
         </button>
         {isTagGroup ? (
-          <TagChip id={groupKey} label={label} />
+          <TagChip id={groupKey} label={label} tone={enumDisplayTone(groupFieldSpec, groupKey)} />
         ) : (
           <span className="tasks-queue-glabel">{label}</span>
         )}
@@ -851,7 +852,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         items: tags.map((tag) => ({
           id: tag,
           label: enumDisplayLabel(col.field, tag),
-          tone: schemaTagTone(tag),
+          tone: enumDisplayTone(col.field, tag) ?? schemaTagTone(tag),
         })),
       }
     }

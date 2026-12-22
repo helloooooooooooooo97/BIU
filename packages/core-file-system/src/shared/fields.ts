@@ -3,7 +3,14 @@ import type { AtomicFieldType, CollectionSchema, CollectionSchemaPack, DbRecord,
 import { asAttachment, asAttachmentList, asHttpHref, asImageSrc, asImageSrcList, asPerson, asPersonList, BUILTIN_FIELD_KEYS, isRefFieldType, isReservedSchemaFieldKey, isSchemaFieldKey, normalizeSchemaValue, personKey } from '@biu/type-file-system'
 import { parseRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { TAG_FLAT_PREFIX, parseTagFlatColumnKey, readTagFieldValue } from '../query-logic.ts'
-import { asStringList, enumDisplayLabel, resolveFieldType } from './field-primitives.ts'
+import {
+  AGENT_ACTIVITY_STATE_TONES,
+  asStringList,
+  enumDisplayLabel,
+  enumDisplayTone,
+  isAgentActivityStateField,
+  resolveFieldType,
+} from './field-primitives.ts'
 import { fsSharedT, localizeBuiltinFieldLabel } from './locales/index.ts'
 import {
   cellGroupValue,
@@ -15,7 +22,14 @@ import {
   type GroupStrategyContext,
 } from './group-strategies.ts'
 
-export { asStringList, enumDisplayLabel, resolveFieldType }
+export {
+  AGENT_ACTIVITY_STATE_TONES,
+  asStringList,
+  enumDisplayLabel,
+  enumDisplayTone,
+  isAgentActivityStateField,
+  resolveFieldType,
+}
 export { GROUP_STRATEGIES, isGroupableKind, parseGroupByKey }
 
 export { TAG_FLAT_PREFIX, parseTagFlatColumnKey }

@@ -86,7 +86,7 @@ export function computeSessionActivityState(input: {
       : undefined
   const unreviewed = reviewedAt === undefined || (endedAt > 0 && endedAt > reviewedAt)
   if (isErrorTurnEndReason(input.lastTurnEndReason) && unreviewed) return 'error'
-  if (endedAt > 0 && reviewedAt !== undefined && endedAt > reviewedAt) return 'review'
+  if (endedAt > 0 && !isErrorTurnEndReason(input.lastTurnEndReason) && unreviewed) return 'review'
   return 'idle'
 }
 
@@ -186,17 +186,27 @@ function applyLiveActivityFields(
   if (snapshot) {
     const active = isAgentStateActive(snapshot.state)
     const reviewedAt = hooks?.getReviewedAt?.(id)
-    const endedAt = snapshot.lastTurnEndedAt
+    const endedAt =
+      typeof snapshot.lastTurnEndedAt === 'number' &&
+      Number.isFinite(snapshot.lastTurnEndedAt) &&
+      snapshot.lastTurnEndedAt > 0
+        ? snapshot.lastTurnEndedAt
+        : 0
+    const normalizedReviewedAt =
+      typeof reviewedAt === 'number' && Number.isFinite(reviewedAt) && reviewedAt > 0
+        ? reviewedAt
+        : undefined
+    const unreviewed = normalizedReviewedAt === undefined || (endedAt > 0 && endedAt > normalizedReviewedAt)
     const activityState: SessionActivityState =
       snapshot.state === 'idle' &&
-      reviewedAt !== undefined &&
-      endedAt !== undefined &&
-      endedAt > reviewedAt
+      endedAt > 0 &&
+      !isErrorTurnEndReason(snapshot.lastTurnEndReason) &&
+      unreviewed
         ? 'review'
         : snapshot.state === 'error' &&
-            reviewedAt !== undefined &&
-            endedAt !== undefined &&
-            endedAt <= reviewedAt
+            normalizedReviewedAt !== undefined &&
+            endedAt > 0 &&
+            endedAt <= normalizedReviewedAt
           ? 'idle'
           : snapshot.state
     const next: DbRecord = { ...record, activityState, agentState: snapshot }
