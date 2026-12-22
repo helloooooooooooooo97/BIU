@@ -747,7 +747,7 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-viewers-panel-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--biu-color-text)}
 .fsdb-viewers-self-badge{flex:none;padding:1px 5px;border-radius:4px;background:var(--biu-color-bg-muted);font-size:10px;line-height:1.4;color:var(--biu-color-text-subtle)}
 .fsdb-viewers-role-badge{flex:none;padding:2px 7px;border-radius:9999px;background:color-mix(in srgb,var(--biu-viewer-ring,var(--biu-color-ink-gray)) 13%,transparent);color:var(--biu-viewer-ring,var(--biu-color-text-muted));font-size:10.5px;font-weight:500;line-height:1.35;white-space:nowrap}
-.fsdb-detail-float-nav{box-sizing:border-box;position:absolute;right:8px;top:50%;z-index:24;display:flex;flex-direction:column;gap:4px;width:auto;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;transform:translateY(-50%);opacity:1;pointer-events:none}
+.fsdb-detail-float-nav{box-sizing:border-box;position:absolute;right:8px;top:50%;z-index:24;display:flex;flex-direction:column;gap:4px;width:auto;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;transform:translateY(-50%);opacity:0;transition:opacity .16s ease;pointer-events:none}
 .fsdb-detail-float-nav::before{content:'';position:absolute;z-index:0;top:-120px;bottom:-120px;right:0;width:12px;pointer-events:auto}
 .fsdb-detail-float-nav:hover,.fsdb-detail-float-nav:focus-within,.fsdb-detail-float-nav:has([aria-expanded=true]),html[data-nav-pin="1"] .fsdb-detail-float-nav{opacity:1}
 .inspector-database-page .fsdb-detail-float-nav.has-share{opacity:1}

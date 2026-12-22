@@ -36,7 +36,7 @@ import {
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
-import { ShareButton } from './data-bridge.ts'
+import { getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
 
 export async function requestModelSessionRename(
   agentId: string,
@@ -763,9 +763,10 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
             align="end"
             sideOffset={6}
             collisionPadding={8}
-            className="inspector-tab-context-menu"
+            className="inspector-tab-context-menu inspector-pane-more-menu"
             data-testid="chat-header-more-menu"
             style={{ zIndex: overlayZ(340) }}
+            onClick={(event) => event.stopPropagation()}
             onCloseAutoFocus={(event) => event.preventDefault()}
           >
             {agentId ? (
@@ -806,6 +807,10 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
               <AdjustmentsHorizontalIcon className="size-3.5" aria-hidden />
               <span>{t('shell.config')}</span>
             </DropdownMenu.Item>
+            <DropdownMenu.Separator className="inspector-tab-context-sep" />
+            <div className="inspector-pane-layout-prefs" data-testid="chat-more-layout-prefs">
+              <LayoutPrefsMenu prefs={getPagePrefs()} className="is-anchored" />
+            </div>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
