@@ -6,6 +6,10 @@ import {
   type RecordLayoutView,
   type RecordSandboxView,
 } from '@biu/type-file-system/record-views'
+import {
+  parseViewRecordTemplates,
+  type ViewRecordTemplate,
+} from '@biu/type-file-system/record-templates'
 import { normalizeAuthzScope, type AuthzRole, type AuthzShareScope } from './authz-labels.ts'
 import { isViewModeId, type ViewMode } from './fields.ts'
 import { normalizeColumnSummaries, type ColumnSummaryOp } from './column-summary.ts'
@@ -117,6 +121,8 @@ export type SavedView = {
   detailLayouts?: RecordLayoutView[]
   /** 详情页默认布局 ID（指向 detailLayouts 中某项；空表示使用默认视图）。 */
   defaultDetailLayoutId?: string
+  /** 视图持有的记录模板列表（通用支持默认字段与正文，/agents 视图支持 Agent 执行/工具/技能/提示词配置）。 */
+  recordTemplates?: ViewRecordTemplate[]
   /** 最后修改时间（ms，仅用于展示/审计，不再用于客户端冲突丢弃）。 */
   updatedAt?: number
   /** 视图浮窗/Tab 的排列顺序，越小越靠前。 */
@@ -127,7 +133,7 @@ export type SavedView = {
 export type SavedViewFieldPatch = Partial<
   Omit<
     SavedView,
-    'id' | 'freezeUntil' | 'groupConfig' | 'filterTree' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId'
+    'id' | 'freezeUntil' | 'groupConfig' | 'filterTree' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId' | 'recordTemplates'
   >
 > & {
   id: string
@@ -138,10 +144,22 @@ export type SavedViewFieldPatch = Partial<
   detailPropViews?: RecordSandboxView[] | null
   detailLayouts?: RecordLayoutView[] | null
   defaultDetailLayoutId?: string | null
+  recordTemplates?: ViewRecordTemplate[] | null
   baseRevision?: number
   /** 仅建新视图时指定初始访问模式（不覆盖已有记录权限）。 */
   accessMode?: 'private' | 'members'
   memberDefaultRole?: 'viewer' | 'editor'
+}
+
+export function normalizeViewRecordTemplates(
+  value: unknown,
+  opts?: { rejectAgentBuiltinIds?: boolean },
+): ViewRecordTemplate[] | undefined {
+  const parsed = parseViewRecordTemplates(value, {
+    allowBuiltin: false,
+    rejectAgentBuiltinIds: opts?.rejectAgentBuiltinIds,
+  })
+  return parsed.length ? parsed : undefined
 }
 
 export function normalizeViewDetailSandboxes(value: unknown): RecordSandboxView[] | undefined {
@@ -361,6 +379,7 @@ export function normalizeSavedView(view: SavedView): SavedView {
     detailPropViews: normalizeViewDetailSandboxes(view.detailPropViews),
     detailLayouts: normalizeViewDetailLayouts(view.detailLayouts),
     defaultDetailLayoutId: normalizeDefaultDetailLayoutId(view.defaultDetailLayoutId),
+    recordTemplates: normalizeViewRecordTemplates(view.recordTemplates),
     updatedAt: Number(view.updatedAt) || 0,
     rank: Number.isFinite(Number(view.rank)) ? Math.round(Number(view.rank)) : undefined,
   }
@@ -418,7 +437,7 @@ export function normalizePageSize(value: unknown) {
 }
 
 export function viewStateKey(
-  view: Pick<SavedView, 'mode' | 'sortField' | 'sortDir' | 'sorts' | 'filters' | 'filterTree' | 'columns' | 'groupBy' | 'groupConfig' | 'tree' | 'wrap' | 'truncate' | 'rowNumbers' | 'freezeTitle' | 'freezeUntil' | 'query' | 'pageSize' | 'columnWidths' | 'columnSummaries' | 'columnViews' | 'sandboxViews' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId'>,
+  view: Pick<SavedView, 'mode' | 'sortField' | 'sortDir' | 'sorts' | 'filters' | 'filterTree' | 'columns' | 'groupBy' | 'groupConfig' | 'tree' | 'wrap' | 'truncate' | 'rowNumbers' | 'freezeTitle' | 'freezeUntil' | 'query' | 'pageSize' | 'columnWidths' | 'columnSummaries' | 'columnViews' | 'sandboxViews' | 'detailViews' | 'detailPropViews' | 'detailLayouts' | 'defaultDetailLayoutId' | 'recordTemplates'>,
 ) {
   return JSON.stringify({
     mode: view.mode,
@@ -446,5 +465,6 @@ export function viewStateKey(
     detailPropViews: normalizeViewDetailSandboxes(view.detailPropViews),
     detailLayouts: normalizeViewDetailLayouts(view.detailLayouts),
     defaultDetailLayoutId: normalizeDefaultDetailLayoutId(view.defaultDetailLayoutId),
+    recordTemplates: normalizeViewRecordTemplates(view.recordTemplates),
   })
 }

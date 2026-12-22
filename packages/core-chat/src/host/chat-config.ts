@@ -85,7 +85,7 @@ export interface ChatConfig {
   model: string
   systemPrompt: string
   agentMode: AgentToolMode
-  /** 全局默认引用的 /agent-templates 模板 ID（未设时等价于 agentMode）。 */
+  /** 全局默认引用的代理模板 ID（归属于 /views/agents::<viewId> 或官方内置模板；未设时等价于 agentMode）。 */
   templateId?: string
   /** 极简模式下常驻额外工具（不含 minimal 底座与 live 调度工具） */
   extraTools: string[]

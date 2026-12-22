@@ -86,6 +86,14 @@ export interface OpenPipelineTabEventDetail {
   split?: 'right' | 'left' | 'down' | 'up'
 }
 
+export interface OpenViewTemplatesEventDetail {
+  collectionPath: string
+  viewId: string
+  viewName?: string
+  templateId?: string
+  split?: 'right' | 'left' | 'down' | 'up'
+}
+
 export interface OpenHandoffDialogEventDetail {
   sourceAgentId: string
   replyText?: string
@@ -195,6 +203,7 @@ export interface BiuEventMap {
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
   'biu:focus-terminal-tab': { paneId: string }
   'biu:open-pipeline-tab': OpenPipelineTabEventDetail
+  'biu:open-view-templates': OpenViewTemplatesEventDetail
   'biu:open-handoff-dialog': OpenHandoffDialogEventDetail
   'biu:terminal-session-exit': TerminalSessionExitEventDetail
   'biu:layout-phase': LayoutPhaseEventDetail

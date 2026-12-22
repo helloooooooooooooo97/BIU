@@ -54,6 +54,14 @@ import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
 import { SaveTemplateDialog } from './save-template-dialog.tsx'
 import {
+  DEFAULT_AGENTS_COLLECTION_PATH,
+  DEFAULT_AGENTS_VIEW_ID,
+  fetchCollectionViews,
+  listViewAgentTemplates,
+  pickTargetView,
+  type ViewSummary,
+} from './view-templates-api.ts'
+import {
   mainChatScrollBottomStore,
   type ChatScrollBottomStore,
 } from './thread/scroll-bottom-store.ts'
@@ -135,33 +143,6 @@ const FALLBACK_BUILTIN_TEMPLATES: readonly AgentTemplateRecord[] = [
 function parseAgentMode(value: unknown): AgentMode {
   if (value === 'minimal' || value === 'file' || value === 'plan') return value
   return 'standard'
-}
-
-function normalizeTemplateRecord(raw: unknown): AgentTemplateRecord | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const outer = raw as Record<string, unknown>
-  const rec =
-    outer.value && typeof outer.value === 'object' && !Array.isArray(outer.value)
-      ? (outer.value as Record<string, unknown>)
-      : outer
-  const id = typeof rec.id === 'string' ? rec.id.trim() : ''
-  if (!id) return null
-  const builtin = Boolean(rec.builtin) || id === 'minimal' || id === 'file' || id === 'standard' || id === 'plan'
-  const baseMode = parseAgentMode(rec.baseMode ?? (builtin ? id : 'standard'))
-  const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : id
-  const emoji = typeof rec.emoji === 'string' && rec.emoji.trim() ? rec.emoji.trim() : undefined
-  const description =
-    typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined
-  const updatedAt = typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : undefined
-  return {
-    id,
-    title,
-    ...(emoji ? { emoji } : {}),
-    ...(description ? { description } : {}),
-    builtin,
-    baseMode,
-    ...(updatedAt !== undefined ? { updatedAt } : {}),
-  }
 }
 
 function mergeAndSortTemplates(fetched: readonly AgentTemplateRecord[]): AgentTemplateRecord[] {
@@ -374,18 +355,26 @@ function DockIconMenu<T extends string>({
   )
 }
 
-async function fetchTemplatesSafe(): Promise<AgentTemplateRecord[] | null> {
-  try {
-    const res = await apiFetch('/api/db/list?path=/agent-templates&includeSchema=0')
-    if (!res.ok) return null
-    const data = (await res.json()) as { items?: unknown[] } | null
-    if (!data || !Array.isArray(data.items)) return null
-    const parsed = data.items
-      .map((item) => normalizeTemplateRecord(item))
-      .filter((item): item is AgentTemplateRecord => item !== null)
-    return mergeAndSortTemplates(parsed)
-  } catch {
-    return null
+async function fetchTemplatesSafe(): Promise<{
+  templates: AgentTemplateRecord[]
+  targetView: ViewSummary | null
+} | null> {
+  const views = await fetchCollectionViews(DEFAULT_AGENTS_COLLECTION_PATH)
+  if (!views) return null
+  const targetView = pickTargetView(views, DEFAULT_AGENTS_COLLECTION_PATH)
+  const { builtins, custom } = listViewAgentTemplates(targetView)
+  const mapped: AgentTemplateRecord[] = [...builtins, ...custom].map((tpl) => ({
+    id: tpl.id,
+    title: tpl.title,
+    ...(tpl.emoji ? { emoji: tpl.emoji } : {}),
+    ...(tpl.description ? { description: tpl.description } : {}),
+    builtin: tpl.builtin,
+    baseMode: tpl.baseMode,
+    ...(tpl.updatedAt ? { updatedAt: tpl.updatedAt } : {}),
+  }))
+  return {
+    templates: mergeAndSortTemplates(mapped),
+    targetView,
   }
 }
 
@@ -510,6 +499,7 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
   const [agentMode, setAgentMode] = useState<AgentMode>('standard')
   const [activeTemplateId, setActiveTemplateId] = useState<string>('standard')
   const [templates, setTemplates] = useState<AgentTemplateRecord[]>(() => [...FALLBACK_BUILTIN_TEMPLATES])
+  const [targetView, setTargetView] = useState<ViewSummary | null>(null)
   const [modeBusy, setModeBusy] = useState(false)
   const [agentMenuOpen, setAgentMenuOpen] = useState(false)
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false)
@@ -523,7 +513,10 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
 
   const refreshTemplates = useCallback(async () => {
     const next = await fetchTemplatesSafe()
-    if (next) setTemplates(next)
+    if (next) {
+      setTemplates(next.templates)
+      setTargetView(next.targetView)
+    }
   }, [])
 
   const refreshActiveTemplate = useCallback(async () => {
@@ -546,7 +539,7 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
   useEffect(() => {
     const offFsdb = onAppEvent('fsdb:change', (detail) => {
       const path = detail?.path
-      if (!path || path === '/agent-templates' || path.startsWith('/agent-templates/')) {
+      if (!path || detail?.scope === 'views' || path === DEFAULT_AGENTS_COLLECTION_PATH || path === '/views') {
         void refreshTemplates()
       }
     })
@@ -704,15 +697,16 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
         inspectLabel: t('agentMode.inspectAria', { name: label }),
         inspectTip: baseHint ? t('agentMode.inspectHint', { hint: baseHint }) : t('agentMode.inspectOnly'),
         onInspect: () => {
-          emitAppEvent('biu:inspector-reveal', {
-            collection: '/agent-templates',
-            recordId: tpl.id,
-            unique: true,
+          emitAppEvent('biu:open-view-templates', {
+            collectionPath: targetView?.collectionPath || DEFAULT_AGENTS_COLLECTION_PATH,
+            viewId: targetView?.id || DEFAULT_AGENTS_VIEW_ID,
+            ...(targetView?.name ? { viewName: targetView.name } : {}),
+            templateId: tpl.id,
           })
         },
       }
     })
-  }, [templates, t])
+  }, [templates, targetView, t])
 
   const templateFooterActions = useMemo<DockIconMenuFooterAction[]>(
     () => [
@@ -732,14 +726,15 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
         icon: <ArrowTopRightOnSquareIcon className="size-4" aria-hidden />,
         testId: 'agent-mode-manage-templates',
         onClick: () => {
-          emitAppEvent('biu:inspector-reveal', {
-            collection: '/agent-templates',
-            unique: true,
+          emitAppEvent('biu:open-view-templates', {
+            collectionPath: targetView?.collectionPath || DEFAULT_AGENTS_COLLECTION_PATH,
+            viewId: targetView?.id || DEFAULT_AGENTS_VIEW_ID,
+            ...(targetView?.name ? { viewName: targetView.name } : {}),
           })
         },
       },
     ],
-    [agentId, activeSession?.title, t],
+    [agentId, activeSession?.title, targetView, t],
   )
 
   function handleOpenInTerminal() {
@@ -932,6 +927,7 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
         open={saveDialogOpen}
         agentId={saveDialogTarget.agentId}
         defaultTitle={saveDialogTarget.defaultTitle}
+        targetView={targetView}
         onClose={() => setSaveDialogOpen(false)}
         onSaved={() => {
           void refreshTemplates()

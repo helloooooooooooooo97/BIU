@@ -676,3 +676,146 @@ test('GET /api/db/read supports columns projection and includeSchema=0 for light
   assert.ok(full.body.schema)
   assert.ok((full.body.value as Record<string, unknown>).sandboxViews)
 })
+
+test('view-owned recordTemplates persist across reopen and inherit view permissions & lock status', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-view-templates-'))
+  const dbPath = join(dir, 'views.sqlite')
+  const store1 = openViews(dbPath)
+  const agentsTable = {
+    path: '/agents',
+    id: 'sessions',
+    kind: 'collection' as const,
+    label: '代理',
+    view: { moduleId: 'sessions', route: '/agents', title: '代理' },
+  }
+  const pagesTable = {
+    path: '/pages',
+    id: 'pages',
+    kind: 'collection' as const,
+    label: '页面',
+    view: { moduleId: 'pages', route: '/pages', title: '页面' },
+  }
+
+  store1.ensureSeedViews('/agents', agentsTable)
+  store1.ensureSeedViews('/pages', pagesTable)
+
+  // Policy guard simulating owner/editor vs read-only viewer
+  store1.setPolicyGuard({
+    canSeeView: () => true,
+    canModifyView: (_ws, _col, _view, accountId) => accountId !== 'viewer-1',
+    canManageView: (_ws, _col, _view, accountId) => accountId === 'owner-1',
+    canRemoveView: (_ws, _col, _view, accountId) => accountId === 'owner-1',
+    viewRoleFor: (_ws, _col, _view, accountId) =>
+      accountId === 'viewer-1' ? 'viewer' : accountId === 'owner-1' ? 'owner' : 'editor',
+  })
+
+  // 1. Editor can create/update/delete custom recordTemplates on /agents::all
+  const customTpl = {
+    id: 'tpl_review',
+    title: '代码审查官',
+    emoji: '🔍',
+    description: '聚焦安全性与边界条件',
+    body: '# 审查规范\n请逐行检查权限边界。',
+    agent: {
+      baseMode: 'minimal' as const,
+      tools: ['bash', 'str_replace_editor', 'db_read'],
+      extraTools: ['db_read'],
+      skills: ['biu-orchestrate'],
+      runtime: 'native' as const,
+      provider: 'openai' as const,
+      model: 'gpt-4o',
+      acpCommand: '',
+      acpModel: '',
+      acpConfigOptions: '',
+    },
+    createdAt: 1000,
+    updatedAt: 1000,
+  }
+  const patched = store1.applyPatch('/agents', { upsert: [{ id: 'all', recordTemplates: [customTpl] }] }, 'editor-1')
+  assert.equal(patched.views[0]?.recordTemplates?.length, 1)
+  assert.equal(patched.views[0]?.recordTemplates?.[0]?.id, 'tpl_review')
+  assert.equal(patched.views[0]?.recordTemplates?.[0]?.body, '# 审查规范\n请逐行检查权限边界。')
+
+  // 2. Read-only viewer CANNOT modify recordTemplates
+  assert.throws(
+    () =>
+      store1.applyPatch(
+        '/agents',
+        { upsert: [{ id: 'all', recordTemplates: [] }] },
+        'viewer-1',
+      ),
+    /permission denied: VIEW_EDIT_REQUIRED/,
+  )
+
+  // 3. /agents view rejects overwriting official built-in template IDs (minimal/file/standard/plan)
+  for (const builtinId of ['minimal', 'file', 'standard', 'plan']) {
+    assert.throws(
+      () =>
+        store1.applyPatch(
+          '/agents',
+          { upsert: [{ id: 'all', recordTemplates: [{ id: builtinId, title: 'Override' }] }] },
+          'owner-1',
+        ),
+      /BUILTIN_TEMPLATE_READONLY/,
+    )
+  }
+
+  // 4. Locked view rejects recordTemplates edits even by editor/owner until unlocked
+  store1.applyPatch('/agents', { upsert: [{ id: 'all', locked: true }] }, 'owner-1')
+  assert.throws(
+    () =>
+      store1.applyPatch(
+        '/agents',
+        { upsert: [{ id: 'all', recordTemplates: [] }] },
+        'owner-1',
+      ),
+    /permission denied: VIEW_LOCKED/,
+  )
+  // Unlock and verify generic /pages view also stores defaults + body templates
+  store1.applyPatch('/agents', { upsert: [{ id: 'all', locked: false }] }, 'owner-1')
+  store1.applyPatch('/pages', { upsert: [{ id: 'all', locked: false }] }, 'owner-1')
+  store1.applyPatch(
+    '/pages',
+    {
+      upsert: [
+        {
+          id: 'all',
+          recordTemplates: [
+            {
+              id: 'tpl_rfc',
+              title: '设计文档',
+              defaults: { category: 'rfc' },
+              body: '# 目标\n',
+            },
+          ],
+        },
+      ],
+    },
+    'editor-1',
+  )
+  await store1.flushAsync()
+  store1.dispose()
+
+  // 5. Reopen SQLite and verify persistence through viewsCollection (/views/agents::all & /views/pages::all)
+  const store2 = openViews(dbPath)
+  await store2.ensureWorkspaceHydratedAsync()
+  const spec = viewsCollection(store2, () => [agentsTable, pagesTable])
+  const agentViewRow = await spec.get('agents::all')
+  assert.ok(agentViewRow)
+  const storedAgentTemplates = agentViewRow.recordTemplates as Array<{ id: string; title: string; body?: string }>
+  assert.equal(storedAgentTemplates.length, 1)
+  assert.equal(storedAgentTemplates[0]?.id, 'tpl_review')
+  assert.equal(storedAgentTemplates[0]?.body, '# 审查规范\n请逐行检查权限边界。')
+
+  const pageViewRow = await spec.get('pages::all')
+  assert.ok(pageViewRow)
+  const storedPageTemplates = pageViewRow.recordTemplates as Array<{
+    id: string
+    defaults?: Record<string, unknown>
+    body?: string
+  }>
+  assert.equal(storedPageTemplates[0]?.id, 'tpl_rfc')
+  assert.deepEqual(storedPageTemplates[0]?.defaults, { category: 'rfc' })
+  assert.equal(storedPageTemplates[0]?.body, '# 目标\n')
+  store2.dispose()
+})

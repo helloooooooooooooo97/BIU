@@ -526,7 +526,7 @@ export interface SessionConfig {
   model?: string
   systemPrompt?: string
   agentMode?: 'standard' | 'minimal' | 'file' | 'plan'
-  /** 引用的 /agent-templates 模板 ID；未设时逻辑等价于 agentMode ?? 'standard'。 */
+  /** 引用的代理模板 ID（归属于 /views/agents::<viewId> 或官方内置模板）；未设时逻辑等价于 agentMode ?? 'standard'。 */
   templateId?: string
   /** 会话级绑定的技能 ID 列表（覆盖模板默认 skills）。 */
   skills?: string[]

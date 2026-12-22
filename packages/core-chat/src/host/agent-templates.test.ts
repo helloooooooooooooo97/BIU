@@ -9,23 +9,28 @@ import {
   runWithToolPolicy,
 } from '@biu/host-tools'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { ViewRecordTemplate } from '@biu/type-file-system'
 import { mergeSessionConfig, type SessionConfig, type SessionRecord } from '@biu/types/session'
 import {
-  AGENT_TEMPLATES_COLLECTION_PATH,
   AgentTemplatesStore,
   BUILTIN_AGENT_TEMPLATE_IDS,
-  agentTemplatesCollection,
+  ChatService,
+  type ViewTemplateSource,
+  type ViewTemplatesBackend,
 } from './index.ts'
 import { defaults, applyChatConfigPatch, mergePersisted, persistedChatConfig } from './chat-config.ts'
 import { buildChatPublicView, resolveEffectiveSessionConfig } from './chat-runtime.ts'
 import { buildInspectorTools, isToolActiveForSession, registerChatInspectorRoutes } from './inspector.ts'
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
 
-/** Minimal in-memory SQL driver implementing collab_state queries for store persistence tests. */
-function createFakeCollabSqlDriver(): SqlDriverPort {
-  const rows = new Map<string, string>()
+/** Minimal in-memory SQL driver implementing collab_state queries for legacy migration tests. */
+function createFakeCollabSqlDriver(initial: Record<string, string> = {}): SqlDriverPort & {
+  rows: Map<string, string>
+} {
+  const rows = new Map<string, string>(Object.entries(initial))
   return {
     dialect: 'sqlite',
+    rows,
     async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
       if (/SELECT key, value FROM collab_state WHERE key LIKE/i.test(sql)) {
         const pattern = String(params[0] ?? '')
@@ -72,7 +77,39 @@ function createFakeCollabSqlDriver(): SqlDriverPort {
       return { changes: 0 }
     },
     async close() {},
-  } as unknown as SqlDriverPort
+  } as unknown as SqlDriverPort & { rows: Map<string, string> }
+}
+
+/** In-memory ViewTemplatesBackend simulating /views/agents::<viewId> with view permissions & locked status. */
+function createInMemoryViewBackend(
+  initialViews: ViewTemplateSource[] = [{ id: 'all', name: '全部代理', locked: false, viewRole: 'owner', recordTemplates: [] }],
+) {
+  const views = new Map<string, ViewTemplateSource>()
+  for (const v of initialViews) {
+    views.set(v.id, structuredClone(v))
+  }
+  const backend: ViewTemplatesBackend = {
+    async listAgentViewsAsync() {
+      return [...views.values()].map((v) => structuredClone(v))
+    },
+    async saveAgentViewTemplatesAsync(viewId, templates, opts) {
+      const cur = views.get(viewId)
+      if (!cur) throw new Error(`unknown view: ${viewId}`)
+      if (!opts?.systemMigration) {
+        if (cur.locked) throw new Error('permission denied: VIEW_LOCKED')
+        if (opts?.accountId === 'viewer-1' || cur.viewRole === 'viewer' || cur.viewRole === 'commenter') {
+          throw new Error('permission denied: VIEW_EDIT_REQUIRED')
+        }
+      }
+      const next: ViewTemplateSource = {
+        ...cur,
+        recordTemplates: structuredClone(templates) as ViewRecordTemplate[],
+      }
+      views.set(viewId, next)
+      return structuredClone(next)
+    },
+  }
+  return { backend, views }
 }
 
 function createToolsFixture() {
@@ -105,14 +142,16 @@ function createToolsFixture() {
   return { ctx, tools }
 }
 
-describe('AgentTemplatesStore & /agent-templates collection (AC-01..AC-04)', () => {
-  test('AC-01: lists built-in read-only templates minimal/file/standard/plan with builtin=true', async () => {
-    const store = new AgentTemplatesStore()
+describe('View-owned AgentTemplatesStore, permissions & legacy migration', () => {
+  test('lists built-in read-only templates minimal/file/standard/plan with BIU官方 author and builtin=true', async () => {
+    const { backend } = createInMemoryViewBackend()
+    const store = new AgentTemplatesStore(null, { viewBackend: backend })
     const list = await store.listAsync()
     const ids = list.map((t) => t.id)
     expect(ids).toEqual([...BUILTIN_AGENT_TEMPLATE_IDS])
     for (const tpl of list) {
       expect(tpl.builtin).toBe(true)
+      expect(tpl.author).toBeTruthy()
     }
     const minimal = list.find((t) => t.id === 'minimal')!
     expect(minimal.baseMode).toBe('minimal')
@@ -131,9 +170,9 @@ describe('AgentTemplatesStore & /agent-templates collection (AC-01..AC-04)', () 
     expect(plan.tools).toEqual([])
   })
 
-  test('AC-02: rejects creating reserved builtin IDs and updating/deleting built-in templates with 4xx', async () => {
-    const store = new AgentTemplatesStore()
-    const col = agentTemplatesCollection(store)
+  test('rejects reserved builtin IDs and modifying/deleting built-in templates; duplicates built-in into view', async () => {
+    const { backend, views } = createInMemoryViewBackend()
+    const store = new AgentTemplatesStore(null, { viewBackend: backend })
 
     for (const builtinId of BUILTIN_AGENT_TEMPLATE_IDS) {
       await expect(store.createAsync({ id: builtinId, title: 'Override' })).rejects.toMatchObject({
@@ -145,99 +184,159 @@ describe('AgentTemplatesStore & /agent-templates collection (AC-01..AC-04)', () 
       await expect(store.removeAsync(builtinId)).rejects.toMatchObject({
         status: 403,
       })
-      await expect(col.update!(builtinId, { title: 'Hacked' })).rejects.toMatchObject({
-        status: 403,
-      })
-      await expect(col.remove!({ ids: [builtinId] })).rejects.toMatchObject({
-        status: 403,
-      })
     }
 
-    // Built-in record remains untouched
-    const minimal = await col.get('minimal')
-    expect(minimal?.builtin).toBe(true)
-    expect(minimal?.baseMode).toBe('minimal')
-  })
+    const cloned = await store.duplicateAsync('minimal')
+    expect(cloned.builtin).toBe(false)
+    expect(cloned.id).toMatch(/^tpl_/)
+    expect(cloned.viewId).toBe('all')
+    expect(cloned.baseMode).toBe('minimal')
+    expect(cloned.tools).toEqual([...MINIMAL_TOOL_NAMES])
+    expect(views.get('all')?.recordTemplates?.map((item) => item.id)).toEqual([cloned.id])
 
-  test('AC-03: duplicate action clones a built-in template into an editable custom template', async () => {
-    const store = new AgentTemplatesStore()
-    const col = agentTemplatesCollection(store)
-    const dupAction = col.actions?.find((a) => a.id === 'duplicate')
-    expect(dupAction).toBeTruthy()
-    expect(dupAction?.for).toBe('both')
-    expect(dupAction?.placement).toEqual(['row', 'detail'])
-    expect(dupAction?.requiredAction).toBe('resource:read')
-
-    const deleteAction = col.actions?.find((a) => a.id === 'delete')
-    expect(deleteAction?.when).toEqual({ builtin: false })
-    expect(deleteAction?.tone).toBe('danger')
-
-    const minimalRec = await col.get('minimal')
-    assert.ok(minimalRec)
-    const dupResult = (await (dupAction as { run: Function }).run('minimal', minimalRec, {})) as {
-      ok: boolean
-      id: string
-      path: string
-    }
-    expect(dupResult.ok).toBe(true)
-    expect(dupResult.id).toMatch(/^tpl_/)
-    expect(dupResult.path).toBe(`${AGENT_TEMPLATES_COLLECTION_PATH}/${dupResult.id}`)
-
-    const cloned = await col.get(dupResult.id)
-    expect(cloned?.builtin).toBe(false)
-    expect(cloned?.baseMode).toBe('minimal')
-    expect(String(cloned?.title)).toContain('副本')
-
-    const updated = await col.update!(dupResult.id, {
+    const updated = await store.updateAsync(cloned.id, {
       title: '极简审查官',
       extraTools: ['db_read'],
+      skills: ['biu-orchestrate'],
       systemPrompt: '只做最小改动审查。',
     })
     expect(updated.title).toBe('极简审查官')
     expect(updated.extraTools).toEqual(['db_read'])
+    expect(updated.skills).toEqual(['biu-orchestrate'])
     expect(updated.systemPrompt).toBe('只做最小改动审查。')
 
-    await col.remove!({ ids: [dupResult.id] })
-    expect(await col.get(dupResult.id)).toBeNull()
+    await store.removeAsync(cloned.id)
+    expect(await store.getAsync(cloned.id)).toBeNull()
+    expect(views.get('all')?.recordTemplates).toEqual([])
   })
 
-  test('AC-04: collection create accepts content/systemPrompt/notes and persists via SQL driver with warm cache', async () => {
-    const driver = createFakeCollabSqlDriver()
-    const store1 = new AgentTemplatesStore(driver)
-    const col = agentTemplatesCollection(store1)
-    expect(col.path).toBe(AGENT_TEMPLATES_COLLECTION_PATH)
-    expect(col.schema.contentField).toBe('systemPrompt')
-
-    const createdRows = await col.create!([
-      {
-        title: '审查官',
-        baseMode: 'minimal',
-        extraTools: '["db_read"]',
-        skills: ['biu-orchestrate'],
-        content: '你是严格的代码审查官',
-        acpConfigOptions: { model: 'gemini-helium', thought_level: 'high' },
-      },
+  test('enforces view permissions: read-only viewer and locked view cannot mutate templates', async () => {
+    const { backend, views } = createInMemoryViewBackend([
+      { id: 'all', name: '全部代理', locked: false, viewRole: 'editor', recordTemplates: [] },
+      { id: 'locked-view', name: '锁定视图', locked: true, viewRole: 'owner', recordTemplates: [] },
+      { id: 'readonly-view', name: '只读视图', locked: false, viewRole: 'viewer', recordTemplates: [] },
     ])
-    expect(createdRows).toHaveLength(1)
-    const created = createdRows[0]!
-    expect(created.title).toBe('审查官')
-    expect(created.baseMode).toBe('minimal')
-    expect(created.extraTools).toEqual(['db_read'])
-    expect(created.skills).toEqual(['biu-orchestrate'])
-    expect(created.systemPrompt).toBe('你是严格的代码审查官')
-    expect(created.acpConfigOptions).toBe('{"model":"gemini-helium","thought_level":"high"}')
+    const store = new AgentTemplatesStore(null, { viewBackend: backend })
 
-    // Fresh store backed by same SQL driver hydrates from collab_state for sync peek()
-    const store2 = new AgentTemplatesStore(driver)
-    expect(store2.peek(created.id)).toBeNull()
-    await store2.hydrateAsync()
-    const hydrated = store2.peek(created.id)
-    expect(hydrated?.title).toBe('审查官')
-    expect(hydrated?.systemPrompt).toBe('你是严格的代码审查官')
+    // Editor can create in unlocked editable view
+    const created = await store.createAsync(
+      { title: '可写模板', baseMode: 'standard', systemPrompt: 'v1' },
+      { viewId: 'all' },
+    )
+    expect(created.viewId).toBe('all')
 
-    // Updating content via update({ systemPrompt }) updates storage and cache
-    await col.update!(created.id, { systemPrompt: '更新后的审查提示词' })
-    expect((await store2.getAsync(created.id))?.systemPrompt).toBe('更新后的审查提示词')
+    // Viewer cannot create/update/delete
+    await expect(
+      store.createAsync({ title: 'Denied' }, { viewId: 'readonly-view' }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      store.updateAsync(created.id, { title: 'Denied' }, { viewId: 'all', accountId: 'viewer-1' }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      store.removeAsync(created.id, { viewId: 'all', accountId: 'viewer-1' }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Locked view rejects create/duplicate/update/delete
+    await expect(
+      store.createAsync({ title: 'Locked' }, { viewId: 'locked-view' }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      store.duplicateAsync('standard', { viewId: 'locked-view' }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Lock the 'all' view -> editing existing template fails with 403
+    views.get('all')!.locked = true
+    await expect(
+      store.updateAsync(created.id, { systemPrompt: 'v2' }, { viewId: 'all' }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(store.removeAsync(created.id, { viewId: 'all' })).rejects.toMatchObject({
+      status: 403,
+    })
+  })
+
+  test('migrates legacy collab_state agent_template:* rows into /agents default view without data loss', async () => {
+    const legacyTpl = {
+      id: 'tpl_legacy_sec',
+      workspaceId: 'default',
+      title: '历史安全审计模板',
+      emoji: '🛡️',
+      description: '从 collab_state 自动迁移',
+      builtin: false,
+      baseMode: 'minimal',
+      tools: ['bash', 'db_read'],
+      extraTools: ['db_read'],
+      skills: ['biu-orchestrate'],
+      runtime: 'acp',
+      provider: '',
+      model: '',
+      acpCommand: 'agy acp',
+      acpModel: 'gemini-helium',
+      acpConfigOptions: '{"thought_level":"high"}',
+      systemPrompt: '# 安全审计\n严禁泄漏密钥。',
+      createdAt: 1000,
+      updatedAt: 2000,
+    }
+    const driver = createFakeCollabSqlDriver({
+      'agent_template:default:tpl_legacy_sec': JSON.stringify(legacyTpl),
+    })
+    const { backend, views } = createInMemoryViewBackend()
+    const store = new AgentTemplatesStore(driver, { viewBackend: backend })
+
+    // First hydrate/list triggers idempotent migration
+    const list = await store.listAsync()
+    const migrated = list.find((t) => t.id === 'tpl_legacy_sec')
+    expect(migrated).toBeTruthy()
+    expect(migrated?.title).toBe('历史安全审计模板')
+    expect(migrated?.emoji).toBe('🛡️')
+    expect(migrated?.baseMode).toBe('minimal')
+    expect(migrated?.tools).toEqual(['bash', 'db_read'])
+    expect(migrated?.skills).toEqual(['biu-orchestrate'])
+    expect(migrated?.acpCommand).toBe('agy acp')
+    expect(migrated?.acpModel).toBe('gemini-helium')
+    expect(migrated?.acpConfigOptions).toBe('{"thought_level":"high"}')
+    expect(migrated?.systemPrompt).toBe('# 安全审计\n严禁泄漏密钥。')
+    expect(migrated?.viewId).toBe('all')
+
+    // Persisted into view's recordTemplates AND legacy collab_state key removed
+    expect(views.get('all')?.recordTemplates?.map((item) => item.id)).toEqual(['tpl_legacy_sec'])
+    expect(driver.rows.has('agent_template:default:tpl_legacy_sec')).toBe(false)
+
+    // Deleting the migrated template does NOT resurrect it on fresh store restart
+    await store.removeAsync('tpl_legacy_sec')
+    const store2 = new AgentTemplatesStore(driver, { viewBackend: backend })
+    expect(await store2.getAsync('tpl_legacy_sec')).toBeNull()
+  })
+
+  test('ChatService does NOT register standalone /agent-templates FSDB collection', async () => {
+    const registeredPaths: string[] = []
+    const ctx = new Context()
+    new ToolsService(ctx)
+    ctx.provide('hub' as never)
+    ctx.set('hub' as never, { emit: () => {} } as never)
+    ctx.provide('agents' as never)
+    ctx.set('agents' as never, { configure: () => {}, isBusy: () => false } as never)
+    ctx.provide('sessions' as never)
+    ctx.set('sessions' as never, { peek: () => undefined } as never)
+    ctx.provide('systemPrompt' as never)
+    ctx.set('systemPrompt' as never, { register: () => () => {} } as never)
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, {} as never)
+    ctx.provide('database' as never)
+    ctx.set(
+      'database' as never,
+      {
+        register: (spec: { path: string }) => {
+          registeredPaths.push(spec.path)
+        },
+        list: async () => ({ items: [] }),
+        update: async () => ({ value: {} }),
+      } as never,
+    )
+    const svc = new ChatService(ctx)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(registeredPaths).not.toContain('/agent-templates')
+    expect(svc.templatesStore.viewBackendPort()).toBeTruthy()
+    svc.templatesStore.dispose()
   })
 })
 
@@ -339,8 +438,9 @@ describe('Tool policy allowTools & hard guardrails (AC-05)', () => {
 })
 
 describe('Effective config resolution, HTTP routes & backward compatibility (AC-06)', () => {
-  test('AC-06: legacy sessions work without templateId; custom templates resolve dynamically and fallback when deleted', async () => {
-    const store = new AgentTemplatesStore()
+  test('AC-06: legacy sessions work without templateId; view-owned templates resolve dynamically and fallback when deleted', async () => {
+    const { backend } = createInMemoryViewBackend()
+    const store = new AgentTemplatesStore(null, { viewBackend: backend })
     const cfg = defaults()
     const records = new Map<string, SessionRecord>()
     const ctx = {
@@ -364,7 +464,7 @@ describe('Effective config resolution, HTTP routes & backward compatibility (AC-
     expect(legacy.effective.extraTools).toEqual(['web_search'])
     expect(legacy.effective.tools).toEqual([])
 
-    // Custom template referenced by session
+    // Custom view-owned template referenced by session
     const tpl = await store.createAsync({
       title: '架构规划师',
       baseMode: 'plan',
@@ -393,7 +493,7 @@ describe('Effective config resolution, HTTP routes & backward compatibility (AC-
     expect(res1.effective.provider).toBe('deepseek')
     expect(res1.effective.model).toBe('deepseek-chat')
 
-    // Editing template dynamically updates referencing session
+    // Editing view template dynamically updates referencing session
     await store.updateAsync(tpl.id, { systemPrompt: '新版架构师提示词', skills: ['biu-orchestrate', 'design'] })
     const res2 = resolveEffectiveSessionConfig(ctx, cfg, 's-tpl', store)
     expect(res2.effective.systemPrompt).toBe('新版架构师提示词')
@@ -444,8 +544,9 @@ describe('Effective config resolution, HTTP routes & backward compatibility (AC-
     expect(view.agentMode).toBe('file')
   })
 
-  test('HTTP routes POST /api/agents, PATCH /api/agents/:id/config, GET /api/agents/:id/inspector integrate templates', async () => {
-    const store = new AgentTemplatesStore()
+  test('HTTP routes POST /api/agents (biu spawn --template), PATCH /api/agents/:id/config, GET /api/agents/:id/inspector integrate view-owned templates', async () => {
+    const { backend } = createInMemoryViewBackend()
+    const store = new AgentTemplatesStore(null, { viewBackend: backend })
     const tpl = await store.createAsync({
       title: '数据助手',
       baseMode: 'file',
@@ -546,13 +647,14 @@ describe('Effective config resolution, HTTP routes & backward compatibility (AC-
     expect(created.data.config.provider).toBe('openai')
     expect(created.data.config.model).toBe('gpt-4o-mini')
 
-    // 2. GET /api/agents/:id/inspector returns templateId, skills, toolsWhitelist, and filtered active tools
+    // 2. GET /api/agents/:id/inspector returns templateId, skills, toolsWhitelist, systemPrompt, and filtered active tools
     const insp = await callRoute('GET /api/agents/:id/inspector', { params: { id: 'ag_tpl_1' } })
     expect(insp.status).toBe(200)
     expect(insp.data.templateId).toBe(tpl.id)
     expect(insp.data.templateMissing).toBe(false)
     expect(insp.data.skills).toEqual(['biu-orchestrate'])
     expect(insp.data.toolsWhitelist).toEqual(['db_list', 'db_read'])
+    expect(insp.data.effective.systemPrompt).toBe('专注查表。')
     const inspTools = insp.data.tools as Array<{ name: string; active: boolean }>
     expect(inspTools.find((t) => t.name === 'db_list')?.active).toBe(true)
     expect(inspTools.find((t) => t.name === 'db_read')?.active).toBe(true)

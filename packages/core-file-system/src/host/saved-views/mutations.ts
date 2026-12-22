@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
+import { findReservedAgentBuiltinTemplateIds, type CollectionInfo, type DbRecord } from '@biu/type-file-system'
 import { defaultSeedViewsForCollection, type TableRef } from '../../catalog-views.ts'
 import { normalizePageSize, type SavedViewFieldPatch } from '../../shared/saved-view.ts'
 import {
+  AGENTS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
@@ -84,6 +85,15 @@ export function ensureSeedViewsOp(
   return created
 }
 
+function assertNoReservedBuiltinTemplates(collectionPath: string, rawPatch: Record<string, unknown>) {
+  if (normalizeCollectionPath(collectionPath) !== AGENTS_COLLECTION_PATH) return
+  if (!('recordTemplates' in rawPatch) || rawPatch.recordTemplates == null) return
+  const reserved = findReservedAgentBuiltinTemplateIds(rawPatch.recordTemplates)
+  if (reserved.length > 0) {
+    throw new Error(`permission denied: BUILTIN_TEMPLATE_READONLY (${reserved.join(', ')})`)
+  }
+}
+
 export function replaceViewsOp(
   ctx: SavedViewsMutationContext,
   collectionPath: string,
@@ -107,6 +117,7 @@ export function replaceViewsOp(
   for (const raw of views) {
     const id = String(raw.id ?? '').trim()
     if (!id || foreignIds.has(id)) continue
+    assertNoReservedBuiltinTemplates(path, raw as unknown as Record<string, unknown>)
     const oldView = prevById.get(id)
     const merged = mergeFieldPatch(oldView, raw as SavedViewFieldPatch & Record<string, unknown>, id, accountId, now)
     const changedFields = oldView ? diffChangedFieldKeys(oldView, merged) : Object.keys(raw)
@@ -175,6 +186,7 @@ export function applyViewPatchOp(
     const raw = rawItem as SavedViewFieldPatch & Record<string, unknown>
     const id = String(raw?.id ?? '').trim()
     if (!id) continue
+    assertNoReservedBuiltinTemplates(path, raw)
     const prevIdx = next.findIndex((view) => String(view.id) === id)
     const prevView = prevIdx >= 0 ? next[prevIdx] : undefined
     const changedFields = Object.keys(raw).filter((k) => !PATCH_META_KEYS.has(k) && raw[k] !== undefined)
@@ -273,6 +285,7 @@ export function createViewRowOp(
     sorts: fields.sorts,
     sortField: typeof fields.sortField === 'string' && fields.sortField.trim() ? fields.sortField : 'id',
   })
+  assertNoReservedBuiltinTemplates(tablePath, fields)
   view.revision = 1
   const policyGuard = ctx.getPolicyGuard()
   assertCanModifyView(policyGuard, workspaceId, tablePath, undefined, view, Object.keys(fields), accountId)
@@ -338,6 +351,7 @@ export function writeViewRowOp(
     const idx = views.findIndex((item) => String(item.id) === viewId)
     if (idx < 0) continue
     const cur = views[idx]!
+    assertNoReservedBuiltinTemplates(path, patch)
     const next = applyViewPatch(cur, patch)
     const changedFields = Object.keys(patch).filter((k) => !PATCH_META_KEYS.has(k) && patch[k] !== undefined)
     assertCanModifyView(policyGuard, workspaceId, path, cur, next, changedFields, accountId)

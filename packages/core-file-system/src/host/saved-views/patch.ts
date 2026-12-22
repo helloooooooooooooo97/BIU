@@ -6,6 +6,7 @@ import {
   normalizePageSize,
   normalizeViewDetailLayouts,
   normalizeViewDetailSandboxes,
+  normalizeViewRecordTemplates,
   parseViewColumns,
   type SavedViewFieldPatch,
 } from '../../shared/saved-view.ts'
@@ -158,6 +159,12 @@ export function normalizeOptionalViewFields(view: StoredView, raw: Record<string
     if (did) view.defaultDetailLayoutId = did
     else if (clearEmpty) delete view.defaultDetailLayoutId
     else view.defaultDetailLayoutId = undefined
+  }
+  if ('recordTemplates' in raw) {
+    const rt = normalizeViewRecordTemplates(raw.recordTemplates)
+    if (rt) view.recordTemplates = rt
+    else if (clearEmpty) delete view.recordTemplates
+    else view.recordTemplates = undefined
   }
   if ('columnWidths' in raw) {
     const cw = normalizeColumnWidths(raw.columnWidths)

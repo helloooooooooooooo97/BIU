@@ -11,15 +11,11 @@ import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
 import { isAgentToolMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
-import {
-  AGENT_TEMPLATES_COLLECTION_PATH,
-  agentTemplatesCollection,
-  agentTemplateToRecord,
-  type AgentTemplatesCollectionHooks,
-} from './agent-templates-collection.ts'
+import { parseViewRecordTemplates, type ViewRecordTemplate } from '@biu/type-file-system'
 import {
   AgentTemplatesStore,
   BUILTIN_AGENT_TEMPLATE_IDS,
+  DEFAULT_AGENT_TEMPLATES_VIEW_ID,
   buildBuiltinAgentTemplate,
   isBuiltinTemplateId,
   listBuiltinAgentTemplates,
@@ -31,6 +27,8 @@ import {
   type BuiltinAgentTemplateId,
   type CreateAgentTemplateInput,
   type UpdateAgentTemplateInput,
+  type ViewTemplateSource,
+  type ViewTemplatesBackend,
 } from './agent-templates-store.ts'
 import type { ChatMessage } from './chat-types.ts'
 import type { ContextWindow } from '../shared/model-catalog.ts'
@@ -88,14 +86,9 @@ export {
 } from './chat-config.ts'
 export { computeTurnStats, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
 export {
-  AGENT_TEMPLATES_COLLECTION_PATH,
-  agentTemplatesCollection,
-  agentTemplateToRecord,
-  type AgentTemplatesCollectionHooks,
-} from './agent-templates-collection.ts'
-export {
   AgentTemplatesStore,
   BUILTIN_AGENT_TEMPLATE_IDS,
+  DEFAULT_AGENT_TEMPLATES_VIEW_ID,
   buildBuiltinAgentTemplate,
   isBuiltinTemplateId,
   listBuiltinAgentTemplates,
@@ -107,6 +100,8 @@ export {
   type BuiltinAgentTemplateId,
   type CreateAgentTemplateInput,
   type UpdateAgentTemplateInput,
+  type ViewTemplateSource,
+  type ViewTemplatesBackend,
 } from './agent-templates-store.ts'
 export {
   HANDOFF_GIT_MAX_CHARS,
@@ -178,13 +173,136 @@ export class ChatService extends Service {
       }
     })
     ctx.inject(['database'], (inner) => {
-      inner.database.register(
-        agentTemplatesCollection(this.templatesStore, {
-          onMutate: () => {
+      type SavedViewsLike = {
+        runWithWarmedPolicyAsync: <T>(accountId: string, fn: () => Promise<T> | T, explicitWorkspaceId?: string) => Promise<T>
+        ensureSeedViews: (collectionPath: string, table?: { path: string; label?: string; view?: { title?: string } | null }, workspaceId?: string) => unknown[]
+        clientViewsFor: (collectionPath: string, accountId?: string, workspaceId?: string) => Array<{
+          id: string
+          name: string
+          locked?: boolean
+          viewRole?: string
+          recordTemplates?: ViewRecordTemplate[]
+        }>
+        applyPatch: (
+          collectionPath: string,
+          patch: { upsert?: Array<{ id: string; recordTemplates?: ViewRecordTemplate[] | null }>; remove?: string[] },
+          accountId?: string,
+          workspaceId?: string,
+        ) => { views: Array<{ id: string; name: string; locked?: boolean; viewRole?: string; recordTemplates?: ViewRecordTemplate[] }> }
+        flushAsync: () => Promise<void>
+        registerPreReadHook?: (collectionPath: string, hook: (workspaceId: string) => Promise<void> | void) => () => void
+      }
+      const db = inner.database as typeof inner.database & {
+        savedViews?: SavedViewsLike
+        collection?: (path: string) => { path: string; label?: string; view?: { title?: string } | null } | undefined
+        notifyViewCatalog?: (path?: string) => void
+      }
+
+      const toViewSource = (v: {
+        id: string
+        name?: string
+        title?: string
+        locked?: boolean
+        viewRole?: string
+        recordTemplates?: unknown
+      }): ViewTemplateSource => ({
+        id: String(v.id ?? '').trim(),
+        name: String(v.name ?? v.title ?? v.id ?? '').trim(),
+        ...(v.locked !== undefined ? { locked: Boolean(v.locked) } : {}),
+        ...(typeof v.viewRole === 'string' ? { viewRole: v.viewRole } : {}),
+        recordTemplates: parseViewRecordTemplates(v.recordTemplates, { rejectAgentBuiltinIds: true }),
+      })
+
+      const agentsTableRef = () =>
+        db.collection?.('/agents') ?? { path: '/agents', label: '代理', view: { title: '代理' } }
+
+      const backend: ViewTemplatesBackend = {
+        listAgentViewsAsync: async (opts) => {
+          if (db.savedViews) {
+            const acc = opts?.accountId ?? currentAccountId()
+            const ws = opts?.workspaceId
+            return db.savedViews.runWithWarmedPolicyAsync(
+              acc,
+              async () => {
+                db.savedViews!.ensureSeedViews('/agents', agentsTableRef(), ws)
+                await db.savedViews!.flushAsync()
+                return db.savedViews!.clientViewsFor('/agents', acc, ws).map(toViewSource)
+              },
+              ws,
+            )
+          }
+          const res = (await db.list('/views', { tablePath: '/agents' }, { limit: 200 })) as {
+            items?: Array<Record<string, unknown>>
+          } | null
+          const items = Array.isArray(res?.items) ? res.items : []
+          return items
+            .map((row) =>
+              toViewSource({
+                id: String(row.viewId ?? row.id ?? '').replace(/^agents::/, ''),
+                title: typeof row.title === 'string' ? row.title : undefined,
+                locked: Boolean(row.locked),
+                viewRole: typeof row.viewRole === 'string' ? row.viewRole : undefined,
+                recordTemplates: row.recordTemplates,
+              }),
+            )
+            .filter((v) => Boolean(v.id))
+        },
+        saveAgentViewTemplatesAsync: async (viewId, templates, opts) => {
+          if (db.savedViews) {
+            const acc = opts?.systemMigration ? '' : (opts?.accountId ?? currentAccountId())
+            const ws = opts?.workspaceId
+            const saved = await db.savedViews.runWithWarmedPolicyAsync(
+              acc,
+              async () => {
+                db.savedViews!.ensureSeedViews('/agents', agentsTableRef(), ws)
+                const out = db.savedViews!.applyPatch(
+                  '/agents',
+                  { upsert: [{ id: viewId, recordTemplates: templates }] },
+                  acc,
+                  ws,
+                )
+                await db.savedViews!.flushAsync()
+                const hit = out.views.find((v) => v.id === viewId)
+                return hit ? toViewSource(hit) : { id: viewId, name: viewId, recordTemplates: templates }
+              },
+              ws,
+            )
+            db.notifyViewCatalog?.('/agents')
             this.ctx.emit('hub/change')
-          },
-        }),
-      )
+            return saved
+          }
+          const updated = (await db.update(`/views/agents::${viewId}`, {
+            recordTemplates: templates,
+          })) as { value?: Record<string, unknown> } | null
+          const val = updated?.value ?? {}
+          this.ctx.emit('hub/change')
+          return toViewSource({
+            id: viewId,
+            title: typeof val.title === 'string' ? val.title : viewId,
+            locked: Boolean(val.locked),
+            viewRole: typeof val.viewRole === 'string' ? val.viewRole : undefined,
+            recordTemplates: val.recordTemplates ?? templates,
+          })
+        },
+      }
+
+      this.templatesStore.attachViewBackend(backend)
+      const offPreRead = db.savedViews?.registerPreReadHook?.('/agents', async (ws) => {
+        await this.templatesStore.migrateLegacyToViewsAsync({ workspaceId: ws })
+      })
+      const offDbChange = inner.on('database/change', (changedPath) => {
+        if (!changedPath || changedPath === '/views' || changedPath === '/agents') {
+          void this.templatesStore.hydrateAsync().catch(() => undefined)
+        }
+      })
+      void this.templatesStore.hydrateAsync().catch(() => undefined)
+      return () => {
+        offPreRead?.()
+        offDbChange()
+        if (this.templatesStore.viewBackendPort() === backend) {
+          this.templatesStore.attachViewBackend(null)
+        }
+      }
     })
     ctx.on('workspace/deleted', (payload) => {
       void this.templatesStore.purgeWorkspaceAsync(payload.workspaceId).catch(() => undefined)

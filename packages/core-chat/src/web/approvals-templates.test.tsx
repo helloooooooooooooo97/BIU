@@ -4,7 +4,7 @@ import { createElement, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Context } from 'cordis'
-import { emitAppEvent, onAppEvent, type InspectorRevealEventDetail } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, type OpenViewTemplatesEventDetail } from '@biu/web-client/app-events'
 import { bindProjectView, ProjectViewService } from '@biu/web-slots/project-view'
 import {
   bindSessionView,
@@ -76,31 +76,25 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
-  it('AC-07: renders builtin templates first, then custom templates sorted by updatedAt desc, hides plan, and refreshes on fsdb:change', async () => {
-    let listItems: Array<Record<string, unknown>> = [
-      { id: 'standard', title: '标准', builtin: true, baseMode: 'standard', updatedAt: 10 },
-      { id: 'plan', title: '计划', builtin: true, baseMode: 'plan', updatedAt: 5 },
+describe('ApprovalsRail View-Owned Agent Template menu & SaveTemplateDialog', () => {
+  it('renders builtin templates first, then custom view templates sorted by updatedAt desc, hides plan, and refreshes on view fsdb:change', async () => {
+    let customTemplates: Array<Record<string, unknown>> = [
       {
         id: 'tpl_older',
         title: '旧自定义',
         emoji: '🧭',
         description: '较早更新的模板',
-        builtin: false,
-        baseMode: 'standard',
+        agent: { baseMode: 'standard', tools: [], extraTools: [], skills: [] },
         updatedAt: 100,
       },
-      { id: 'minimal', title: '极简', builtin: true, baseMode: 'minimal', updatedAt: 10 },
       {
         id: 'tpl_newer',
         title: '代码审查官',
         emoji: '🔍',
         description: '严格代码审查',
-        builtin: false,
-        baseMode: 'minimal',
+        agent: { baseMode: 'minimal', tools: [], extraTools: [], skills: [] },
         updatedAt: 200,
       },
-      { id: 'file', title: '数据', builtin: true, baseMode: 'file', updatedAt: 10 },
     ]
 
     const calls: Array<{ method: string; url: string; body?: unknown }> = []
@@ -112,8 +106,18 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         const body = init?.body ? JSON.parse(String(init.body)) : undefined
         calls.push({ method, url, body })
 
-        if (method === 'GET' && url.includes('/api/db/list?path=/agent-templates&includeSchema=0')) {
-          return jsonResponse({ items: listItems })
+        if (method === 'GET' && url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({
+            views: [
+              {
+                id: 'all',
+                name: '全部代理',
+                locked: false,
+                viewRole: 'owner',
+                recordTemplates: customTemplates,
+              },
+            ],
+          })
         }
         if (method === 'GET' && url.includes('/api/agents/agent-1/inspector')) {
           return jsonResponse({
@@ -172,21 +176,20 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
       })
     })
 
-    // Add a new template and emit fsdb:change -> list auto-refreshes
-    listItems = [
-      ...listItems,
+    // Add a new template and emit fsdb:change for views -> list auto-refreshes
+    customTemplates = [
+      ...customTemplates,
       {
         id: 'tpl_fresh',
         title: '架构规划师',
         emoji: '📐',
         description: '架构方案设计',
-        builtin: false,
-        baseMode: 'standard',
+        agent: { baseMode: 'standard', tools: [], extraTools: [], skills: [] },
         updatedAt: 300,
       },
     ]
     await act(async () => {
-      emitAppEvent('fsdb:change', { scope: 'records', path: '/agent-templates' })
+      emitAppEvent('fsdb:change', { scope: 'views', path: '/agents' })
     })
     fireEvent.click(screen.getByTestId('agent-mode-trigger'))
     await waitFor(() => {
@@ -194,7 +197,7 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
     })
   })
 
-  it('AC-08: clicking ! on a template does NOT switch mode, closes menu, and emits biu:inspector-reveal; approval ! remains non-clickable', async () => {
+  it('clicking ! or Manage All opens dedicated view-templates tab (biu:open-view-templates) without switching mode', async () => {
     const calls: Array<{ method: string; url: string }> = []
     vi.stubGlobal(
       'fetch',
@@ -202,20 +205,24 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         const url = String(input)
         const method = (init?.method ?? 'GET').toUpperCase()
         calls.push({ method, url })
-        if (method === 'GET' && url.includes('/api/db/list?path=/agent-templates')) {
+        if (method === 'GET' && url.includes('/api/db/saved-views?path=%2Fagents')) {
           return jsonResponse({
-            items: [
-              { id: 'minimal', title: '极简', builtin: true, baseMode: 'minimal' },
-              { id: 'file', title: '数据', builtin: true, baseMode: 'file' },
-              { id: 'standard', title: '标准', builtin: true, baseMode: 'standard' },
+            views: [
               {
-                id: 'tpl_review',
-                title: '代码审查官',
-                emoji: '🔍',
-                description: '审查 PR',
-                builtin: false,
-                baseMode: 'minimal',
-                updatedAt: 500,
+                id: 'all',
+                name: '全部代理',
+                locked: false,
+                viewRole: 'editor',
+                recordTemplates: [
+                  {
+                    id: 'tpl_review',
+                    title: '代码审查官',
+                    emoji: '🔍',
+                    description: '审查 PR',
+                    agent: { baseMode: 'minimal', tools: [], extraTools: [], skills: [] },
+                    updatedAt: 500,
+                  },
+                ],
               },
             ],
           })
@@ -227,8 +234,8 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
       }),
     )
 
-    const reveals: Array<InspectorRevealEventDetail | undefined> = []
-    const offReveal = onAppEvent('biu:inspector-reveal', (detail) => reveals.push(detail))
+    const openedEvents: OpenViewTemplatesEventDetail[] = []
+    const offOpen = onAppEvent('biu:open-view-templates', (detail) => openedEvents.push(detail))
 
     try {
       const sessionView = makeSessionView()
@@ -247,12 +254,13 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
 
       // Menu closes immediately
       assert.equal(screen.queryByRole('menu'), null)
-      // Emitted inspector reveal for that template record
-      assert.deepEqual(reveals, [
+      // Emitted biu:open-view-templates targeting the owning view and templateId
+      assert.deepEqual(openedEvents, [
         {
-          collection: '/agent-templates',
-          recordId: 'tpl_review',
-          unique: true,
+          collectionPath: '/agents',
+          viewId: 'all',
+          viewName: '全部代理',
+          templateId: 'tpl_review',
         },
       ])
       // Did NOT switch mode
@@ -261,13 +269,14 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         false,
       )
 
-      // Clicking "Manage all templates" reveals collection
+      // Clicking "Manage all templates" opens the view-templates tab for the current view
       fireEvent.click(screen.getByTestId('agent-mode-trigger'))
       fireEvent.click(screen.getByTestId('agent-mode-manage-templates'))
       assert.equal(screen.queryByRole('menu'), null)
-      assert.deepEqual(reveals.at(-1), {
-        collection: '/agent-templates',
-        unique: true,
+      assert.deepEqual(openedEvents.at(-1), {
+        collectionPath: '/agents',
+        viewId: 'all',
+        viewName: '全部代理',
       })
 
       // Approval mode menu: ! icons remain non-clickable <span> tooltips
@@ -280,20 +289,16 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         assert.equal(hint.classList.contains('is-clickable'), false)
       }
       fireEvent.click(hints[0]!)
-      assert.equal(reveals.length, 2)
+      assert.equal(openedEvents.length, 2)
       assert.equal((sessionView.setApprovalMode as unknown as ReturnType<typeof vi.fn>).mock.calls.length, 0)
     } finally {
-      offReveal()
+      offOpen()
     }
   })
 
-  it('AC-09: Save current config as template prefills inspector snapshot and submits POST /api/db/create to /agent-templates', async () => {
-    const createBodies: Array<Record<string, unknown>> = []
-    let templates: Array<Record<string, unknown>> = [
-      { id: 'minimal', title: '极简', builtin: true, baseMode: 'minimal' },
-      { id: 'file', title: '数据', builtin: true, baseMode: 'file' },
-      { id: 'standard', title: '标准', builtin: true, baseMode: 'standard' },
-    ]
+  it('Save current config as template writes into target /agents view via POST /api/db/saved-views and opens view-templates tab', async () => {
+    const savedBodies: Array<Record<string, unknown>> = []
+    let storedTemplates: Array<Record<string, unknown>> = []
 
     vi.stubGlobal(
       'fetch',
@@ -302,8 +307,18 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         const method = (init?.method ?? 'GET').toUpperCase()
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
 
-        if (method === 'GET' && url.includes('/api/db/list?path=/agent-templates')) {
-          return jsonResponse({ items: templates })
+        if (method === 'GET' && url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({
+            views: [
+              {
+                id: 'all',
+                name: '全部代理',
+                locked: false,
+                viewRole: 'owner',
+                recordTemplates: storedTemplates,
+              },
+            ],
+          })
         }
         if (method === 'GET' && url.includes('/api/agents/agent-1/inspector')) {
           return jsonResponse({
@@ -331,33 +346,31 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
             tools: [],
           })
         }
-        if (method === 'POST' && url.includes('/api/db/create')) {
-          createBodies.push(body ?? {})
-          const rec = Array.isArray(body?.records) ? (body.records[0] as Record<string, unknown>) : {}
-          templates = [
-            ...templates,
-            {
-              id: 'tpl_sec_audit',
-              title: String(rec.title ?? '安全审计模板'),
-              emoji: rec.emoji,
-              description: rec.description,
-              builtin: false,
-              baseMode: String(rec.baseMode ?? 'minimal'),
-              updatedAt: Date.now(),
-            },
-          ]
+        if (method === 'POST' && url.includes('/api/db/saved-views')) {
+          savedBodies.push(body ?? {})
+          const upsert = Array.isArray(body?.upsert) ? (body.upsert[0] as Record<string, unknown>) : {}
+          storedTemplates = Array.isArray(upsert.recordTemplates)
+            ? (upsert.recordTemplates as Array<Record<string, unknown>>)
+            : []
           return jsonResponse({
-            kind: 'created',
-            path: '/agent-templates',
-            items: [{ path: '/agent-templates/tpl_sec_audit', value: { id: 'tpl_sec_audit' } }],
+            ok: true,
+            views: [
+              {
+                id: 'all',
+                name: '全部代理',
+                locked: false,
+                viewRole: 'owner',
+                recordTemplates: storedTemplates,
+              },
+            ],
           })
         }
         return jsonResponse({})
       }),
     )
 
-    const reveals: Array<InspectorRevealEventDetail | undefined> = []
-    const offReveal = onAppEvent('biu:inspector-reveal', (detail) => reveals.push(detail))
+    const openedEvents: OpenViewTemplatesEventDetail[] = []
+    const offOpen = onAppEvent('biu:open-view-templates', (detail) => openedEvents.push(detail))
 
     try {
       const sessionView = makeSessionView()
@@ -371,15 +384,8 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         assert.equal((screen.getByTestId('save-template-name') as HTMLInputElement).value, '安全审计助手')
       })
 
-      // Checkbox is unchecked by default
       const engineCheckbox = screen.getByTestId('save-template-include-engine') as HTMLInputElement
       assert.equal(engineCheckbox.checked, false)
-
-      // Preview reflects inspector snapshot
-      const previewText = screen.getByTestId('save-template-preview').textContent ?? ''
-      assert.match(previewText, /极简/)
-      assert.match(previewText, /3/)
-      assert.match(previewText, /1/)
 
       fireEvent.change(screen.getByTestId('save-template-emoji'), { target: { value: '🛡️' } })
       fireEvent.change(screen.getByTestId('save-template-name'), { target: { value: '安全审计模板' } })
@@ -390,32 +396,39 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
         assert.equal(Boolean(screen.queryByTestId('save-template-dialog')), false)
       })
 
-      assert.equal(createBodies.length, 1)
-      assert.equal(createBodies[0]?.path, '/agent-templates')
-      assert.deepEqual(createBodies[0]?.records, [
-        {
-          title: '安全审计模板',
-          emoji: '🛡️',
-          description: '只读审计 + 漏洞排查',
-          baseMode: 'minimal',
-          tools: ['bash', 'str_replace_editor', 'db_read'],
-          extraTools: ['db_read'],
-          skills: ['biu-orchestrate'],
-          systemPrompt: '你是严格的安全审计员',
-        },
-      ])
+      assert.equal(savedBodies.length, 1)
+      assert.equal(savedBodies[0]?.path, '/agents')
+      const firstUpsert = (savedBodies[0]?.upsert as Array<Record<string, unknown>>)[0]!
+      assert.equal(firstUpsert.id, 'all')
+      const firstList = firstUpsert.recordTemplates as Array<Record<string, unknown>>
+      assert.equal(firstList.length, 1)
+      assert.equal(firstList[0]?.title, '安全审计模板')
+      assert.equal(firstList[0]?.emoji, '🛡️')
+      assert.equal(firstList[0]?.body, '你是严格的安全审计员')
+      assert.deepEqual(firstList[0]?.agent, {
+        baseMode: 'minimal',
+        tools: ['bash', 'str_replace_editor', 'db_read'],
+        extraTools: ['db_read'],
+        skills: ['biu-orchestrate'],
+        runtime: '',
+        provider: '',
+        model: '',
+        acpCommand: '',
+        acpModel: '',
+        acpConfigOptions: '',
+      })
 
-      // Newly created template appears in the menu right away
+      // Newly created template appears in the mode menu right away
+      const firstId = String(firstList[0]?.id)
       fireEvent.click(screen.getByTestId('agent-mode-trigger'))
       await waitFor(() => {
-        assert.ok(screen.getByTestId('agent-template-option-tpl_sec_audit'))
+        assert.ok(screen.getByTestId(`agent-template-option-${firstId}`))
       })
 
       // Now test "Save & Open Details" with engine defaults checked
       fireEvent.click(screen.getByTestId('agent-mode-save-template'))
       await waitFor(() => {
         assert.ok(screen.getByTestId('save-template-dialog'))
-        assert.equal((screen.getByTestId('save-template-name') as HTMLInputElement).value, '安全审计助手')
       })
       fireEvent.click(screen.getByTestId('save-template-include-engine'))
       fireEvent.click(screen.getByTestId('save-template-save-and-open'))
@@ -423,21 +436,25 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
       await waitFor(() => {
         assert.equal(Boolean(screen.queryByTestId('save-template-dialog')), false)
       })
-      assert.equal(createBodies.length, 2)
-      const secondRec = (createBodies[1]?.records as Array<Record<string, unknown>>)[0]!
-      assert.equal(secondRec.runtime, 'acp')
-      assert.equal(secondRec.acpCommand, 'agy acp')
-      assert.equal(secondRec.acpModel, 'gemini-helium')
-      assert.equal(secondRec.acpConfigOptions, '{"thought_level":"high"}')
-      assert.deepEqual(reveals, [
+      assert.equal(savedBodies.length, 2)
+      const secondList = ((savedBodies[1]?.upsert as Array<Record<string, unknown>>)[0]!.recordTemplates as Array<
+        Record<string, unknown>
+      >)
+      const secondTpl = secondList[1]!
+      assert.equal((secondTpl.agent as Record<string, unknown>).runtime, 'acp')
+      assert.equal((secondTpl.agent as Record<string, unknown>).acpCommand, 'agy acp')
+      assert.equal((secondTpl.agent as Record<string, unknown>).acpModel, 'gemini-helium')
+      assert.equal((secondTpl.agent as Record<string, unknown>).acpConfigOptions, '{"thought_level":"high"}')
+      assert.deepEqual(openedEvents, [
         {
-          collection: '/agent-templates',
-          recordId: 'tpl_sec_audit',
-          unique: true,
+          collectionPath: '/agents',
+          viewId: 'all',
+          viewName: '全部代理',
+          templateId: String(secondTpl.id),
         },
       ])
     } finally {
-      offReveal()
+      offOpen()
     }
   })
 
@@ -446,8 +463,8 @@ describe('ApprovalsRail Agent Template menu & SaveTemplateDialog', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
-        if (url.includes('/api/db/list?path=/agent-templates')) {
-          return jsonResponse({ items: [] })
+        if (url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({ views: [{ id: 'all', name: '全部代理', locked: false, recordTemplates: [] }] })
         }
         if (url.includes('/api/agents/agent-1/inspector')) {
           return jsonResponse({

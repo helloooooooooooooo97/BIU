@@ -92,5 +92,12 @@ export const VIEWS_COLLECTION_SCHEMA: CollectionSpec['schema'] = {
       writable: true,
       description: '从本视图打开记录详情时默认继承的布局 ID（对应 detailLayouts[*].id；置空表示默认视图）。',
     },
+    recordTemplates: {
+      type: 'string',
+      label: '视图模板',
+      writable: true,
+      description:
+        '视图持有的记录模板列表（JSON 数组），通用支持 title / emoji / description / defaults / body，/agents 视图还支持 agent 子配置（baseMode / tools / extraTools / skills / runtime / provider / model / acp*）。官方内置模板全局只读，不落盘。',
+    },
   },
 }

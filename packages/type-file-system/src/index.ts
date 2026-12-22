@@ -54,6 +54,7 @@ export * from './schema/schema-pack.ts'
 export * from './schema/collection.ts'
 export * from './schema/content-jump.ts'
 export * from './schema/record-patch.ts'
+export * from './record-templates.ts'
 
 declare module 'cordis' {
   interface Context {
