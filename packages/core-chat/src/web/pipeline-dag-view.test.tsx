@@ -99,6 +99,12 @@ test('PipelineDagView renders layered SVG DAG, previews node without switching l
     if (url.includes('/api/agents/a2/handoff') && method === 'POST') {
       return new Response(JSON.stringify({ ok: true, agentId: 'a2', packet: '[Pipeline Handoff]' }), { status: 200 })
     }
+    if (url.includes('/api/agents/a2/config') && method === 'PATCH') {
+      if (body?.handoffMode === 'auto' || body?.handoffMode === 'manual') {
+        dagResponse.nodes[1]!.handoffMode = body.handoffMode
+      }
+      return new Response(JSON.stringify({ ok: true, handoffMode: body?.handoffMode }), { status: 200 })
+    }
     if (url.includes('/api/chat/config')) {
       return new Response(
         JSON.stringify({
@@ -188,6 +194,19 @@ test('PipelineDagView renders layered SVG DAG, previews node without switching l
       fireEvent.click(nodeCards[1]!)
     })
     assert.equal(openedAgents.length, 0)
+    // No native <select> exists in DAG drawer — uses custom segmented control instead
+    assert.equal(document.querySelectorAll('select').length, 0)
+    assert.equal(screen.getByTestId('pipeline-drawer-mode-manual').getAttribute('aria-checked'), 'true')
+    assert.equal(screen.getByTestId('pipeline-drawer-mode-auto').getAttribute('aria-checked'), 'false')
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pipeline-drawer-mode-auto'))
+    })
+    await waitFor(() => {
+      assert.equal(screen.getByTestId('pipeline-drawer-mode-auto').getAttribute('aria-checked'), 'true')
+    })
+    const modePatch = calls.find((c) => c.method === 'PATCH' && c.url.includes('/api/agents/a2/config'))
+    assert.equal(modePatch?.body?.handoffMode, 'auto')
+
     const packetText = screen.getByTestId('pipeline-drawer-handoff-packet').textContent ?? ''
     assert.ok(packetText.includes('已完成核心功能开发'))
     assert.ok(packetText.includes('M src/index.ts'))
@@ -205,13 +224,26 @@ test('PipelineDagView renders layered SVG DAG, previews node without switching l
     })
     assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/api/agents/a2/handoff')))
 
-    // Clicking "+ 下一棒" on node a1 opens HandoffCreateDialogHost
+    // Clicking "+ 下一棒" on node a1 opens HandoffCreateDialogHost with custom model popover (no native <select>)
     await act(async () => {
       fireEvent.click(screen.getByTestId('pipeline-node-add-next-a1'))
     })
     await waitFor(() => {
       assert.ok(screen.getByTestId('handoff-create-dialog'))
     })
+    assert.equal(document.querySelectorAll('select').length, 0)
+
+    // Open custom model popover, pick Gemini CLI (ACP), verify menu closes
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('handoff-model-select'))
+    })
+    await waitFor(() => {
+      assert.ok(screen.getByTestId('handoff-model-option-acp:gemini'))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('handoff-model-option-acp:gemini'))
+    })
+    assert.equal(screen.queryByTestId('handoff-model-menu'), null)
 
     await act(async () => {
       fireEvent.change(screen.getByTestId('handoff-title-input'), { target: { value: '安全审计' } })
@@ -234,6 +266,8 @@ test('PipelineDagView renders layered SVG DAG, previews node without switching l
       assert.equal(createCall.body?.handoffMode, 'auto')
       assert.equal(createCall.body?.pipelinePrompt, '审计鉴权与边界')
       assert.equal(createCall.body?.projectPath, '/repo/.worktrees/feat-x')
+      assert.equal(createCall.body?.runtime, 'acp')
+      assert.equal((createCall.body?.acp as { preset?: string } | undefined)?.preset, 'gemini')
     })
     assert.ok(openedPipes.includes('a1'))
 

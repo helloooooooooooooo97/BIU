@@ -18,6 +18,7 @@ import {
   attachPipelineHandoffWatcher,
   buildHandoffPacket,
   extractLastAssistantReply,
+  isHandoffUpstreamErrorReply,
   triggerAgentHandoff,
 } from './pipeline-handoff.ts'
 
@@ -342,6 +343,90 @@ test('HTTP routes validate DAG cycles, return pipeline summary, and gate manual 
     assert.equal(dispatched[0]!.id, 'node-2')
     assert.ok(dispatched[0]!.text.includes('第一步产出'))
     assert.ok(dispatched[0]!.text.includes('做代码审查'))
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('auto-handoff skips upstream soft-error ACP replies (e.g. "⚠ failed to construct executor:") while leaving manual handoff available', async () => {
+  assert.equal(isHandoffUpstreamErrorReply('⚠ failed to construct executor: dial tcp 127.0.0.1:0'), true)
+  assert.equal(isHandoffUpstreamErrorReply('⚠️ failed to construct executor: timeout'), true)
+  assert.equal(isHandoffUpstreamErrorReply('ACP 执行失败：process exited with code 1'), true)
+  assert.equal(isHandoffUpstreamErrorReply('已完成任务，并排查了 failed to construct executor 问题'), false)
+  assert.equal(isHandoffUpstreamErrorReply('⚠ 注意：请先备份配置再执行'), false)
+
+  const h = await createPipelineHarness()
+  try {
+    await h.ctx.sessions.create('up-err', { title: '报错上游' })
+    await h.ctx.sessions.setProject('up-err', { path: h.wtA })
+    await h.ctx.sessions.append('up-err', {
+      type: 'assistant/message',
+      text: '⚠ failed to construct executor: upstream ACP process crashed',
+    })
+    await h.ctx.sessions.append('up-err', { type: 'turn/end', turn: 1, reason: 'complete' })
+
+    await h.ctx.sessions.create('up-ok', { title: '正常上游' })
+    await h.ctx.sessions.setProject('up-ok', { path: h.wtA })
+    await h.ctx.sessions.append('up-ok', { type: 'assistant/message', text: '正常交付结果' })
+    await h.ctx.sessions.append('up-ok', { type: 'turn/end', turn: 1, reason: 'complete' })
+
+    await h.ctx.sessions.create('down-auto', {
+      title: '自动下游',
+      config: { dependsOn: ['up-err'], handoffMode: 'auto', pipelinePrompt: '继续处理' },
+    })
+    await h.ctx.sessions.setProject('down-auto', { path: h.wtA })
+
+    await h.ctx.sessions.create('down-fanin', {
+      title: '汇合下游',
+      config: { dependsOn: ['up-err', 'up-ok'], handoffMode: 'auto', pipelinePrompt: '汇合验收' },
+    })
+    await h.ctx.sessions.setProject('down-fanin', { path: h.wtA })
+
+    const sentCalls: Array<{ agentId: string; text: string }> = []
+    const manualNotices: Array<{ upstreamId: string; downstreamId: string }> = []
+    const watcher = attachPipelineHandoffWatcher(h.ctx, {
+      gitSummaryLoader: async () => '',
+      sendToAgent: async (agentId, text) => {
+        sentCalls.push({ agentId, text })
+      },
+      notifyManualReady: async (payload) => {
+        manualNotices.push({ upstreamId: payload.upstreamId, downstreamId: payload.downstreamId })
+      },
+    })
+
+    const emitState = (snap: HostAgentStateSnapshot) => {
+      ;(h.ctx.emit as (ev: string, payload: unknown) => void)('agent/state', snap)
+    }
+
+    // up-err emits working -> idle with reason="complete", but its reply is an ACP executor error -> MUST NOT trigger!
+    emitState(makeStateSnap('up-err', 1, 'working'))
+    emitState(makeStateSnap('up-err', 2, 'idle', { lastTurnEndReason: 'complete', lastTurnEndedAt: 100 }))
+    await watcher.whenIdle()
+    assert.equal(sentCalls.length, 0)
+    assert.equal(manualNotices.length, 0)
+
+    // up-ok completes cleanly -> down-fanin still depends on up-err (whose last reply is an error) -> MUST NOT auto-trigger!
+    emitState(makeStateSnap('up-ok', 1, 'working'))
+    emitState(makeStateSnap('up-ok', 2, 'idle', { lastTurnEndReason: 'complete', lastTurnEndedAt: 200 }))
+    await watcher.whenIdle()
+    assert.equal(sentCalls.length, 0)
+
+    // Verify handoffTriggeredFrom was NOT polluted so a subsequent valid retry can still auto-trigger
+    const downRec = await h.ctx.sessions.get('down-auto')
+    assert.equal(downRec?.config?.handoffTriggeredFrom, undefined)
+
+    // Manual override via triggerAgentHandoff remains available if user explicitly decides to start
+    const manualStart = await triggerAgentHandoff(h.ctx, 'down-auto', {
+      gitSummaryLoader: async () => '',
+      sendToAgent: async (agentId, text) => {
+        sentCalls.push({ agentId, text })
+      },
+    })
+    assert.equal(manualStart.ok, true)
+    assert.equal(sentCalls.length, 1)
+    assert.equal(sentCalls[0]!.agentId, 'down-auto')
+
+    watcher.dispose()
   } finally {
     await h.dispose()
   }

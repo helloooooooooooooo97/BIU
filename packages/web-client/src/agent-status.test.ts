@@ -448,3 +448,88 @@ test('server reviewedAt merges monotonically with localStorage and syncs debounc
     vi.useRealTimers()
   }
 })
+
+test('same-revision applyHostAgentState and hydrateHostAgentStates backfill missing lastTurnEndReason/lastTurnEndedAt without overwriting state', () => {
+  // 1. applyHostAgentState path: rev=1 idle arrives without lastTurnEndReason (e.g., right after Host restart)
+  applyHostAgentState(
+    makeHostState('rev1-apply', {
+      revision: 1,
+      state: 'idle',
+      updatedAt: 1000,
+    }),
+  )
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndReason, undefined)
+
+  // Later rev=1 idle arrives WITH lastTurnEndReason="complete" + lastTurnEndedAt -> must backfill!
+  const changed = applyHostAgentState(
+    makeHostState('rev1-apply', {
+      revision: 1,
+      state: 'idle',
+      lastTurnEndReason: 'complete',
+      lastTurnEndedAt: 2000,
+      lastCompletedRevision: 1,
+      updatedAt: 2000,
+    }),
+  )
+  assert.equal(changed, true)
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndReason, 'complete')
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndedAt, 2000)
+
+  // A subsequent rev=1 idle WITHOUT lastTurnEndReason must NOT wipe the backfilled metadata
+  const regress = applyHostAgentState(
+    makeHostState('rev1-apply', {
+      revision: 1,
+      state: 'idle',
+      updatedAt: 2100,
+    }),
+  )
+  assert.equal(regress, false)
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndReason, 'complete')
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndedAt, 2000)
+
+  // A same-revision snapshot with a DIFFERENT host state (working) must NOT overwrite state
+  const crossState = applyHostAgentState(
+    makeHostState('rev1-apply', {
+      revision: 1,
+      state: 'working',
+      lastTurnEndReason: 'error',
+      lastTurnEndedAt: 3000,
+      updatedAt: 3000,
+    }),
+  )
+  assert.equal(crossState, false)
+  assert.equal(getAgentStatus('rev1-apply')?.hostState, 'idle')
+  assert.equal(getAgentStatus('rev1-apply')?.lastTurnEndReason, 'complete')
+
+  // 2. hydrateHostAgentStates path: rev=1 idle stub followed by rev=1 hydrate carrying lastTurnEndReason="complete"
+  hydrateHostAgentStates([
+    {
+      id: 'rev1-hydrate',
+      agentState: makeHostState('rev1-hydrate', {
+        revision: 1,
+        state: 'idle',
+        updatedAt: 1000,
+      }),
+    },
+  ])
+  assert.equal(getAgentStatus('rev1-hydrate')?.lastTurnEndReason, undefined)
+
+  hydrateHostAgentStates([
+    {
+      id: 'rev1-hydrate',
+      reviewedAt: 5000,
+      agentState: makeHostState('rev1-hydrate', {
+        revision: 1,
+        state: 'idle',
+        lastTurnEndReason: 'complete',
+        lastTurnEndedAt: 4000,
+        lastCompletedRevision: 1,
+        updatedAt: 4000,
+      }),
+    },
+  ])
+  assert.equal(getAgentStatus('rev1-hydrate')?.lastTurnEndReason, 'complete')
+  assert.equal(getAgentStatus('rev1-hydrate')?.lastTurnEndedAt, 4000)
+  // Server reviewedAt (5000) >= lastTurnEndedAt (4000) keeps state idle while preserving completion metadata
+  assert.equal(getAgentStatus('rev1-hydrate')?.state, 'idle')
+})
