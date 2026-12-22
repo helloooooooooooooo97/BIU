@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readdirSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createBuiltinReadOnlyError, isBuiltinSkill } from '../builtin-skills.ts'
 import {
   deleteBlobFilesAsync,
   listSkillFilesAsync,
@@ -144,7 +145,7 @@ export async function putSkillAsync(
 
 function allocateIdFromListSync(ctx: SkillStorageContext, base: string, items: SkillRecord[]): string {
   const existingIds = new Set(items.map((item) => item.id))
-  const taken = (id: string) => existingIds.has(id) || ctx.isExternallyTaken(id)
+  const taken = (id: string) => existingIds.has(id) || isBuiltinSkill(id) || ctx.isExternallyTaken(id)
   const root = trySkillId(base) || 'new-skill'
   if (ctx.workspaceId) {
     // 云端多工作区下，resource_policies / record_meta 以 (collection, record_id) 唯一定位；
@@ -167,7 +168,7 @@ function allocateIdFromListSync(ctx: SkillStorageContext, base: string, items: S
 
 async function allocateIdFromListAsync(ctx: SkillStorageContext, base: string, items: SkillRecord[]): Promise<string> {
   const existingIds = new Set(items.map((item) => item.id))
-  const taken = async (id: string) => existingIds.has(id) || (await ctx.isExternallyTakenAsync(id))
+  const taken = async (id: string) => existingIds.has(id) || isBuiltinSkill(id) || (await ctx.isExternallyTakenAsync(id))
   const root = trySkillId(base) || 'new-skill'
   if (ctx.workspaceId) {
     if (root !== 'new-skill' && !(await taken(root))) return root
@@ -211,6 +212,7 @@ export function createSkillSync(ctx: SkillStorageContext, input: SkillCreateInpu
   const description = String(input.description ?? '').trim()
   const notes = String(input.notes ?? '')
   const requested = trySkillId(String(input.id ?? '').trim())
+  if (requested && isBuiltinSkill(requested)) throw createBuiltinReadOnlyError(requested, 'write')
   const blank = !description && !notes.trim() && name === '新技能'
   if (!requested && blank) {
     const existing = blankDraftSync(ctx)
@@ -242,6 +244,7 @@ export async function createSkillAsync(ctx: SkillStorageContext, input: SkillCre
   const description = String(input.description ?? '').trim()
   const notes = String(input.notes ?? '')
   const requested = trySkillId(String(input.id ?? '').trim())
+  if (requested && isBuiltinSkill(requested)) throw createBuiltinReadOnlyError(requested, 'write')
   const blank = !description && !notes.trim() && !input.files?.length && name === '新技能'
   if (!requested && blank) {
     const existing = await blankDraftAsync(ctx)

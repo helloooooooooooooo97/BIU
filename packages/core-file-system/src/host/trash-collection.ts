@@ -1,7 +1,7 @@
 import type { CollectionAction, CollectionListQuery, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { TRASH_COLLECTION_PATH } from '../paths.ts'
-import { isBuiltinPluginRow } from './access-policy.ts'
+import { isBuiltinReadOnlyRow } from './access-policy.ts'
 import type { AssetGcHooks } from './asset-gc-run.ts'
 import { listWorkspaceGcCandidates, previewWorkspaceAssetGc, runWorkspaceAssetGc } from './asset-gc-run.ts'
 import { parseStampRecordId, stampRecordId } from './tags-collection.ts'
@@ -163,7 +163,7 @@ export function trashCollection(store: TrashStore, hooks?: () => AssetGcHooks): 
         if (!spec) return null
         const record = await spec.get(stamp.recordId)
         if (!record) return null
-        if (isBuiltinPluginRow(stamp.collection, record as { builtin?: unknown })) return null
+        if (isBuiltinReadOnlyRow(stamp.collection, record)) return null
         const title = String(record.title ?? record.name ?? record.id).trim() || record.id
         return asRow({
           id: record.id,

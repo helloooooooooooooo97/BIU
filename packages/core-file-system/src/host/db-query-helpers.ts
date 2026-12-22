@@ -28,7 +28,7 @@ import {
 } from '../paths.ts'
 import { matchListFilterRecord, normalizeSorts, parseTagFlatColumnKey, readTagFieldValue, sortRecordsBy } from '../query-logic.ts'
 import { actionWhenKeys } from '../shared/fields.ts'
-import { isBuiltinPluginRow } from './access-policy.ts'
+import { isBuiltinReadOnlyRow } from './access-policy.ts'
 
 function publicAction(action: CollectionAction): CollectionActionInfo {
   const { run: _run, ...info } = action
@@ -595,7 +595,7 @@ export async function partitionCollectionRowsByTrashAsync(
   const trash: DbRecord[] = []
   for (const row of rows) {
     const id = String(row.id ?? '')
-    if (deletedIds.has(id) && !isBuiltinPluginRow(collectionPath, row)) {
+    if (deletedIds.has(id) && !isBuiltinReadOnlyRow(collectionPath, row)) {
       trash.push(row)
       if (await keepUserInstalledPluginAsync(row)) live.push(row)
     } else {

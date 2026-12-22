@@ -8,7 +8,7 @@ function asRecord(
   withNotes = true,
   files: string[] = [],
 ): DbRecord {
-  const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
+  const builtin = isBuiltinSkill(skill.id)
   return {
     id: skill.id,
     title: skill.name,

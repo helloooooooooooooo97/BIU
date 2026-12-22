@@ -11,7 +11,7 @@ import {
   type PersonValue,
 } from '@biu/type-file-system'
 import { AGENTS_COLLECTION_PATH } from '../paths.ts'
-import { isBuiltinPluginRow } from './access-policy.ts'
+import { isBuiltinReadOnlyRow } from './access-policy.ts'
 import type { TagStore } from './tags-store.ts'
 
 function sessionTitleFromRow(row: unknown): string {
@@ -167,7 +167,7 @@ export async function createWarmedActorHostAsync(
     rows.map((r) => String(r.id ?? '')).filter(Boolean),
   )
   for (const row of rows) {
-    if (isBuiltinPluginRow(spec.path, row)) continue
+    if (isBuiltinReadOnlyRow(spec.path, row)) continue
     const meta = metaMap.get(String(row.id ?? ''))
     collectPerson(meta?.createdBy)
     if (meta?.updatedBy) {
@@ -295,7 +295,7 @@ export function applyRecordPersonOverlay(
   const wantCreatedBy = enabled.has('createdBy')
   const wantUpdatedBy = enabled.has('updatedBy')
   if (!wantCreatedBy && !wantUpdatedBy) return row
-  if (isBuiltinPluginRow(spec.path, row)) {
+  if (isBuiltinReadOnlyRow(spec.path, row)) {
     const official = { kind: 'user' as const, name: 'BIU官方', url: 'https://github.com/helloooooooooooooo97/biu' }
     return {
       ...row,

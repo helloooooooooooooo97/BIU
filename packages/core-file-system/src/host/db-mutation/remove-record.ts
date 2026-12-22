@@ -8,16 +8,15 @@ import {
 } from '@biu/type-file-system'
 import {
   AGENTS_COLLECTION_PATH,
-  AGENT_TEMPLATES_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
-  SKILLS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   normalizeCollectionPath,
   splitResourcePath,
 } from '../../paths.ts'
+import { isBuiltinSkillOrTemplateRow } from '../access-policy.ts'
 import {
   HARD_DELETE_PATHS,
   collectCascadeDescendants,
@@ -112,6 +111,17 @@ export async function removeRecords(
   await host.tags.deletedIdsAsync(spec.path)
   await host.tags.ensureListCachedAsync()
   if (host.shares.hasSqlDriver()) await host.shares.listRecordsAsync(spec.path)
+  const builtinTargetRows = targetRows.filter((row) => isBuiltinSkillOrTemplateRow(spec.path, row))
+  if (builtinTargetRows.length > 0) {
+    const builtinIds = builtinTargetRows.map((row) => String(row.id))
+    const err = new Error(`cannot delete built-in read-only record: ${builtinIds.join(', ')}`) as Error & {
+      status?: number
+      code?: string
+    }
+    err.status = 403
+    err.code = 'BUILTIN_READONLY'
+    throw err
+  }
   const direct = await host.visibleRecordsAsync(spec.path, targetRows, 'resource:delete')
   let matched = direct
   const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
@@ -170,19 +180,6 @@ export async function removeRecords(
   }
   const ids = [...new Set(matched.map((row) => row.id))]
   if (!ids.length) return { kind: 'deleted' as const, path: spec.path, ids }
-  if (
-    (spec.path === AGENT_TEMPLATES_COLLECTION_PATH || spec.path === SKILLS_COLLECTION_PATH) &&
-    matched.some((row) => row.builtin === true)
-  ) {
-    const builtinIds = matched.filter((row) => row.builtin === true).map((row) => String(row.id))
-    const err = new Error(`cannot delete built-in read-only record: ${builtinIds.join(', ')}`) as Error & {
-      status?: number
-      code?: string
-    }
-    err.status = 403
-    err.code = 'BUILTIN_READONLY'
-    throw err
-  }
   const hard = Boolean(effectiveQuery.purge) || HARD_DELETE_PATHS.has(spec.path)
   if (spec.path === AGENTS_COLLECTION_PATH) host.disposeSessionAgents(ids)
   await host.tags.withPrefetchedOverlaysAsync(

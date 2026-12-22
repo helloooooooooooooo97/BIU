@@ -162,6 +162,19 @@ describe('AC-10: builtin read-only skill biu-orchestrate', () => {
         () => env.skills.createAsync({ id: 'biu-orchestrate', name: 'Shadow', description: 'nope' }),
         (err: Error & { status?: number }) => err.status === 403,
       )
+      // Case-folded reserved ID is also rejected, and slugified name collision allocates a non-builtin ID
+      await assert.rejects(
+        () => env.skills.createAsync({ id: 'BIU-ORCHESTRATE', name: 'Shadow Upper', description: 'nope' }),
+        (err: Error & { status?: number }) => err.status === 403,
+      )
+      const slugged = await env.skills.createAsync({ name: 'biu-orchestrate', description: 'custom guide' })
+      assert.notEqual(slugged.id, 'biu-orchestrate')
+      assert.equal((slugged as { builtin?: boolean }).builtin, undefined)
+      // Client cannot spoof builtin: true via db.create
+      await assert.rejects(
+        () => env.db.create('/skills', [{ title: 'Spoof Skill', description: 'spoof', builtin: true }]),
+        /field not writable: builtin/,
+      )
 
       // FSDB update, writeContent, and purge remove also rejected, and content stays intact
       await assert.rejects(

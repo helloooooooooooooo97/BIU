@@ -90,6 +90,9 @@ export async function executeRecordAction(
   if ((actionId === 'delete' || actionId === 'trash') && spec.path !== TRASH_COLLECTION_PATH) {
     return removeRecords(spec.path, { ids: [parts[1]!] })
   }
+  if (actionId === 'duplicate') {
+    await host.requirePath(spec.path, 'resource:create')
+  }
   if (!action.run) throw new Error(`action has no handler: ${actionId}`)
   const result = await action.run(parts[1]!, record, args)
   if (actionId === 'add-child' && result && typeof result === 'object' && 'id' in result) {
@@ -106,6 +109,19 @@ export async function executeRecordAction(
       } else {
         host.attachWorkspaceRecord(spec.path, childId, childPolicy)
       }
+    }
+  }
+  if (actionId === 'duplicate' && result && typeof result === 'object' && 'id' in result) {
+    const copyId = String((result as { id?: unknown }).id ?? '').trim()
+    if (copyId && copyId !== parts[1]! && spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH) {
+      await host.stampActor(spec.path, copyId)
+      const copyPolicy = { accessMode: 'private' as const }
+      if (host.attachWorkspaceRecordAsync) {
+        await host.attachWorkspaceRecordAsync(spec.path, copyId, copyPolicy)
+      } else {
+        host.attachWorkspaceRecord(spec.path, copyId, copyPolicy)
+      }
+      if (host.deviceWorkspace()) host.markDeviceRecord(spec.path, copyId)
     }
   }
   const afterRun =

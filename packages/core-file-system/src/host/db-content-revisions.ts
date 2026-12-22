@@ -29,6 +29,7 @@ import {
 } from '@biu/type-file-system'
 import { stripMentionLabels } from '../mention-markup.ts'
 import { PAGES_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { isBuiltinSkillOrTemplateRecord } from './access-policy.ts'
 import { resolveCurrentPerson, type ActorOverlayHost } from './actor-overlay.ts'
 import {
   PageRevisionStore,
@@ -190,7 +191,14 @@ export class DatabaseContentRevisions {
     const editorContent = isEditorContentSpec(spec)
       ? await readEditorDocRecordAsync(driver, spec.path, record.id)
       : null
-    const value = editorContent ? editorContent.body : (record[field] ?? null)
+    const useRecordFallback = Boolean(
+      editorContent &&
+        editorContent.version === 0 &&
+        !editorContent.body &&
+        isBuiltinSkillOrTemplateRecord(spec, record.id, record) &&
+        record[field],
+    )
+    const value = editorContent && !useRecordFallback ? editorContent.body : (record[field] ?? null)
     return {
       kind: 'content' as const,
       path: `${spec.path}/${record.id}`,

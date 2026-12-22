@@ -5,7 +5,7 @@ import {
   type DbRecord,
 } from '@biu/type-file-system'
 import { PLUGINS_COLLECTION_PATH, normalizeCollectionPath } from '../../paths.ts'
-import { isBuiltinPluginRow } from '../access-policy.ts'
+import { isBuiltinReadOnlyRow } from '../access-policy.ts'
 import { collectCascadeDescendants, schemaFor, splitPath } from '../db-query-helpers.ts'
 import { fetchRowsByIds, partitionRowsByTrashAsync } from './helpers.ts'
 import type { DatabaseMutationHost } from './types.ts'
@@ -121,7 +121,7 @@ export async function listTrashRecords(host: DatabaseMutationHost) {
       if (!spec) continue
       const record = recordMapByCol.get(row.collection)?.get(row.record_id)
       if (!record) continue
-      if (isBuiltinPluginRow(row.collection, record as { builtin?: unknown })) continue
+      if (isBuiltinReadOnlyRow(row.collection, record)) continue
       if (authorization && actor) {
         const store = host.collabStore()
         const pluginTrash =
