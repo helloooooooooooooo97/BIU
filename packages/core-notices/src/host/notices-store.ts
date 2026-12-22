@@ -20,11 +20,21 @@ import {
 export const NOTICE_KINDS = ['approval', 'task', 'session', 'channel', 'system'] as const
 export type NoticeKind = (typeof NOTICE_KINDS)[number]
 
+export const NOTICE_LEVELS = ['info', 'success', 'warning', 'error'] as const
+export type NoticeLevel = (typeof NOTICE_LEVELS)[number]
+
+function asLevel(value: unknown): NoticeLevel | undefined {
+  return typeof value === 'string' && (NOTICE_LEVELS as readonly string[]).includes(value)
+    ? (value as NoticeLevel)
+    : undefined
+}
+
 export type NoticeRow = {
   id: string
   title: string
   body: string
   kind: NoticeKind
+  level?: NoticeLevel
   read: boolean
   href: string
   sourceKey: string
@@ -40,6 +50,7 @@ export type NoticeInput = {
   title: string
   body?: string
   kind: NoticeKind
+  level?: NoticeLevel
   href?: string
   sourceKey: string
   accountId?: string
@@ -79,6 +90,7 @@ export function noticeToRecord(row: NoticeRow): DbRecord {
     title: row.title,
     body: row.body,
     kind: row.kind,
+    ...(row.level ? { level: row.level } : {}),
     read: row.read,
     href: row.href,
     sourceKey: row.sourceKey,
@@ -97,11 +109,13 @@ function parseRow(raw: unknown): NoticeRow | null {
   const createdAt = Number(rec.createdAt) || Date.now()
   const accountId = typeof rec.accountId === 'string' ? rec.accountId.trim() : ''
   const workspaceId = typeof rec.workspaceId === 'string' ? rec.workspaceId.trim() : ''
+  const level = asLevel(rec.level)
   return {
     id,
     title,
     body: String(rec.body ?? ''),
     kind: asKind(rec.kind),
+    ...(level ? { level } : {}),
     read: rec.read === true,
     href: String(rec.href ?? ''),
     sourceKey,
@@ -113,11 +127,12 @@ function parseRow(raw: unknown): NoticeRow | null {
   }
 }
 
-function serializePayload(row: Pick<NoticeRow, 'title' | 'body' | 'kind' | 'href' | 'content'>): string {
+function serializePayload(row: Pick<NoticeRow, 'title' | 'body' | 'kind' | 'level' | 'href' | 'content'>): string {
   return JSON.stringify({
     title: row.title,
     body: row.body,
     kind: row.kind,
+    ...(row.level ? { level: row.level } : {}),
     href: row.href,
     ...(row.content !== undefined ? { content: row.content } : {}),
   })
@@ -138,11 +153,13 @@ function deserializeSqlRow(raw: SqlNoticeRow): NoticeRow | null {
   if (!raw.id || !title || !sourceKey) return null
   const accountId = String(raw.account_id ?? '').trim()
   const workspaceId = String(raw.workspace_id ?? '').trim()
+  const level = asLevel(payload.level)
   return {
     id: raw.id,
     title,
     body: String(payload.body ?? ''),
     kind: asKind(payload.kind),
+    ...(level ? { level } : {}),
     read: raw.read === 1,
     href: String(payload.href ?? ''),
     sourceKey,
@@ -545,6 +562,7 @@ export class NoticesStore {
         unread.title = title
         unread.body = input.body?.trim() || unread.body
         unread.href = input.href?.trim() || unread.href
+        if (input.level) unread.level = input.level
         if (input.content !== undefined) unread.content = input.content
         const pMax = createSqlParams(dialect)
         const mAcctPh = pMax.add(accountId)
@@ -615,6 +633,7 @@ export class NoticesStore {
       title,
       body,
       kind: input.kind,
+      ...(input.level ? { level: input.level } : {}),
       read: false,
       href: input.href?.trim() || '',
       sourceKey,

@@ -37,6 +37,7 @@ export function noticesCollection(store: NoticesStore): CollectionSpec {
         title: { type: 'string', label: '标题' },
         body: { type: 'string', label: '摘要' },
         kind: { type: 'select', label: '类型', enum: ['approval', 'task', 'session', 'channel', 'system'] },
+        level: { type: 'select', label: '级别', enum: ['info', 'success', 'warning', 'error'] },
         read: { type: 'boolean', label: '已读', writable: true },
         href: { type: 'string', label: '跳转' },
         sourceKey: { type: 'string', label: '来源' },

@@ -69,6 +69,7 @@ export async function dispatchNotice(
       title,
       ...(body ? { body } : {}),
       kind,
+      level,
       ...(href ? { href } : {}),
       sourceKey: `agent-notify:${id}`,
     })
