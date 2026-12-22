@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import type { DbRecord } from '@biu/type-file-system'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { NOTICES_I18N_NS, tNotices } from './locales/index.ts'
@@ -268,22 +269,119 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
   )
 }
 
-function NoticeContent({ value }: FsContentProps) {
+export type NoticeTextSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'link'; text: string; href: string; external: boolean }
+
+const NOTICE_TOKEN_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)|https?:\/\/[^\s<>()"'「」『』【】（）《》，。；：！？、]+/g
+const NOTICE_TRAILING_PUNCT_RE = /[),.;:!?\]}>，。；：！？）】》]+$/
+
+function safeNoticeHref(raw: string): { href: string; external: boolean } | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (/^https?:\/\//i.test(trimmed)) return { href: trimmed, external: true }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return { href: trimmed, external: false }
+  return null
+}
+
+export function parseNoticeTextSegments(text: string): NoticeTextSegment[] {
+  const segments: NoticeTextSegment[] = []
+  let lastIndex = 0
+  NOTICE_TOKEN_RE.lastIndex = 0
+  for (let match = NOTICE_TOKEN_RE.exec(text); match !== null; match = NOTICE_TOKEN_RE.exec(text)) {
+    const start = match.index
+    if (start > lastIndex) {
+      segments.push({ kind: 'text', text: text.slice(lastIndex, start) })
+    }
+    if (match[1] !== undefined && match[2] !== undefined) {
+      const safe = safeNoticeHref(match[2])
+      if (safe) {
+        segments.push({ kind: 'link', text: match[1], href: safe.href, external: safe.external })
+      } else {
+        segments.push({ kind: 'text', text: match[0] })
+      }
+    } else {
+      const rawUrl = match[0]
+      const trailingMatch = rawUrl.match(NOTICE_TRAILING_PUNCT_RE)
+      const trailing = trailingMatch ? trailingMatch[0] : ''
+      const cleanUrl = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl
+      const safe = safeNoticeHref(cleanUrl)
+      if (safe) {
+        segments.push({ kind: 'link', text: cleanUrl, href: safe.href, external: safe.external })
+        if (trailing) segments.push({ kind: 'text', text: trailing })
+      } else {
+        segments.push({ kind: 'text', text: rawUrl })
+      }
+    }
+    lastIndex = start + match[0].length
+  }
+  if (lastIndex < text.length) {
+    segments.push({ kind: 'text', text: text.slice(lastIndex) })
+  }
+  const merged: NoticeTextSegment[] = []
+  for (const seg of segments) {
+    const prev = merged[merged.length - 1]
+    if (seg.kind === 'text' && prev?.kind === 'text') {
+      prev.text += seg.text
+    } else {
+      merged.push(seg)
+    }
+  }
+  return merged
+}
+
+export function noticeBodyText(record: DbRecord | undefined, value: unknown): string {
+  const fromRecord = typeof record?.body === 'string' ? record.body : ''
+  if (fromRecord.trim()) return fromRecord.replace(/\r\n/g, '\n')
+  const fromValue = typeof value === 'string' ? value : ''
+  if (fromValue.trim()) return fromValue.replace(/\r\n/g, '\n')
+  return ''
+}
+
+function NoticeBodyText({ text }: { text: string }) {
+  const segments = parseNoticeTextSegments(text)
+  return (
+    <div className="notice-body" data-testid="notice-body">
+      {segments.map((seg, index) =>
+        seg.kind === 'link' ? (
+          <a
+            key={index}
+            className="notice-body-link"
+            href={seg.href}
+            {...(seg.external ? { target: '_blank', rel: 'noreferrer noopener' } : {})}
+          >
+            {seg.text}
+          </a>
+        ) : (
+          <span key={index}>{seg.text}</span>
+        ),
+      )}
+    </div>
+  )
+}
+
+function NoticeContent({ record, value }: FsContentProps) {
   const accessReq = parseAccessRequestNotice(value)
   if (accessReq) return <AccessRequestNoticeCard key={`${accessReq.requestId}:${accessReq.status}`} payload={accessReq} />
+  const bodyText = noticeBodyText(record, value)
   const files = noticeFiles(value)
-  if (!files.length) return null
+  if (!bodyText && !files.length) return null
   return (
-    <ul className="notice-files" data-testid="notice-files">
-      {files.map((file) => (
-        <li key={file.href} className="notice-file">
-          {file.image ? <img className="notice-file-img" src={file.href} alt="" /> : null}
-          <a className="notice-file-name" href={file.href} target="_blank" rel="noreferrer">
-            {file.name}
-          </a>
-        </li>
-      ))}
-    </ul>
+    <>
+      {bodyText ? <NoticeBodyText text={bodyText} /> : null}
+      {files.length ? (
+        <ul className="notice-files" data-testid="notice-files">
+          {files.map((file) => (
+            <li key={file.href} className="notice-file">
+              {file.image ? <img className="notice-file-img" src={file.href} alt="" /> : null}
+              <a className="notice-file-name" href={file.href} target="_blank" rel="noreferrer">
+                {file.name}
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
   )
 }
 

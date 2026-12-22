@@ -1,6 +1,8 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { noticeFiles, parseAccessRequestNotice } from './chrome.tsx'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { noticeBodyText, noticeFiles, noticesChrome, parseAccessRequestNotice, parseNoticeTextSegments } from './chrome.tsx'
 
 test('notice detail cards read the content list, not the summary', () => {
   assert.deepEqual(
@@ -15,6 +17,58 @@ test('notice detail cards read the content list, not the summary', () => {
     ],
   )
   assert.deepEqual(noticeFiles('页面和记录都不再用到下面这些文件。'), [])
+})
+
+test('noticeBodyText and parseNoticeTextSegments handle plain text, URLs, markdown links, and unsafe schemes', () => {
+  assert.equal(noticeBodyText({ id: 'n1', body: '正文内容' }, null), '正文内容')
+  assert.equal(noticeBodyText({ id: 'n1', body: '' }, '来自 content 的正文'), '来自 content 的正文')
+  assert.equal(noticeBodyText({ id: 'n1', body: '   ' }, ''), '')
+
+  const segments = parseNoticeTextSegments(
+    '已合并（https://github.com/org/repo/pull/3008，见 [文档](/pages/p1) 与 [坏链](javascript:alert(1))）。',
+  )
+  assert.deepEqual(segments, [
+    { kind: 'text', text: '已合并（' },
+    { kind: 'link', text: 'https://github.com/org/repo/pull/3008', href: 'https://github.com/org/repo/pull/3008', external: true },
+    { kind: 'text', text: '，见 ' },
+    { kind: 'link', text: '文档', href: '/pages/p1', external: false },
+    { kind: 'text', text: ' 与 [坏链](javascript:alert(1))）。' },
+  ])
+})
+
+test('noticesChrome.Content renders body text for plain notices and body + files for attachment notices', () => {
+  const Content = noticesChrome.Content!
+  const textHtml = renderToStaticMarkup(
+    createElement(Content, {
+      record: { id: 'n-text', body: '第一行\n详见 https://github.com/org/repo/pull/3008。' },
+      field: 'content',
+      spec: { type: 'file', label: '内容' },
+      schema: { labelField: 'title', fields: { title: { type: 'string' }, body: { type: 'string' }, content: { type: 'file' } } },
+      value: null,
+      writable: false,
+      onChange: () => {},
+    }),
+  )
+  assert.match(textHtml, /data-testid="notice-body"/)
+  assert.match(textHtml, /第一行\n详见 /)
+  assert.match(textHtml, /href="https:\/\/github\.com\/org\/repo\/pull\/3008"/)
+  assert.match(textHtml, /target="_blank"/)
+
+  const combinedHtml = renderToStaticMarkup(
+    createElement(Content, {
+      record: { id: 'n-files', body: '以下附件已闲置。' },
+      field: 'content',
+      spec: { type: 'file', label: '内容' },
+      schema: { labelField: 'title', fields: { title: { type: 'string' }, body: { type: 'string' }, content: { type: 'file' } } },
+      value: [{ name: 'orphan.png', href: '/api/db/file/orphan.png', image: true }],
+      writable: false,
+      onChange: () => {},
+    }),
+  )
+  assert.match(combinedHtml, /data-testid="notice-body"/)
+  assert.match(combinedHtml, /以下附件已闲置。/)
+  assert.match(combinedHtml, /data-testid="notice-files"/)
+  assert.match(combinedHtml, /orphan\.png/)
 })
 
 test('parseAccessRequestNotice parses structured approval payloads and ignores unrelated values', () => {
