@@ -106,7 +106,71 @@ export type AgentCallChain = {
   chain: readonly string[]
 }
 
+export type AgentTokenContext = {
+  /** 签发此临时 token 的代理 ID（服务端绑定，不可被子进程伪造）。 */
+  callerAgentId: string
+  /** 当前代理所处的派生深度（真人创建为 0，A 派生 B 为 1，以此类推）。 */
+  spawnDepth: number
+  /** 当前代理的调用链（包含自身 callerAgentId，用于跨进程防环路与防自发）。 */
+  callChain: readonly string[]
+  /** 当前代理生效模板的 baseMode（用于 ACP 回连 BIU API 时的写操作硬拦截，如 'plan' 只读）。 */
+  templateBaseMode?: 'standard' | 'minimal' | 'file' | 'plan'
+  /** 过期时间戳（ms）。 */
+  expiresAt?: number
+}
+
 const agentCallChainScope = new AsyncLocalStorage<AgentCallChain>()
+const agentTokenContextScope = new AsyncLocalStorage<AgentTokenContext>()
+const agentTokenRegistry = new Map<string, AgentTokenContext>()
+
+export function bindAgentTokenContext(token: string, ctx: AgentTokenContext): void {
+  const key = String(token ?? '').trim()
+  if (!key) return
+  agentTokenRegistry.set(key, {
+    callerAgentId: ctx.callerAgentId,
+    spawnDepth: Math.max(0, Math.floor(ctx.spawnDepth)),
+    callChain: [...ctx.callChain],
+    ...(ctx.templateBaseMode ? { templateBaseMode: ctx.templateBaseMode } : {}),
+    ...(typeof ctx.expiresAt === 'number' && Number.isFinite(ctx.expiresAt) ? { expiresAt: ctx.expiresAt } : {}),
+  })
+}
+
+export function resolveAgentTokenContext(token: string | null | undefined): AgentTokenContext | null {
+  const key = String(token ?? '').trim()
+  if (!key) return null
+  const entry = agentTokenRegistry.get(key)
+  if (!entry) return null
+  if (typeof entry.expiresAt === 'number' && entry.expiresAt > 0 && Date.now() > entry.expiresAt) {
+    agentTokenRegistry.delete(key)
+    return null
+  }
+  return entry
+}
+
+export function unbindAgentTokenContext(token: string | null | undefined): void {
+  const key = String(token ?? '').trim()
+  if (!key) return
+  agentTokenRegistry.delete(key)
+}
+
+export function unbindAgentTokenContextsByAgent(agentId: string | null | undefined): void {
+  const id = String(agentId ?? '').trim()
+  if (!id) return
+  for (const [token, entry] of agentTokenRegistry.entries()) {
+    if (entry.callerAgentId === id) {
+      agentTokenRegistry.delete(token)
+    }
+  }
+}
+
+export function currentAgentTokenContext(): AgentTokenContext | null {
+  return agentTokenContextScope.getStore() ?? null
+}
+
+export function runWithAgentTokenContext<T>(ctx: AgentTokenContext | null | undefined, fn: () => T): T {
+  if (!ctx) return fn()
+  return agentTokenContextScope.run(ctx, fn)
+}
 
 export function currentAgentCallChain(): AgentCallChain | null {
   return agentCallChainScope.getStore() ?? null

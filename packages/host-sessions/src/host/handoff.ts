@@ -90,6 +90,41 @@ function summarizeToolBreadcrumbs(events: readonly SessionEvent[]): string {
   return parts.length ? `[${parts.join(' | ')}]` : ''
 }
 
+export interface HandoffTemplateSkill {
+  id: string
+  name: string
+  description?: string
+}
+
+const MAX_TEMPLATE_SKILL_DESC_CHARS = 240
+
+function formatTemplateSkillsBlock(
+  skills: readonly HandoffTemplateSkill[] | undefined,
+  isEn: boolean,
+): string {
+  if (!skills?.length) return ''
+  const seen = new Set<string>()
+  const lines: string[] = []
+  for (const item of skills) {
+    const id = String(item?.id ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const name = String(item?.name ?? '').replace(/\s+/g, ' ').trim() || id
+    const rawDesc = String(item?.description ?? '').replace(/\s+/g, ' ').trim()
+    const desc = rawDesc ? truncateHandoffMessage(rawDesc, MAX_TEMPLATE_SKILL_DESC_CHARS) : ''
+    if (isEn) {
+      lines.push(desc ? `- ${id} (${name}): ${desc}` : `- ${id} (${name})`)
+    } else {
+      lines.push(desc ? `- ${id}（${name}）：${desc}` : `- ${id}（${name}）`)
+    }
+  }
+  if (!lines.length) return ''
+  const header = isEn
+    ? 'This agent template binds the following skills (summaries only; read full instructions on demand via `biu content /skills/<id>` or `skill_read({ id: "<id>" })`):'
+    : '当前代理模板绑定了以下技能（仅列摘要；需要时请通过 `biu content /skills/<id>` 或 `skill_read({ id: "<id>" })` 按需读取正文）：'
+  return `<biu_template_skills>\n${header}\n${lines.join('\n')}\n</biu_template_skills>`
+}
+
 export function buildAcpHandoffPrefix(opts: {
   priorEvents: readonly SessionEvent[]
   biuMcpAttached: boolean
@@ -99,6 +134,7 @@ export function buildAcpHandoffPrefix(opts: {
   sinceSeq?: number
   systemPrompt?: string
   goal?: SessionGoal | null
+  templateSkills?: readonly HandoffTemplateSkill[]
 }): string {
   const isEn = normalizePromptLocale(opts.locale) === 'en-US'
   const mode = opts.mode ?? 'full'
@@ -109,26 +145,30 @@ export function buildAcpHandoffPrefix(opts: {
     const refLinkHint = isEn
       ? '\nWhen mentioning BIU agents/pages/skills/tasks/notices, prefer standard internal Markdown links (e.g. `[Title](/pages/<id>)`, `/agents/<id>`); the UI renders them as clickable chips.'
       : '\n提到 BIU 的代理/页面/技能/任务/通知时，优先输出标准站内 Markdown 链接（如 `[标题](/pages/<id>)`、`/agents/<id>`），前端会自动渲染为可点击 chip。'
+    const orchestratePointer = isEn
+      ? '\nFor multi-agent delegation, racing, or DAG pipelines, read the built-in guide on demand first: `biu content /skills/biu-orchestrate` (or `skill_read({ id: "biu-orchestrate" })`).'
+      : '\n多代理协同/派活/赛马/流水线编排请先按需读取内置技能：`biu content /skills/biu-orchestrate`（或 `skill_read({ id: "biu-orchestrate" })`）。'
+    const hints = refLinkHint + orchestratePointer
     if (cliAttached && opts.biuMcpAttached) {
       parts.push(
         (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with both pre-authenticated `biu` CLI (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`) and the `biu` MCP server available.\nPrefer the `biu` CLI (`biu ls`, `biu stat`, `biu read`, `biu content`, `biu create`, `biu update`, `biu action`, `biu notify`, with `--json`) for batch, piped, or scripted operations to reduce MCP schema overhead. Fall back to `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`, `notify`) when CLI is unavailable or less suitable.'
           : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`），同时挂载了内置 `biu` MCP 服务。\n若当前环境可执行 bash 且 `biu` CLI 可用，优先使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）进行批量/管道/脚本化操作，以减少 MCP schema 往返开销；不适合 CLI 时再使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`、`notify`）。') +
-          refLinkHint,
+          hints,
       )
     } else if (cliAttached) {
       parts.push(
         (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with pre-authenticated `biu` CLI (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`).\nUse `biu` CLI (`biu ls`, `biu stat`, `biu read`, `biu content`, `biu create`, `biu update`, `biu action`, `biu notify`, with `--json`) to read or write BIU pages, tasks, tables, agents, and notifications.'
           : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`）。\n请直接使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）读写 BIU 页面、任务、数据表、代理与通知。') +
-          refLinkHint,
+          hints,
       )
     } else {
       parts.push(
         (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with the `biu` MCP server attached.\nUse the `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`) to read or write BIU pages, tasks, tables, and records.'
           : '[BIU Workbench] 你当前运行在 BIU 工作台内，已挂载内置 `biu` MCP 服务。\n可直接使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`）读写 BIU 页面、任务、数据表与记录。') +
-          refLinkHint,
+          hints,
       )
     }
   }
@@ -136,6 +176,11 @@ export function buildAcpHandoffPrefix(opts: {
   if (mode === 'full' && opts.systemPrompt?.trim()) {
     const instructions = truncateHandoffMessage(opts.systemPrompt.trim(), MAX_HANDOFF_SYSTEM_PROMPT_CHARS)
     parts.push(`<biu_agent_instructions>\n${instructions}\n</biu_agent_instructions>`)
+  }
+
+  if (mode === 'full' && opts.templateSkills?.length) {
+    const block = formatTemplateSkillsBlock(opts.templateSkills, isEn)
+    if (block) parts.push(block)
   }
 
   if (mode === 'full' && opts.goal?.objective?.trim() && opts.goal.status === 'pursuing') {

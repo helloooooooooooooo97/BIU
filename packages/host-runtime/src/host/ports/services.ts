@@ -2,12 +2,17 @@ export interface ChatEffectivePort {
   effective: {
     agentMode?: string
     extraTools?: string[]
+    templateId?: string
+    skills?: string[]
+    tools?: string[]
+    systemPrompt?: string
   }
 }
 
 export interface ChatServicePort {
   resolveLlm?<T = unknown>(agentId?: string | null): T
   resolveEffective?(agentId?: string | null): ChatEffectivePort
+  resolveEffectiveAsync?(agentId?: string | null): Promise<ChatEffectivePort>
   contextWindowFor?(agentId: string): string
 }
 

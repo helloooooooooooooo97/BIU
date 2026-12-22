@@ -526,6 +526,16 @@ export interface SessionConfig {
   model?: string
   systemPrompt?: string
   agentMode?: 'standard' | 'minimal' | 'file' | 'plan'
+  /** 引用的 /agent-templates 模板 ID；未设时逻辑等价于 agentMode ?? 'standard'。 */
+  templateId?: string
+  /** 会话级绑定的技能 ID 列表（覆盖模板默认 skills）。 */
+  skills?: string[]
+  /** 会话级显式工具白名单（覆盖模板默认 tools）。 */
+  tools?: string[]
+  /** 内部元字段：跨进程派生深度（真人创建为 0/未设）。 */
+  spawnDepth?: number
+  /** 内部元字段：创建此代理的上游代理 ID。 */
+  spawnedBy?: string
   /** /goal 挂上的会话目标；与极简/标准/数据无关。未完成前自动续跑。 */
   goal?: SessionGoal
   /** 极简模式下常驻额外工具 */
@@ -799,6 +809,21 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   if (typeof raw.systemPrompt === 'string') next.systemPrompt = raw.systemPrompt
   if (raw.agentMode === 'minimal' || raw.agentMode === 'file' || raw.agentMode === 'plan') next.agentMode = raw.agentMode
   if (raw.agentMode === 'standard' || raw.agentMode === 'create') next.agentMode = 'standard'
+  if (typeof raw.templateId === 'string' && raw.templateId.trim()) {
+    next.templateId = raw.templateId.trim().slice(0, 128)
+  }
+  if (Array.isArray(raw.skills)) {
+    next.skills = [...new Set(raw.skills.map((name) => String(name).trim()).filter(Boolean))].slice(0, 64)
+  }
+  if (Array.isArray(raw.tools)) {
+    next.tools = [...new Set(raw.tools.map((name) => String(name).trim()).filter(Boolean))].slice(0, 128)
+  }
+  if (typeof raw.spawnDepth === 'number' && Number.isInteger(raw.spawnDepth) && raw.spawnDepth >= 0) {
+    next.spawnDepth = Math.min(32, raw.spawnDepth)
+  }
+  if (typeof raw.spawnedBy === 'string' && raw.spawnedBy.trim()) {
+    next.spawnedBy = raw.spawnedBy.trim().slice(0, 128)
+  }
   const goal = normalizeSessionGoal(raw.goal)
   if (goal) next.goal = goal
   if (Array.isArray(raw.extraTools)) {
@@ -846,6 +871,11 @@ export function mergeSessionConfig(
     | 'runtime'
     | 'acp'
     | 'systemPrompt'
+    | 'templateId'
+    | 'skills'
+    | 'tools'
+    | 'spawnDepth'
+    | 'spawnedBy'
     | 'inspector'
     | 'goal'
     | 'skipLlmImages'
@@ -861,6 +891,11 @@ export function mergeSessionConfig(
     runtime?: SessionRuntime | null
     acp?: SessionAcpConfig | null
     systemPrompt?: string | null
+    templateId?: string | null
+    skills?: string[] | null
+    tools?: string[] | null
+    spawnDepth?: number | null
+    spawnedBy?: string | null
     inspector?: SessionInspectorBind | null
     goal?: SessionGoal | null
     skipLlmImages?: boolean | null
@@ -947,6 +982,32 @@ export function mergeSessionConfig(
   const rawMode: string | undefined = patch.agentMode
   if (rawMode === 'minimal' || rawMode === 'file' || rawMode === 'plan') next.agentMode = rawMode
   if (rawMode === 'standard' || rawMode === 'create') next.agentMode = 'standard'
+  if ('templateId' in patch) {
+    if (patch.templateId == null || !String(patch.templateId).trim()) delete next.templateId
+    else next.templateId = String(patch.templateId).trim().slice(0, 128)
+  }
+  if ('skills' in patch) {
+    if (patch.skills == null) delete next.skills
+    else if (Array.isArray(patch.skills)) {
+      next.skills = [...new Set(patch.skills.map((name) => String(name).trim()).filter(Boolean))].slice(0, 64)
+    }
+  }
+  if ('tools' in patch) {
+    if (patch.tools == null) delete next.tools
+    else if (Array.isArray(patch.tools)) {
+      next.tools = [...new Set(patch.tools.map((name) => String(name).trim()).filter(Boolean))].slice(0, 128)
+    }
+  }
+  if ('spawnDepth' in patch) {
+    if (patch.spawnDepth == null) delete next.spawnDepth
+    else if (typeof patch.spawnDepth === 'number' && Number.isInteger(patch.spawnDepth) && patch.spawnDepth >= 0) {
+      next.spawnDepth = Math.min(32, patch.spawnDepth)
+    }
+  }
+  if ('spawnedBy' in patch) {
+    if (patch.spawnedBy == null || !String(patch.spawnedBy).trim()) delete next.spawnedBy
+    else next.spawnedBy = String(patch.spawnedBy).trim().slice(0, 128)
+  }
   if ('goal' in patch) {
     if (patch.goal == null) delete next.goal
     else {

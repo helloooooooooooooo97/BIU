@@ -29,6 +29,12 @@ import {
   resolveEndpoint,
   type ChatConfig,
 } from './chat-config.ts'
+import {
+  buildBuiltinAgentTemplate,
+  isBuiltinTemplateId,
+  type AgentTemplate,
+  type AgentTemplatesStore,
+} from './agent-templates-store.ts'
 
 export interface TurnStat {
   turn: number
@@ -237,10 +243,37 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
   return { status: 200 as const, body: payload }
 }
 
-export function buildChatPublicView(ctx: Context, config: ChatConfig) {
+function lookupTemplateSync(
+  templatesStore: AgentTemplatesStore | undefined,
+  templateId: string | undefined,
+): AgentTemplate | null {
+  const id = String(templateId ?? '').trim()
+  if (!id) return null
+  if (templatesStore) return templatesStore.peek(id)
+  return isBuiltinTemplateId(id) ? buildBuiltinAgentTemplate(id) : null
+}
+
+export function buildChatPublicView(
+  ctx: Context,
+  config: ChatConfig,
+  templatesStore?: AgentTemplatesStore,
+) {
   const endpoints = allEndpoints(config)
   const models = allModels(config)
   const current = resolveEndpoint(config, config.endpointId)
+  const activeTemplateId = config.templateId || config.agentMode
+  const activeTemplate = lookupTemplateSync(templatesStore, activeTemplateId)
+  const activeMode = activeTemplate ? activeTemplate.baseMode : config.agentMode
+  const activeAllowTools =
+    activeTemplate && !activeTemplate.builtin && activeTemplate.tools.length > 0
+      ? [...activeTemplate.tools]
+      : undefined
+  const activeExtraTools =
+    config.extraTools.length > 0
+      ? config.extraTools
+      : activeTemplate && activeTemplate.extraTools.length > 0
+        ? activeTemplate.extraTools
+        : config.extraTools
   const providers: Record<string, { label: string; configured: boolean; hint: string; baseUrl: string; group: string; protocol: string }> = {}
   for (const ep of endpoints) {
     providers[ep.id] = {
@@ -270,7 +303,8 @@ export function buildChatPublicView(ctx: Context, config: ChatConfig) {
     provider: config.provider,
     model: config.model,
     systemPrompt: config.systemPrompt,
-    agentMode: config.agentMode,
+    agentMode: activeMode,
+    templateId: activeTemplateId,
     thinking: config.thinking,
     reasoningEffort: config.reasoningEffort,
     contextWindow: config.contextWindow,
@@ -307,7 +341,14 @@ export function buildChatPublicView(ctx: Context, config: ChatConfig) {
         return ep ? endpointConfigured(config, ep) : false
       })(),
     })),
-    tools: runWithToolPolicy({ mode: config.agentMode, extras: config.extraTools }, () => ctx.tools.names()),
+    tools: runWithToolPolicy(
+      {
+        mode: activeMode,
+        extras: activeExtraTools,
+        ...(activeAllowTools?.length ? { allowTools: activeAllowTools } : {}),
+      },
+      () => ctx.tools.names(),
+    ),
     toolCatalog: [
       {
         name: 'goal',
@@ -320,19 +361,50 @@ export function buildChatPublicView(ctx: Context, config: ChatConfig) {
   }
 }
 
-/** 全局默认 + 会话覆盖（不含 apiKey）。 */
-export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, agentId?: string | null) {
+/** 全局默认 + 模板动态引用 + 会话覆盖（不含 apiKey）。 */
+export function resolveEffectiveSessionConfig(
+  ctx: Context,
+  config: ChatConfig,
+  agentId?: string | null,
+  templatesStore?: AgentTemplatesStore,
+) {
+  const defaultTemplateId = config.templateId || config.agentMode || 'standard'
+  const defaultTemplate = lookupTemplateSync(templatesStore, defaultTemplateId)
+  const defaultTemplateMissing = Boolean(
+    defaultTemplateId && !isBuiltinTemplateId(defaultTemplateId) && !defaultTemplate,
+  )
+  const defaultAgentMode = defaultTemplate ? defaultTemplate.baseMode : config.agentMode
+  const defaultSystemPrompt =
+    defaultTemplate && defaultTemplate.systemPrompt.trim().length > 0
+      ? defaultTemplate.systemPrompt
+      : config.systemPrompt
+  const defaultExtraTools =
+    config.extraTools.length > 0
+      ? [...config.extraTools]
+      : defaultTemplate && defaultTemplate.extraTools.length > 0
+        ? [...defaultTemplate.extraTools]
+        : [...config.extraTools]
+  const defaultTools =
+    defaultTemplate && !defaultTemplate.builtin && defaultTemplate.tools.length > 0
+      ? [...defaultTemplate.tools]
+      : []
+  const defaultSkills = defaultTemplate && defaultTemplate.skills.length > 0 ? [...defaultTemplate.skills] : []
+
   const defaultsView = {
     endpointId: config.endpointId,
     provider: config.provider,
     model: config.model,
-    systemPrompt: config.systemPrompt,
-    agentMode: config.agentMode,
-    extraTools: [...config.extraTools],
+    systemPrompt: defaultSystemPrompt,
+    agentMode: defaultAgentMode,
+    templateId: defaultTemplateId,
+    templateMissing: defaultTemplateMissing,
+    extraTools: defaultExtraTools,
+    tools: defaultTools,
+    skills: defaultSkills,
   }
   if (!agentId) return { defaults: defaultsView, config: undefined as SessionConfig | undefined, effective: defaultsView }
   const sessionConfig = ctx.sessions.peek(agentId)?.config
-  // 会话仍可覆盖 provider/model；endpoint 跟随模型所属入口或全局
+  // 会话仍可覆盖 provider/model；endpoint 跟随模型所属入口或全局（引擎与模型仅快照，不随模板后续编辑覆盖）
   const provider = (sessionConfig?.provider as ChatProvider | undefined) ?? defaultsView.provider
   const model = sessionConfig?.model ?? defaultsView.model
   let endpointId = defaultsView.endpointId
@@ -341,16 +413,67 @@ export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, 
   else if (sessionConfig?.provider && CHAT_PROVIDERS.includes(sessionConfig.provider as ChatProvider)) {
     endpointId = sessionConfig.provider as string
   }
+
+  // 解析生效模板：session.config.templateId > session.config.agentMode（旧会话）> config.templateId > config.agentMode ?? 'standard'
+  const requestedTemplateId =
+    (typeof sessionConfig?.templateId === 'string' && sessionConfig.templateId.trim()) ||
+    (sessionConfig?.agentMode ? sessionConfig.agentMode : '') ||
+    (typeof config.templateId === 'string' && config.templateId.trim()) ||
+    config.agentMode ||
+    'standard'
+
+  const tpl = lookupTemplateSync(templatesStore, requestedTemplateId)
+  const templateMissing = Boolean(
+    requestedTemplateId && !isBuiltinTemplateId(requestedTemplateId) && !tpl,
+  )
+
+  const agentMode = tpl
+    ? tpl.baseMode
+    : (sessionConfig?.agentMode ?? config.agentMode ?? 'standard')
+
+  const systemPrompt =
+    typeof sessionConfig?.systemPrompt === 'string' && sessionConfig.systemPrompt.trim().length > 0
+      ? sessionConfig.systemPrompt
+      : tpl && tpl.systemPrompt.trim().length > 0
+        ? tpl.systemPrompt
+        : config.systemPrompt
+
+  const extraTools =
+    Array.isArray(sessionConfig?.extraTools) && sessionConfig.extraTools.length > 0
+      ? [...sessionConfig.extraTools]
+      : tpl && tpl.extraTools.length > 0
+        ? [...tpl.extraTools]
+        : Array.isArray(sessionConfig?.extraTools)
+          ? [...sessionConfig.extraTools]
+          : [...config.extraTools]
+
+  const tools =
+    Array.isArray(sessionConfig?.tools) && sessionConfig.tools.length > 0
+      ? [...sessionConfig.tools]
+      : tpl && !tpl.builtin && tpl.tools.length > 0
+        ? [...tpl.tools]
+        : []
+
+  const skills =
+    Array.isArray(sessionConfig?.skills) && sessionConfig.skills.length > 0
+      ? [...sessionConfig.skills]
+      : tpl && tpl.skills.length > 0
+        ? [...tpl.skills]
+        : []
+
   const effective = {
     endpointId,
     runtime: sessionConfig?.runtime === 'acp' ? ('acp' as const) : ('native' as const),
     ...(sessionConfig?.acp ? { acp: sessionConfig.acp } : {}),
     provider,
     model,
-    systemPrompt:
-      typeof sessionConfig?.systemPrompt === 'string' ? sessionConfig.systemPrompt : defaultsView.systemPrompt,
-    agentMode: sessionConfig?.agentMode ?? defaultsView.agentMode,
-    extraTools: sessionConfig?.extraTools ? [...sessionConfig.extraTools] : [...defaultsView.extraTools],
+    systemPrompt,
+    agentMode,
+    templateId: requestedTemplateId,
+    templateMissing,
+    extraTools,
+    tools,
+    skills,
     ...(typeof sessionConfig?.maxSteps === 'number' && sessionConfig.maxSteps > 0
       ? { maxSteps: sessionConfig.maxSteps }
       : {}),

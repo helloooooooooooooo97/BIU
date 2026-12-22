@@ -1,12 +1,19 @@
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
+import { createBuiltinReadOnlyError, isBuiltinSkill } from './builtin-skills.ts'
 import type { SkillsService } from './index.ts'
 import type { SkillImportFile, SkillRecord } from './store.ts'
 
-function asRecord(skill: SkillRecord & { activationScope?: string }, withNotes = true, files: string[] = []): DbRecord {
+function asRecord(
+  skill: SkillRecord & { activationScope?: string; builtin?: boolean },
+  withNotes = true,
+  files: string[] = [],
+): DbRecord {
+  const builtin = skill.builtin === true || isBuiltinSkill(skill.id)
   return {
     id: skill.id,
     title: skill.name,
     description: skill.description,
+    builtin,
     enabled: skill.enabled,
     activationScope: skill.activationScope ?? (skill.enabled ? '仅自己 · 全部代理' : '停用'),
     source: skill.source,
@@ -62,6 +69,12 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
           description: '谁启用（停用/仅自己/空间默认）以及对哪些代理生效（全部/指定/仅手动）',
         },
         enabled: { type: 'boolean', label: '已启用', writable: true },
+        builtin: {
+          type: 'boolean',
+          label: '内置',
+          writable: false,
+          description: '内置只读技能，不可直接修改或删除。',
+        },
         source: {
           type: 'url',
           label: '来源',
@@ -157,6 +170,10 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         ...(patch.emoji !== undefined ? { emoji: patch.emoji } : {}),
       }
+      if (isBuiltinSkill(id)) {
+        if (skills.patchAsync) await skills.patchAsync(id, payload, options)
+        throw createBuiltinReadOnlyError(id, 'update')
+      }
       const next = skills.patchAsync
         ? await skills.patchAsync(id, payload, options)
         : skills.patch(id, payload, options)
@@ -165,6 +182,9 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
     },
     remove: async (query) => {
       const ids = query.ids ?? []
+      for (const id of ids) {
+        if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'delete')
+      }
       for (const id of ids) {
         if (skills.removeAsync) await skills.removeAsync(id)
         else skills.remove(id)
@@ -175,22 +195,29 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
       {
         id: 'enable',
         label: '启用',
-        when: { enabled: false },
+        when: { enabled: false, builtin: false },
         requiredAction: 'resource:read',
-        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, true) : skills.setEnabled(id, true)),
+        run: (id) => {
+          if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
+          return skills.setEnabledAsync ? skills.setEnabledAsync(id, true) : skills.setEnabled(id, true)
+        },
       },
       {
         id: 'disable',
         label: '停用',
-        when: { enabled: true },
+        when: { enabled: true, builtin: false },
         requiredAction: 'resource:read',
-        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, false) : skills.setEnabled(id, false)),
+        run: (id) => {
+          if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
+          return skills.setEnabledAsync ? skills.setEnabledAsync(id, false) : skills.setEnabled(id, false)
+        },
       },
       {
         id: 'delete',
         label: '删除',
         for: 'both',
         placement: ['row', 'detail'],
+        when: { builtin: false },
         tone: 'danger',
         requiredAction: 'resource:delete',
         description: '软删除：把这条技能放进回收站，列表不再显示。恢复走 /trash。',

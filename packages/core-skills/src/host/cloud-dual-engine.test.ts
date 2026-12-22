@@ -179,7 +179,7 @@ describe('core-skills dual-engine (desktop SQLite + cloud PostgreSQL 16 + BlobSt
       const editorRec = await readEditorDocRecordAsync(driver, '/skills', 'desktop-lint')
       assert.equal(editorRec.body, 'Desktop body')
       await skills.removeAsync('desktop-lint')
-      assert.equal((await skills.listAsync()).length, 0)
+      assert.equal((await skills.listAsync()).filter((s) => !s.builtin).length, 0)
     } finally {
       await dispose()
       await driver.close()
@@ -201,8 +201,8 @@ describe('core-skills dual-engine (desktop SQLite + cloud PostgreSQL 16 + BlobSt
     try {
       await runWithRequestWorkspace('ws-failclosed', () =>
         runWithAccount('acc-alice', async () => {
-          // Without BlobStorePort in cloud mode: reads return empty, writes reject, ZERO local disk writes
-          assert.deepEqual(await podNoBlob.skills.listAsync(), [])
+          // Without BlobStorePort in cloud mode: reads return no user skills, writes reject, ZERO local disk writes
+          assert.deepEqual((await podNoBlob.skills.listAsync()).filter((s) => !s.builtin), [])
           assert.equal(await podNoBlob.skills.recordOrNullAsync('any-skill'), null)
           await assert.rejects(
             () => podNoBlob.skills.createAsync({ id: 'no-disk', name: 'No Disk', description: 'fail closed' }),
@@ -296,7 +296,7 @@ describe('core-skills dual-engine (desktop SQLite + cloud PostgreSQL 16 + BlobSt
         // Pod B (separate stateless replica) reads, lists, toggles, and downloads files cleanly
         await runWithRequestWorkspace('ws-cloud-1', () =>
           runWithAccount('acc-alice', async () => {
-            const listed = await podB.skills.listAsync()
+            const listed = (await podB.skills.listAsync()).filter((s) => !s.builtin)
             assert.equal(listed.length, 1)
             assert.equal(listed[0]!.id, 'k8s-deploy')
             assert.equal(listed[0]!.enabled, true)
@@ -317,7 +317,7 @@ describe('core-skills dual-engine (desktop SQLite + cloud PostgreSQL 16 + BlobSt
             const rec = await podA.skills.recordOrNullAsync('k8s-deploy')
             assert.equal(rec?.enabled, false)
             await podA.skills.removeAsync('k8s-deploy')
-            assert.deepEqual(await podA.skills.listAsync(), [])
+            assert.deepEqual((await podA.skills.listAsync()).filter((s) => !s.builtin), [])
           }),
         )
 

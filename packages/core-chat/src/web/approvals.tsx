@@ -1,11 +1,24 @@
 import './chat-dock.css'
 import { apiFetch } from '@biu/web-client/api-client'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, memo, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  memo,
+  Fragment,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   ArrowDownIcon,
+  ArrowTopRightOnSquareIcon,
   BoltIcon,
+  CheckIcon,
   ClipboardDocumentListIcon,
   CommandLineIcon,
   ExclamationCircleIcon,
@@ -13,6 +26,8 @@ import {
   ChatBubbleLeftRightIcon,
   PauseIcon,
   PencilSquareIcon,
+  PlusIcon,
+  SparklesIcon,
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
@@ -29,6 +44,7 @@ import {
 import { SessionProjectPanel } from './project-panel.tsx'
 import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
+import { SaveTemplateDialog } from './save-template-dialog.tsx'
 import {
   getChatScrollAway,
   getChatScrollUnread,
@@ -82,11 +98,105 @@ const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { a
 })
 
 type AgentMode = 'minimal' | 'file' | 'plan' | 'standard'
-type DockAgentScopeMode = 'minimal' | 'file' | 'standard'
+
+interface AgentTemplateRecord {
+  id: string
+  title: string
+  emoji?: string
+  description?: string
+  builtin: boolean
+  baseMode: AgentMode
+  updatedAt?: number
+}
+
+const BUILTIN_PRIMARY_IDS = ['minimal', 'file', 'standard'] as const
+const BUILTIN_PRIMARY_RANK: Readonly<Record<string, number>> = {
+  minimal: 0,
+  file: 1,
+  standard: 2,
+}
+
+const FALLBACK_BUILTIN_TEMPLATES: readonly AgentTemplateRecord[] = [
+  { id: 'minimal', title: 'Minimal', builtin: true, baseMode: 'minimal' },
+  { id: 'file', title: 'Data', builtin: true, baseMode: 'file' },
+  { id: 'standard', title: 'Standard', builtin: true, baseMode: 'standard' },
+]
 
 function parseAgentMode(value: unknown): AgentMode {
   if (value === 'minimal' || value === 'file' || value === 'plan') return value
   return 'standard'
+}
+
+function normalizeTemplateRecord(raw: unknown): AgentTemplateRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const outer = raw as Record<string, unknown>
+  const rec =
+    outer.value && typeof outer.value === 'object' && !Array.isArray(outer.value)
+      ? (outer.value as Record<string, unknown>)
+      : outer
+  const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+  if (!id) return null
+  const builtin = Boolean(rec.builtin) || id === 'minimal' || id === 'file' || id === 'standard' || id === 'plan'
+  const baseMode = parseAgentMode(rec.baseMode ?? (builtin ? id : 'standard'))
+  const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : id
+  const emoji = typeof rec.emoji === 'string' && rec.emoji.trim() ? rec.emoji.trim() : undefined
+  const description =
+    typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined
+  const updatedAt = typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : undefined
+  return {
+    id,
+    title,
+    ...(emoji ? { emoji } : {}),
+    ...(description ? { description } : {}),
+    builtin,
+    baseMode,
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
+
+function mergeAndSortTemplates(fetched: readonly AgentTemplateRecord[]): AgentTemplateRecord[] {
+  const byId = new Map<string, AgentTemplateRecord>()
+  for (const fallback of FALLBACK_BUILTIN_TEMPLATES) {
+    byId.set(fallback.id, fallback)
+  }
+  for (const item of fetched) {
+    if (item.id === 'plan') continue
+    byId.set(item.id, item)
+  }
+  const primary: AgentTemplateRecord[] = []
+  for (const id of BUILTIN_PRIMARY_IDS) {
+    const item = byId.get(id)
+    if (item) primary.push(item)
+  }
+  const custom = [...byId.values()]
+    .filter((item) => !item.builtin && !(item.id in BUILTIN_PRIMARY_RANK) && item.id !== 'plan')
+    .sort((a, b) => {
+      const diff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+      return diff !== 0 ? diff : a.id.localeCompare(b.id)
+    })
+  return [...primary, ...custom]
+}
+
+interface DockIconMenuOption<T extends string> {
+  id: T
+  label: string
+  labelKey?: string
+  icon: ReactNode
+  hint?: string
+  dividerBefore?: boolean
+  onInspect?: () => void
+  inspectLabel?: string
+  inspectTip?: string
+  testId?: string
+  inspectTestId?: string
+}
+
+interface DockIconMenuFooterAction {
+  id: string
+  label: string
+  icon: ReactNode
+  onClick: () => void
+  testId?: string
 }
 
 /** 最新一条回复里，上下文（更早 turn）占发给模型的输入文字的比例（0..1）。 */
@@ -95,6 +205,10 @@ function DockIconMenu<T extends string>({
   value,
   fallbackCurrent,
   options,
+  footerActions,
+  wide,
+  showCheck,
+  triggerTestId,
   disabled,
   align = 'start',
   open,
@@ -105,7 +219,11 @@ function DockIconMenu<T extends string>({
   label: string
   value: string
   fallbackCurrent?: { label: string; labelKey?: string; icon: ReactNode }
-  options: { id: T; label: string; labelKey?: string; icon: ReactNode; hint?: string }[]
+  options: DockIconMenuOption<T>[]
+  footerActions?: DockIconMenuFooterAction[]
+  wide?: boolean
+  showCheck?: boolean
+  triggerTestId?: string
   disabled?: boolean
   align?: 'start' | 'end'
   open: boolean
@@ -125,6 +243,7 @@ function DockIconMenu<T extends string>({
         className={`dock-icon-btn${open ? ' is-active' : ''}`}
         aria-label={menuAria}
         data-dock-tip={menuAria}
+        data-testid={triggerTestId}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
@@ -134,65 +253,206 @@ function DockIconMenu<T extends string>({
       </button>
       {open ? (
         <HeadlessDismiss onDismiss={() => onOpenChange(false)} insideRef={wrapRef}>
-        <div className="dock-icon-menu" role="menu">
-          <div className="dock-icon-head">{label}</div>
-          {options.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className={`dock-icon-item${opt.id === value ? ' is-active' : ''}`}
-              role="menuitemradio"
-              aria-checked={opt.id === value}
-              onClick={() => {
-                onSelect(opt.id)
-                onOpenChange(false)
-              }}
-            >
-              <span className="dock-icon-item-label">
-                <span className="dock-icon-item-ico">{opt.icon}</span>
-                {resolveLabel(opt)}
-              </span>
-              <span className="dock-icon-item-end">
-                {opt.hint ? (
-                  <span
-                    className="dock-icon-hint"
-                    data-dock-tip={opt.hint}
-                    aria-label={opt.hint}
-                    onClick={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
+          <div className={`dock-icon-menu${wide ? ' is-wide' : ''}`} role="menu">
+            <div className="dock-icon-head">{label}</div>
+            {options.map((opt) => {
+              const isSelected = opt.id === value
+              const optLabel = resolveLabel(opt)
+              return (
+                <Fragment key={opt.id}>
+                  {opt.dividerBefore ? <div className="dock-icon-divider" role="separator" /> : null}
+                  {opt.onInspect ? (
+                    <div className={`dock-icon-row${isSelected ? ' is-active' : ''}`}>
+                      <button
+                        type="button"
+                        className={`dock-icon-item${isSelected ? ' is-active' : ''}`}
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        data-testid={opt.testId}
+                        onClick={() => {
+                          onSelect(opt.id)
+                          onOpenChange(false)
+                        }}
+                      >
+                        <span className="dock-icon-item-label">
+                          <span className="dock-icon-item-ico">{opt.icon}</span>
+                          <span className="dock-icon-item-text">{optLabel}</span>
+                        </span>
+                        {showCheck && isSelected ? (
+                          <span className="dock-icon-item-end">
+                            <CheckIcon className="size-3.5 dock-icon-check" aria-hidden />
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        className="dock-icon-hint is-clickable"
+                        data-dock-tip={opt.inspectTip ?? opt.hint}
+                        aria-label={opt.inspectLabel ?? opt.hint ?? optLabel}
+                        data-testid={opt.inspectTestId}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onOpenChange(false)
+                          opt.onInspect?.()
+                        }}
+                      >
+                        <ExclamationCircleIcon className="size-3.5" aria-hidden />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`dock-icon-item${isSelected ? ' is-active' : ''}`}
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      data-testid={opt.testId}
+                      onClick={() => {
+                        onSelect(opt.id)
+                        onOpenChange(false)
+                      }}
+                    >
+                      <span className="dock-icon-item-label">
+                        <span className="dock-icon-item-ico">{opt.icon}</span>
+                        <span className="dock-icon-item-text">{optLabel}</span>
+                      </span>
+                      <span className="dock-icon-item-end">
+                        {opt.hint ? (
+                          <span
+                            className="dock-icon-hint"
+                            data-dock-tip={opt.hint}
+                            aria-label={opt.hint}
+                            onClick={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                          >
+                            <ExclamationCircleIcon className="size-3.5" aria-hidden />
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  )}
+                </Fragment>
+              )
+            })}
+            {footerActions?.length ? (
+              <>
+                <div className="dock-icon-divider" role="separator" />
+                {footerActions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    className="dock-icon-item is-footer"
+                    role="menuitem"
+                    data-testid={action.testId}
+                    onClick={() => {
+                      onOpenChange(false)
+                      action.onClick()
+                    }}
                   >
-                    <ExclamationCircleIcon className="size-3.5" aria-hidden />
-                  </span>
-                ) : null}
-              </span>
-            </button>
-          ))}
-        </div>
+                    <span className="dock-icon-item-label">
+                      <span className="dock-icon-item-ico">{action.icon}</span>
+                      <span className="dock-icon-item-text">{action.label}</span>
+                    </span>
+                  </button>
+                ))}
+              </>
+            ) : null}
+          </div>
         </HeadlessDismiss>
       ) : null}
     </div>
   )
 }
 
-async function fetchAgentModeSafe(): Promise<AgentMode | null> {
+async function fetchTemplatesSafe(): Promise<AgentTemplateRecord[] | null> {
   try {
-    const data = await getChatConfig<{ agentMode?: string }>()
-    return data ? parseAgentMode(data.agentMode) : null
+    const res = await apiFetch('/api/db/list?path=/agent-templates&includeSchema=0')
+    if (!res.ok) return null
+    const data = (await res.json()) as { items?: unknown[] } | null
+    if (!data || !Array.isArray(data.items)) return null
+    const parsed = data.items
+      .map((item) => normalizeTemplateRecord(item))
+      .filter((item): item is AgentTemplateRecord => item !== null)
+    return mergeAndSortTemplates(parsed)
+  } catch {
+    return null
+  }
+}
+
+function isBuiltinTemplateId(id: string): boolean {
+  return id === 'minimal' || id === 'file' || id === 'standard' || id === 'plan'
+}
+
+async function fetchActiveTemplateSafe(
+  agentId: string | null,
+): Promise<{ templateId: string; agentMode: AgentMode } | null> {
+  if (agentId) {
+    try {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/inspector`)
+      if (res.ok) {
+        const data = (await res.json()) as {
+          agentMode?: string
+          templateId?: string | null
+          effective?: { agentMode?: string; templateId?: string | null }
+          config?: { agentMode?: string; templateId?: string | null }
+        } | null
+        if (data && typeof data === 'object') {
+          const rawMode = data.effective?.agentMode ?? data.config?.agentMode ?? data.agentMode
+          const rawTpl = data.templateId ?? data.effective?.templateId ?? data.config?.templateId
+          if (rawMode !== undefined || (typeof rawTpl === 'string' && rawTpl.trim())) {
+            const mode = parseAgentMode(rawMode)
+            const templateId = typeof rawTpl === 'string' && rawTpl.trim() ? rawTpl.trim() : mode
+            return { templateId, agentMode: mode }
+          }
+        }
+      }
+    } catch {
+      /* fallback to global chat config */
+    }
+  }
+  try {
+    const data = await getChatConfig<{ agentMode?: string; templateId?: string | null }>()
+    if (!data) return null
+    const mode = parseAgentMode(data.agentMode)
+    const templateId = typeof data.templateId === 'string' && data.templateId.trim() ? data.templateId.trim() : mode
+    return { templateId, agentMode: mode }
   } catch {
     /* host 未就绪 */
     return null
   }
 }
 
-async function postAgentMode(next: AgentMode): Promise<AgentMode | null> {
+async function postGlobalTemplate(
+  templateId: string,
+  baseMode: AgentMode,
+  includeTemplateId: boolean,
+): Promise<{ templateId: string; agentMode: AgentMode } | null> {
+  const payload = includeTemplateId
+    ? { templateId, agentMode: baseMode }
+    : { agentMode: baseMode }
   const res = await apiFetch('/api/chat/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ agentMode: next }),
+    body: JSON.stringify(payload),
   })
   if (!res.ok) return null
-  const data = (await res.json()) as { agentMode?: string }
-  return parseAgentMode(data.agentMode)
+  const data = (await res.json().catch(() => null)) as { agentMode?: string; templateId?: string | null } | null
+  const mode = parseAgentMode(data?.agentMode ?? baseMode)
+  const nextTpl = typeof data?.templateId === 'string' && data.templateId.trim() ? data.templateId.trim() : templateId
+  return { templateId: nextTpl, agentMode: mode }
+}
+
+async function patchSessionTemplate(
+  agentId: string,
+  templateId: string,
+  baseMode: AgentMode,
+): Promise<boolean> {
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/config`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ templateId, agentMode: baseMode, applyTemplateDefaults: true }),
+  })
+  return res.ok
 }
 
 export function ApprovalsRail(props: SlotProps) {
@@ -210,32 +470,188 @@ export function ApprovalsRail(props: SlotProps) {
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const overlayThread = useSyncExternalStore(subscribeOverlayThread, getOverlayThread, () => false)
   const [agentMode, setAgentMode] = useState<AgentMode>('standard')
+  const [activeTemplateId, setActiveTemplateId] = useState<string>('standard')
+  const [templates, setTemplates] = useState<AgentTemplateRecord[]>(() => [...FALLBACK_BUILTIN_TEMPLATES])
   const [modeBusy, setModeBusy] = useState(false)
   const [agentMenuOpen, setAgentMenuOpen] = useState(false)
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false)
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
+  const [saveDialogTarget, setSaveDialogTarget] = useState<{ agentId: string | null; defaultTitle?: string }>({
+    agentId: null,
+  })
   const agentMenuRef = useRef<HTMLDivElement>(null)
   const approvalMenuRef = useRef<HTMLDivElement>(null)
 
-  const refreshAgentMode = useCallback(async () => {
-    const next = await fetchAgentModeSafe()
-    if (next) setAgentMode(next)
+  const refreshTemplates = useCallback(async () => {
+    const next = await fetchTemplatesSafe()
+    if (next) setTemplates(next)
   }, [])
 
-  useEffect(() => {
-    void refreshAgentMode()
-  }, [refreshAgentMode])
+  const refreshActiveTemplate = useCallback(async () => {
+    const next = await fetchActiveTemplateSafe(agentId)
+    if (next) {
+      setAgentMode(next.agentMode)
+      setActiveTemplateId(next.templateId)
+    }
+  }, [agentId])
 
-  async function setMode(next: AgentMode) {
-    if (next === agentMode || modeBusy) return
+  useEffect(() => {
+    void refreshTemplates()
+  }, [refreshTemplates])
+
+  useEffect(() => {
+    void refreshActiveTemplate()
+  }, [refreshActiveTemplate])
+
+  useEffect(() => {
+    const offFsdb = onAppEvent('fsdb:change', (detail) => {
+      const path = detail?.path
+      if (!path || path === '/agent-templates' || path.startsWith('/agent-templates/')) {
+        void refreshTemplates()
+      }
+    })
+    const offConfig = onAppEvent('biu:chat-config-changed', () => {
+      void refreshTemplates()
+      void refreshActiveTemplate()
+    })
+    return () => {
+      offFsdb()
+      offConfig()
+    }
+  }, [refreshTemplates, refreshActiveTemplate])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onOpenSaveTemplate = (event: Event) => {
+      const detail = (event as CustomEvent<{ agentId?: string | null; defaultTitle?: string }>).detail
+      event.preventDefault()
+      setSaveDialogTarget({
+        agentId: detail?.agentId !== undefined ? detail.agentId : agentId,
+        defaultTitle: detail?.defaultTitle ?? activeSession?.title,
+      })
+      setSaveDialogOpen(true)
+    }
+    window.addEventListener('biu:open-save-template-dialog', onOpenSaveTemplate)
+    return () => window.removeEventListener('biu:open-save-template-dialog', onOpenSaveTemplate)
+  }, [agentId, activeSession?.title])
+
+  async function selectTemplate(tpl: AgentTemplateRecord) {
+    if (tpl.id === activeTemplateId || modeBusy) return
+    const includeTemplateId = !tpl.builtin || !isBuiltinTemplateId(activeTemplateId)
     setModeBusy(true)
     await runWithFinally(
       async () => {
-        const updated = await postAgentMode(next)
-        if (updated) setAgentMode(updated)
+        if (agentId) {
+          const [sessionOk, globalUpdated] = await Promise.all([
+            patchSessionTemplate(agentId, tpl.id, tpl.baseMode),
+            postGlobalTemplate(tpl.id, tpl.baseMode, includeTemplateId),
+          ])
+          if (sessionOk || globalUpdated) {
+            setActiveTemplateId(tpl.id)
+            setAgentMode(tpl.baseMode)
+            void sessionView?.refreshSessions?.({ refresh: true })
+          }
+          return
+        }
+        const updated = await postGlobalTemplate(tpl.id, tpl.baseMode, includeTemplateId)
+        if (updated) {
+          setActiveTemplateId(updated.templateId)
+          setAgentMode(updated.agentMode)
+        }
       },
       () => setModeBusy(false),
     )
   }
+
+  const templateMenuOptions = useMemo<DockIconMenuOption<string>[]>(() => {
+    const builtinMap: Record<string, { id: string; label: string; icon: ReactNode; hint: string }> = {
+      minimal: {
+        id: 'minimal',
+        label: t('agentMode.minimal'),
+        icon: <CommandLineIcon className="size-4" aria-hidden />,
+        hint: t('agentMode.minimalHint'),
+      },
+      file: {
+        id: 'file',
+        label: t('agentMode.file'),
+        icon: <CircleStackIcon className="size-4" aria-hidden />,
+        hint: t('agentMode.fileHint'),
+      },
+      standard: {
+        id: 'standard',
+        label: t('agentMode.standard'),
+        icon: <Squares2X2Icon className="size-4" aria-hidden />,
+        hint: t('agentMode.standardHint'),
+      },
+    }
+
+    let seenCustom = false
+    return templates.map((tpl) => {
+      const builtin = builtinMap[tpl.id]
+      const isCustom = !tpl.builtin && !builtin
+      const dividerBefore = isCustom && !seenCustom
+      if (isCustom) seenCustom = true
+      const label = builtin ? builtin.label : tpl.title || tpl.id
+      const baseHint = builtin
+        ? builtin.hint
+        : tpl.description || t('agentMode.customFallbackDesc')
+      const icon = builtin ? (
+        builtin.icon
+      ) : tpl.emoji ? (
+        <span className="dock-template-emoji" aria-hidden>
+          {tpl.emoji}
+        </span>
+      ) : (
+        <SparklesIcon className="size-4" aria-hidden />
+      )
+      return {
+        id: tpl.id,
+        label,
+        icon,
+        hint: baseHint,
+        dividerBefore,
+        testId: `agent-template-option-${tpl.id}`,
+        inspectTestId: `agent-template-inspect-${tpl.id}`,
+        inspectLabel: t('agentMode.inspectAria', { name: label }),
+        inspectTip: baseHint ? t('agentMode.inspectHint', { hint: baseHint }) : t('agentMode.inspectOnly'),
+        onInspect: () => {
+          emitAppEvent('biu:inspector-reveal', {
+            collection: '/agent-templates',
+            recordId: tpl.id,
+            unique: true,
+          })
+        },
+      }
+    })
+  }, [templates, t])
+
+  const templateFooterActions = useMemo<DockIconMenuFooterAction[]>(
+    () => [
+      {
+        id: 'save-as-template',
+        label: t('agentMode.saveAsTemplate'),
+        icon: <PlusIcon className="size-4" aria-hidden />,
+        testId: 'agent-mode-save-template',
+        onClick: () => {
+          setSaveDialogTarget({ agentId, defaultTitle: activeSession?.title })
+          setSaveDialogOpen(true)
+        },
+      },
+      {
+        id: 'manage-templates',
+        label: t('agentMode.manageAll'),
+        icon: <ArrowTopRightOnSquareIcon className="size-4" aria-hidden />,
+        testId: 'agent-mode-manage-templates',
+        onClick: () => {
+          emitAppEvent('biu:inspector-reveal', {
+            collection: '/agent-templates',
+            unique: true,
+          })
+        },
+      },
+    ],
+    [agentId, activeSession?.title, t],
+  )
 
   function handleOpenInTerminal() {
     const cwd = activeSession?.project?.path?.trim() || undefined
@@ -349,11 +765,14 @@ export function ApprovalsRail(props: SlotProps) {
               <ChatBubbleLeftRightIcon className="size-4" aria-hidden />
             </button>
           ) : null}
-          <DockIconMenu<DockAgentScopeMode>
+          <DockIconMenu<string>
             label={t('agentMode.label')}
-            value={agentMode}
+            value={activeTemplateId}
+            triggerTestId="agent-mode-trigger"
+            wide
+            showCheck
             fallbackCurrent={
-              agentMode === 'plan'
+              agentMode === 'plan' || activeTemplateId === 'plan'
                 ? {
                     label: t('agentMode.plan'),
                     icon: <ClipboardDocumentListIcon className="size-4" aria-hidden />,
@@ -368,31 +787,17 @@ export function ApprovalsRail(props: SlotProps) {
               setAgentMenuOpen(next)
               if (next) setApprovalMenuOpen(false)
             }}
-            onSelect={(mode) => void setMode(mode)}
-            options={[
-              {
-                id: 'minimal',
-                label: t('agentMode.minimal'),
-                icon: <CommandLineIcon className="size-4" aria-hidden />,
-                hint: t('agentMode.minimalHint'),
-              },
-              {
-                id: 'file',
-                label: t('agentMode.file'),
-                icon: <CircleStackIcon className="size-4" aria-hidden />,
-                hint: t('agentMode.fileHint'),
-              },
-              {
-                id: 'standard',
-                label: t('agentMode.standard'),
-                icon: <Squares2X2Icon className="size-4" aria-hidden />,
-                hint: t('agentMode.standardHint'),
-              },
-            ]}
+            onSelect={(id) => {
+              const target = templates.find((item) => item.id === id)
+              if (target) void selectTemplate(target)
+            }}
+            options={templateMenuOptions}
+            footerActions={templateFooterActions}
           />
           <DockIconMenu
             label={t('approvalMode.label')}
             value={approvalMode === 'hold' || approvalMode === 'accept-edits' ? approvalMode : 'auto'}
+            triggerTestId="approval-mode-trigger"
             align="end"
             open={approvalMenuOpen}
             wrapRef={approvalMenuRef}
@@ -424,6 +829,16 @@ export function ApprovalsRail(props: SlotProps) {
           />
         </div>
       </div>
+
+      <SaveTemplateDialog
+        open={saveDialogOpen}
+        agentId={saveDialogTarget.agentId}
+        defaultTitle={saveDialogTarget.defaultTitle}
+        onClose={() => setSaveDialogOpen(false)}
+        onSaved={() => {
+          void refreshTemplates()
+        }}
+      />
     </div>
   )
 }

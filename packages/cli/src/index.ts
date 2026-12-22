@@ -9,6 +9,7 @@ import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
 import { cmdHook } from './commands/hook.ts'
+import { cmdSend, cmdSpawn } from './commands/orchestrate.ts'
 import { cmdDoctor, cmdLogin, cmdLogout, cmdNotify, cmdProfiles, cmdUse } from './commands/system.ts'
 
 export function cliVersion(): string {
@@ -33,6 +34,12 @@ Agent plane
   attach [agentId]                 interactive session over /ws (/help lists /status /compact /model /switch …)
   resume [query|agentId]           pick a recent agent with an interactive fuzzy picker and attach
                                    (aliases: r, --resume / -r; Esc cancels)
+  send <agentId> [prompt]          send a message to an agent (async by default; --wait, --file, --stdin, --json)
+  spawn <title> [options]          create and optionally dispatch a new agent
+      --worktree <branch> [--base <ref>] | --race <topic>/<variant> | --cwd <path>
+      -m, --model <preset[:submodel]|model>  --acp-option <k=v>...  --template <id>
+      --depends-on <id>...  --handoff-mode manual|auto  --pipeline-title <title>
+      --prompt <text> | --file <file> | --stdin  --send-now  --wait
   -p, --print [prompt]             headless prompt
       -a, --agent <id>             target agent (default: create a new BIU agent)
       -c, --continue               reuse the most recently active agent
@@ -107,6 +114,8 @@ const KNOWN_COMMANDS = new Set([
   'agents',
   'attach',
   'resume',
+  'send',
+  'spawn',
   'acp',
   'login',
   'logout',
@@ -201,6 +210,10 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
         return await cmdAttach(ctx, args.positionals[1], { version: cliVersion() })
       case 'resume':
         return await cmdResume(ctx, args.positionals.slice(1).join(' '), { version: cliVersion() })
+      case 'send':
+        return await cmdSend(ctx)
+      case 'spawn':
+        return await cmdSpawn(ctx)
       case 'acp':
         return await cmdAcp(ctx, cliVersion())
       case 'login':

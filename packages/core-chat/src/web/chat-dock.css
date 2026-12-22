@@ -268,10 +268,54 @@ html.dark .chat-config-banner-action {
   right: 0;
 }
 
+.dock-icon-menu.is-wide {
+  min-width: 224px;
+  max-width: 280px;
+}
+
 .dock-icon-head {
+  padding: 0 4px 2px;
   font-size: 10.5px;
   font-weight: var(--biu-font-weight-semibold);
   color: var(--biu-color-text-subtle);
+}
+
+.dock-icon-divider {
+  height: var(--biu-stroke-width);
+  margin: 3px 2px;
+  background: var(--biu-color-border);
+}
+
+.dock-icon-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+  transition: background-color 0.12s ease;
+}
+
+.dock-icon-row:hover,
+.dock-icon-row.is-active {
+  background: var(--biu-color-bg-hover);
+}
+
+.dock-icon-row .dock-icon-item {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+}
+
+.dock-icon-row:hover .dock-icon-item,
+.dock-icon-row.is-active .dock-icon-item {
+  background: transparent;
+  color: var(--biu-color-text);
+}
+
+.dock-icon-row:hover .dock-icon-item-ico,
+.dock-icon-row:hover .dock-icon-item-ico svg,
+.dock-icon-row.is-active .dock-icon-item-ico,
+.dock-icon-row.is-active .dock-icon-item-ico svg {
+  color: var(--biu-color-icon-active);
 }
 
 .dock-icon-item {
@@ -297,6 +341,16 @@ html.dark .chat-config-banner-action {
   color: var(--biu-color-text);
 }
 
+.dock-icon-item.is-footer {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--biu-color-text-muted);
+}
+
+.dock-icon-item.is-footer:hover {
+  color: var(--biu-color-text);
+}
+
 .dock-icon-item-ico,
 .dock-icon-item-ico svg {
   color: var(--biu-color-icon);
@@ -315,10 +369,34 @@ html.dark .chat-config-banner-action {
   align-items: center;
 }
 
+.dock-icon-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dock-icon-item-ico {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: center;
   margin-right: 6px;
+}
+
+.dock-template-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.dock-icon-check {
+  flex: none;
+  color: var(--biu-color-emphasis);
 }
 
 .dock-icon-item-end {
@@ -332,6 +410,7 @@ html.dark .chat-config-banner-action {
 .dock-icon-hint {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   color: var(--biu-color-text-subtle);
   cursor: help;
 }
@@ -340,12 +419,262 @@ html.dark .chat-config-banner-action {
   color: var(--biu-color-text);
 }
 
+.dock-icon-hint.is-clickable {
+  flex: none;
+  margin-right: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--biu-color-text-subtle);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.dock-icon-hint.is-clickable:hover,
+.dock-icon-hint.is-clickable:focus-visible {
+  background: color-mix(in srgb, var(--biu-color-text) 9%, transparent);
+  color: var(--biu-color-text);
+  outline: none;
+}
+
 .dock-icon-hint::after {
   width: 220px;
   white-space: normal;
   text-align: left;
   font-weight: var(--biu-font-weight-medium);
   line-height: 1.45;
+}
+
+/* Save as Template dialog */
+.tpl-save-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(86vh, 620px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--biu-radius-xl);
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  box-shadow: var(--biu-shadow-lg);
+}
+
+.tpl-save-head-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tpl-save-subtitle {
+  margin: 0;
+  font-size: var(--biu-font-size-2);
+  color: var(--biu-color-text-subtle);
+  line-height: 1.4;
+}
+
+.tpl-save-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+
+.tpl-save-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.tpl-save-field {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tpl-save-emoji-field {
+  flex: 0 0 64px;
+}
+
+.tpl-save-label {
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-muted);
+}
+
+.tpl-save-input {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  border-radius: var(--biu-radius-md);
+  background: var(--biu-color-bg-input);
+  color: var(--biu-color-text);
+  font: inherit;
+  font-size: var(--biu-font-size-3);
+  padding: 0 10px;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.tpl-save-input.is-emoji {
+  text-align: center;
+  padding: 0 6px;
+}
+
+.tpl-save-input::placeholder {
+  color: var(--biu-color-text-placeholder);
+}
+
+.tpl-save-input:focus-visible {
+  border-color: var(--biu-color-emphasis);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--biu-color-emphasis) 22%, transparent);
+}
+
+.tpl-save-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: var(--biu-radius-md);
+  background: var(--biu-color-bg-subtle);
+  cursor: pointer;
+}
+
+.tpl-save-check input[type='checkbox'] {
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--biu-color-emphasis);
+  cursor: pointer;
+}
+
+.tpl-save-check-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tpl-save-check-title {
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+  line-height: 1.4;
+}
+
+.tpl-save-check-hint {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  line-height: 1.4;
+}
+
+.tpl-save-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: var(--biu-radius-md);
+  background: var(--biu-color-bg-subtle);
+}
+
+.tpl-save-preview-head {
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text-subtle);
+}
+
+.tpl-save-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.tpl-save-preview-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--biu-font-size-2);
+}
+
+.tpl-save-preview-item.is-wide {
+  grid-column: 1 / -1;
+}
+
+.tpl-save-preview-key {
+  flex: none;
+  color: var(--biu-color-text-subtle);
+}
+
+.tpl-save-preview-val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.tpl-save-error {
+  padding: 8px 10px;
+  border: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-danger) 30%, transparent);
+  border-radius: var(--biu-radius-md);
+  background: color-mix(in srgb, var(--biu-color-danger) 10%, transparent);
+  color: var(--biu-color-danger);
+  font-size: var(--biu-font-size-2);
+}
+
+.tpl-save-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  background: var(--biu-color-bg-subtle);
+}
+
+.tpl-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  border-radius: var(--biu-radius-md);
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  font: inherit;
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.tpl-save-btn:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+}
+
+.tpl-save-btn.is-primary {
+  border-color: var(--biu-color-text);
+  background: var(--biu-color-text);
+  color: var(--biu-color-bg);
+}
+
+.tpl-save-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.tpl-save-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .dock-approval-hint {

@@ -41,6 +41,7 @@ import {
   type SessionSummary,
 } from '@biu/types/session'
 import { buildAcpConfigFromPreset, inferAcpPreset } from './acp/presets.ts'
+import { assertCanSendToAgent, assertCanSpawnChildAgent } from './acp/lineage.ts'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 import { findEvent, projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
@@ -48,6 +49,7 @@ import { sqlRowToSessionSummary, type SqlSessionSummaryRow } from './session-sum
 import { currentAgentId } from './session-scope.ts'
 import {
   currentAgentCallChain,
+  currentAgentTokenContext,
   currentPromptLocale,
   normalizePromptLocale,
   runWithAgentCallChain,
@@ -531,6 +533,7 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     provider: row.config?.provider ?? '',
     systemPrompt: row.config?.systemPrompt ?? '',
     agentMode: row.config?.agentMode ?? '',
+    templateId: row.config?.templateId ?? '',
     extraTools: Array.isArray(row.config?.extraTools) ? row.config.extraTools.map(String) : [],
     autoCompactInputTokens: row.config?.autoCompactInputTokens ?? 0,
     maxSteps: row.config?.maxSteps ?? 0,
@@ -800,6 +803,10 @@ export async function queryAgentsListPageAsync(
         addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'agentMode')} = ?`, rawVal)
         continue
       }
+      if (key === 'templateId' && typeof rawVal === 'string') {
+        addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'templateId')} = ?`, rawVal)
+        continue
+      }
       if (key === 'projectPath' && typeof rawVal === 'string') {
         addWhere(`COALESCE(${jsonFieldTextSql(dialect, 'a.project_json', 'path')}, '') = ?`, rawVal)
         continue
@@ -978,6 +985,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         provider: { type: 'select', label: '服务商', enum: ['deepseek', 'openai', 'anthropic'], writable: true },
         systemPrompt: { type: 'string', label: '系统提示', writable: true },
         agentMode: { type: 'select', label: '模式', enum: ['standard', 'file', 'minimal'], writable: true },
+        templateId: { type: 'string', label: '模板', writable: true },
         extraTools: { type: 'multi-select', label: '额外工具', writable: true },
         autoCompactInputTokens: { type: 'number', label: '自动压缩上限', writable: true },
         maxSteps: { type: 'number', label: '单回合最大步数', writable: true },
@@ -1026,6 +1034,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               'provider',
               'model',
               'agentMode',
+              'templateId',
               'projectPath',
               'eventCount',
             ].includes(key)
@@ -1061,6 +1070,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (key === 'provider' && (item.config?.provider ?? '') !== String(val)) return false
             if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
             if (key === 'agentMode' && (item.config?.agentMode ?? '') !== String(val)) return false
+            if (key === 'templateId' && (item.config?.templateId ?? '') !== String(val)) return false
             if (key === 'projectPath' && (item.project?.path ?? '') !== String(val)) return false
             if (key === 'eventCount' && Number(item.eventCount) !== Number(val)) return false
           }
@@ -1236,6 +1246,9 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       if (typeof patch.systemPrompt === 'string') config.systemPrompt = patch.systemPrompt
       if (patch.agentMode === 'minimal' || patch.agentMode === 'file' || patch.agentMode === 'plan') config.agentMode = patch.agentMode
       if (patch.agentMode === 'standard' || patch.agentMode === 'create') config.agentMode = 'standard'
+      if ('templateId' in patch) {
+        config.templateId = typeof patch.templateId === 'string' ? patch.templateId.trim().slice(0, 128) : ''
+      }
       if (Array.isArray(patch.extraTools)) config.extraTools = patch.extraTools.map((item) => String(item))
       if ('autoCompactInputTokens' in patch) {
         const n = Number(patch.autoCompactInputTokens)
@@ -1294,6 +1307,37 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     create: sessions.create
       ? async (rows) => {
+          const callerTokenCtx = currentAgentTokenContext()
+          const callerAgentId = callerTokenCtx?.callerAgentId ?? currentAgentId()
+          let callerSpawnDepth: number | undefined = callerTokenCtx?.spawnDepth
+          let activeChildCount: number | undefined
+          if (callerTokenCtx || callerAgentId) {
+            if (callerSpawnDepth === undefined && callerAgentId) {
+              const callerSummary = sessions.peekSummaryAsync
+                ? await sessions.peekSummaryAsync(callerAgentId)
+                : sessions.peekSummary?.(callerAgentId)
+              callerSpawnDepth = callerSummary?.config?.spawnDepth ?? 0
+            }
+            if (callerAgentId) {
+              const allSummaries = await sessions.listSummaries()
+              let active = 0
+              for (const row of allSummaries) {
+                if (row.config?.spawnedBy !== callerAgentId) continue
+                const snap = sessions.getAgentState?.(row.id, { config: row.config })
+                const isActive = snap
+                  ? isAgentStateActive(snap.state)
+                  : Boolean(sessions.isBusy?.(row.id)) || Number(sessions.waitingApprovals?.(row.id) ?? 0) > 0
+                if (isActive) active += 1
+              }
+              activeChildCount = active
+            }
+          }
+          const lineage = assertCanSpawnChildAgent({
+            callerTokenCtx,
+            callerAgentId,
+            callerSpawnDepth,
+            activeChildCount,
+          })
           const out = []
           for (const fields of rows) {
             const acpModelPatch = parseAcpModelPatch(fields)
@@ -1306,6 +1350,22 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               acpConfigOptionsPatch.kind === 'merge' &&
               Object.keys(acpConfigOptionsPatch.set).length > 0
             const initConfig: SessionConfig = {}
+            if (lineage.spawnedBy) initConfig.spawnedBy = lineage.spawnedBy
+            if (typeof lineage.spawnDepth === 'number') initConfig.spawnDepth = lineage.spawnDepth
+            if (typeof fields.templateId === 'string' && fields.templateId.trim()) {
+              initConfig.templateId = fields.templateId.trim().slice(0, 128)
+            }
+            if (typeof fields.systemPrompt === 'string' && fields.systemPrompt.trim()) {
+              initConfig.systemPrompt = fields.systemPrompt
+            }
+            if (fields.agentMode === 'minimal' || fields.agentMode === 'file' || fields.agentMode === 'plan') {
+              initConfig.agentMode = fields.agentMode
+            } else if (fields.agentMode === 'standard' || fields.agentMode === 'create') {
+              initConfig.agentMode = 'standard'
+            }
+            if (Array.isArray(fields.extraTools)) {
+              initConfig.extraTools = fields.extraTools.map((item) => String(item))
+            }
             if (fields.runtime === 'acp' || fields.runtime === 'native') {
               initConfig.runtime = fields.runtime
             }
@@ -1481,27 +1541,20 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (!sessions.sendMessage) throw new Error('session send unavailable')
           const text = String(args?.text ?? '').trim()
           if (!text) throw new Error('args.text is required')
-          const callerId = currentAgentId()
-          if (callerId && callerId === id) {
-            throw new Error('cannot send message to self')
-          }
+          const callerTokenCtx = currentAgentTokenContext()
+          const callerId = callerTokenCtx?.callerAgentId ?? currentAgentId()
           const outerChain = currentAgentCallChain()
-          const baseChain = outerChain?.chain?.length
-            ? [...outerChain.chain]
-            : callerId
-              ? [callerId]
-              : []
-          if (baseChain.includes(id)) {
-            throw new Error(`检测到代理互发死循环（调用链：${[...baseChain, id].join(' → ')}），已拒绝发送`)
-          }
-          const maxHops = agentMaxHops()
-          if (baseChain.length > maxHops) {
-            throw new Error(`代理互发链长度已达上限（最多 ${maxHops} 跳），已拒绝继续转发`)
-          }
+          const { nextChain: nextChainEntries } = assertCanSendToAgent({
+            targetAgentId: id,
+            callerTokenCtx,
+            callerAgentId: callerId,
+            callChain: outerChain?.chain,
+            maxHops: agentMaxHops(),
+          })
           await sessions.require?.(id)
           const wait = args?.wait !== false
           const sender: MessageSender | undefined = callerId ? { type: 'session', agentId: callerId } : undefined
-          const nextChain: AgentCallChain = { chain: [...baseChain, id] }
+          const nextChain: AgentCallChain = { chain: nextChainEntries }
           const invoke = () =>
             runWithAgentCallChain(nextChain, () =>
               sessions.sendMessage!(id, text, { wait, ...(sender ? { sender } : {}) }),

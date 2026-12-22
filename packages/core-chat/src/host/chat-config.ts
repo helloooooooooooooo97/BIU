@@ -85,6 +85,8 @@ export interface ChatConfig {
   model: string
   systemPrompt: string
   agentMode: AgentToolMode
+  /** 全局默认引用的 /agent-templates 模板 ID（未设时等价于 agentMode）。 */
+  templateId?: string
   /** 极简模式下常驻额外工具（不含 minimal 底座与 live 调度工具） */
   extraTools: string[]
   /** 当前模型的思考开关；能思考的模型默认 enabled（对齐上游）。 */
@@ -118,6 +120,7 @@ export type ChatConfigPatch = Partial<{
   baseUrl: string
   systemPrompt: string
   agentMode: AgentToolMode
+  templateId: string | null
   extraTools: string[]
   thinking: ThinkingMode
   reasoningEffort: ReasoningEffort
@@ -446,6 +449,7 @@ export function persistedChatConfig(config: ChatConfig, encryptAtRest = getRunti
     model: config.model,
     systemPrompt: config.systemPrompt,
     agentMode: config.agentMode,
+    ...(config.templateId ? { templateId: config.templateId } : {}),
     extraTools: config.extraTools,
     thinking: config.thinking,
     reasoningEffort: config.reasoningEffort,
@@ -681,6 +685,10 @@ export function mergePersisted(base: ChatConfig, saved: Partial<ChatConfig> | nu
   const defaultRuntime: SessionRuntime | undefined =
     saved.defaultRuntime === 'acp' || saved.defaultRuntime === 'native' ? saved.defaultRuntime : undefined
   const defaultAcp = stripAcpRemoteSessionId(saved.defaultAcp)
+  const templateId =
+    typeof saved.templateId === 'string' && saved.templateId.trim()
+      ? saved.templateId.trim().slice(0, 128)
+      : undefined
 
   const next: ChatConfig = {
     endpointId,
@@ -695,6 +703,7 @@ export function mergePersisted(base: ChatConfig, saved: Partial<ChatConfig> | nu
     model: !process.env.CHAT_MODEL && typeof saved.model === 'string' && saved.model.trim() ? saved.model.trim() : base.model,
     systemPrompt: typeof saved.systemPrompt === 'string' ? saved.systemPrompt : base.systemPrompt,
     agentMode: parseAgentMode(saved.agentMode, base.agentMode),
+    ...(templateId ? { templateId } : {}),
     extraTools: Array.isArray(saved.extraTools)
       ? [...new Set(saved.extraTools.map((name) => String(name).trim()).filter(Boolean))]
       : base.extraTools,
@@ -941,6 +950,20 @@ export function applyChatConfigPatch(config: ChatConfig, next: ChatConfigPatch):
   if (typeof next.removeCustomModel === 'string' && next.removeCustomModel.trim()) {
     const id = next.removeCustomModel.trim()
     config.customModels = config.customModels.filter((m) => m.id !== id)
+  }
+  if ('templateId' in next) {
+    if (next.templateId === null || !String(next.templateId ?? '').trim()) {
+      delete config.templateId
+    } else {
+      const tid = String(next.templateId).trim().slice(0, 128)
+      config.templateId = tid
+      if (isAgentToolMode(tid) && !isAgentToolMode(next.agentMode)) {
+        config.agentMode = tid
+      }
+    }
+  } else if (isAgentToolMode(next.agentMode)) {
+    config.agentMode = next.agentMode
+    config.templateId = next.agentMode
   }
   if (isAgentToolMode(next.agentMode)) config.agentMode = next.agentMode
   if (Array.isArray(next.extraTools)) {
