@@ -354,7 +354,7 @@ describe('useThreadScroll integration', () => {
 })
 
 describe('ApprovalsRail scroll-to-bottom button', () => {
-  it('places the button immediately before the right-side mode buttons, toggles visibility & streaming dot, and invokes handler', () => {
+  it('places the button immediately before the right-side mode buttons, toggles visibility & accent arrow, and invokes handler', () => {
     const sessionView = makeSessionView({ agentId: 's-1' })
     const handler = vi.fn()
     registerChatScrollToBottom(handler)
@@ -373,6 +373,7 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
     expect(btn.closest('.chat-dock-toolbar-start')).toBeNull()
     expect(btn.classList.contains('dock-icon-btn')).toBe(true)
     expect(btn.classList.contains('is-visible')).toBe(false)
+    expect(btn.classList.contains('is-streaming')).toBe(false)
     expect(btn.getAttribute('aria-hidden')).toBe('true')
     expect(btn.getAttribute('tabindex')).toBe('-1')
     expect(btn.getAttribute('aria-label')).toBe(zhCN['dock.scrollToBottom'])
@@ -386,16 +387,16 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
     expect(siblings[1]?.classList.contains('dock-icon-wrap')).toBe(true)
     expect(siblings[2]?.classList.contains('dock-icon-wrap')).toBe(true)
 
-    // Scroll away while idle: visible without dot
+    // Scroll away while idle: visible with default icon color
     act(() => {
       setChatScrollAway(true)
     })
     expect(btn.classList.contains('is-visible')).toBe(true)
+    expect(btn.classList.contains('is-streaming')).toBe(false)
     expect(btn.getAttribute('aria-hidden')).toBe('false')
     expect(btn.getAttribute('tabindex')).toBe('0')
-    expect(screen.queryByTestId('chat-scroll-bottom-dot')).toBeNull()
 
-    // Agent becomes active while away: subtle dot appears
+    // Agent becomes active while away: arrow switches to accent color (no dot DOM)
     act(() => {
       applyHostAgentState({
         agentId: 's-1',
@@ -405,28 +406,32 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
         updatedAt: Date.now(),
       })
     })
-    expect(screen.getByTestId('chat-scroll-bottom-dot')).toBeTruthy()
+    expect(btn.classList.contains('is-streaming')).toBe(true)
+    expect(screen.queryByTestId('chat-scroll-bottom-dot')).toBeNull()
 
     // Clicking calls the registered scroll-to-bottom handler
     fireEvent.click(btn)
     expect(handler).toHaveBeenCalledTimes(1)
 
-    // Back at bottom: dot & button hide
+    // Back at bottom: streaming accent & button hide
     act(() => {
       setChatScrollAway(false)
     })
     expect(btn.classList.contains('is-visible')).toBe(false)
-    expect(screen.queryByTestId('chat-scroll-bottom-dot')).toBeNull()
+    expect(btn.classList.contains('is-streaming')).toBe(false)
   })
 
-  it('defines non-layout-shifting transition and reduced-motion rules in chat-dock.css', () => {
+  it('defines non-layout-shifting transition, accent arrow, and reduced-motion rules in chat-dock.css', () => {
     const css = readFileSync(resolve(import.meta.dirname, './chat-dock.css'), 'utf8')
     expect(css).toMatch(/\.dock-scroll-bottom-btn\s*\{[^}]*opacity:\s*0/s)
     expect(css).toMatch(/\.dock-scroll-bottom-btn\s*\{[^}]*visibility:\s*hidden/s)
     expect(css).toMatch(/\.dock-scroll-bottom-btn\s*\{[^}]*pointer-events:\s*none/s)
     expect(css).toMatch(/\.dock-scroll-bottom-btn\.is-visible\s*\{[^}]*opacity:\s*1/s)
     expect(css).toMatch(/\.dock-scroll-bottom-btn\.is-visible\s*\{[^}]*pointer-events:\s*auto/s)
-    expect(css).toMatch(/\.dock-scroll-bottom-dot\s*\{[^}]*background:\s*var\(--biu-color-icon-dot\)/s)
+    expect(css).not.toMatch(/\.dock-scroll-bottom-dot/)
+    expect(css).toMatch(
+      /\.dock-scroll-bottom-btn\.is-streaming,\s*\.dock-scroll-bottom-btn\.is-streaming:hover:not\(:disabled\)\s*\{[^}]*color:\s*var\(--biu-color-accent,\s*var\(--biu-color-emphasis\)\)/s,
+    )
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.dock-scroll-bottom-btn\s*\{\s*transition:\s*none/s)
   })
 })
