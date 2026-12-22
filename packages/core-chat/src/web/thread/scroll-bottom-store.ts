@@ -26,6 +26,26 @@ export function scrollElementToBottom(el: HTMLElement, behavior: ScrollBehavior)
 let chatScrollAway = false
 const chatScrollAwayListeners = new Set<() => void>()
 
+let chatScrollUnread = false
+const chatScrollUnreadListeners = new Set<() => void>()
+
+export function getChatScrollUnread(): boolean {
+  return chatScrollUnread
+}
+
+export function subscribeChatScrollUnread(listener: () => void): () => void {
+  chatScrollUnreadListeners.add(listener)
+  return () => {
+    chatScrollUnreadListeners.delete(listener)
+  }
+}
+
+export function setChatScrollUnread(next: boolean): void {
+  if (chatScrollUnread === next) return
+  chatScrollUnread = next
+  for (const listener of chatScrollUnreadListeners) listener()
+}
+
 export function getChatScrollAway(): boolean {
   return chatScrollAway
 }
@@ -38,6 +58,7 @@ export function subscribeChatScrollAway(listener: () => void): () => void {
 }
 
 export function setChatScrollAway(next: boolean): void {
+  if (!next) setChatScrollUnread(false)
   if (chatScrollAway === next) return
   chatScrollAway = next
   for (const listener of chatScrollAwayListeners) listener()
@@ -70,5 +91,7 @@ export function requestChatScrollToBottom(): boolean {
 export function resetChatScrollBottomForTests(): void {
   activeScrollHandler = null
   setChatScrollAway(false)
+  setChatScrollUnread(false)
   chatScrollAwayListeners.clear()
+  chatScrollUnreadListeners.clear()
 }

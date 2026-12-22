@@ -237,7 +237,7 @@ html.dark .chat-config-banner-action {
 
 .dock-scroll-bottom-btn.is-streaming,
 .dock-scroll-bottom-btn.is-streaming:hover:not(:disabled) {
-  color: var(--biu-color-accent, var(--biu-color-emphasis));
+  color: var(--biu-color-emphasis);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -29,19 +29,41 @@ import {
 import { SessionProjectPanel } from './project-panel.tsx'
 import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
-import { getChatScrollAway, requestChatScrollToBottom, subscribeChatScrollAway } from './thread/scroll-bottom-store.ts'
+import {
+  getChatScrollAway,
+  getChatScrollUnread,
+  requestChatScrollToBottom,
+  setChatScrollUnread,
+  subscribeChatScrollAway,
+  subscribeChatScrollUnread,
+} from './thread/scroll-bottom-store.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
 const ScrollToBottomButton = memo(function ScrollToBottomButton({ agentId }: { agentId: string | null }) {
   const t = useT(CHAT_I18N_NS)
   const away = useSyncExternalStore(subscribeChatScrollAway, getChatScrollAway, () => false)
+  const unread = useSyncExternalStore(subscribeChatScrollUnread, getChatScrollUnread, () => false)
   const busy = useSyncExternalStore(
     subscribeAgentStatuses,
     () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
     () => false,
   )
-  const hasNewContent = away && busy
+  const review = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => Boolean(agentId && getAgentStatusesSnapshot().get(agentId)?.state === 'review'),
+    () => false,
+  )
+  const prevAgentIdRef = useRef(agentId)
+  useEffect(() => {
+    if (prevAgentIdRef.current === agentId) return
+    prevAgentIdRef.current = agentId
+    setChatScrollUnread(false)
+  }, [agentId])
+  useEffect(() => {
+    if (away && busy) setChatScrollUnread(true)
+  }, [away, busy])
+  const hasNewContent = away && (busy || review || unread)
   const label = t('dock.scrollToBottom')
   return (
     <button
