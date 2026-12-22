@@ -159,6 +159,7 @@ export interface BiuEventMap {
 
   // Agent, channel & chat
   'biu:open-agent': { agentId: string; keepUrl?: boolean }
+  'biu:open-agent-config': { agentId: string }
   'biu:open-channel': { channelId: string; keepUrl?: boolean }
   'biu:agent-missing': { agentId: string }
   'biu:agent-reviewed': { agentId: string }

@@ -178,6 +178,8 @@ export type SessionConfigDialogProps = {
   onClose: () => void
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
+  /** Optional target agent id; defaults to the active session agentId when omitted. */
+  agentId?: string | null
   capabilitiesSection?: ReactNode
   onSaveAsTemplate?: (agentId: string) => void
 }
@@ -251,15 +253,17 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   onClose,
   useSessionView,
   sessionView,
+  agentId: agentIdProp,
   capabilitiesSection,
   onSaveAsTemplate,
 }: SessionConfigDialogProps) {
   const locale = useLocale()
   const t = useT(SESSION_VIEW_I18N_NS)
   const headingId = useId()
-  const agentId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.agentId)
+  const activeAgentId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.agentId)
+  const agentId = agentIdProp !== undefined ? agentIdProp : activeAgentId
   const activeSession = useSessionViewValue(sessionView ?? useSessionView, (state) =>
-    state.agentId ? state.sessions.find((item) => item.id === state.agentId) ?? null : null,
+    agentId ? state.sessions.find((item) => item.id === agentId) ?? null : null,
   )
   const [activeTab, setActiveTab] = useState<AgentSettingsTab>('general')
   const [toolQuery, setToolQuery] = useState('')
@@ -280,13 +284,31 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const compactFocusedRef = useRef(false)
   const acpCommandFocusedRef = useRef(false)
   const refreshInFlightRef = useRef(false)
+  const refreshAgentRef = useRef<string | null>(agentId)
+
+  useEffect(() => {
+    refreshAgentRef.current = agentId
+    refreshInFlightRef.current = false
+    setData(null)
+    setError('')
+    setTitleDraft('')
+    setPromptDraft('')
+    setCompactDraft('')
+    setAcpCommandDraft('')
+    setAcpProbeResult(null)
+  }, [agentId, open])
 
   const refresh = useCallback(async () => {
     if (!agentId || !open) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (refreshInFlightRef.current) return
     refreshInFlightRef.current = true
-    const result = await fetchSessionInspectorPayload(agentId)
+    const reqAgentId = agentId
+    const result = await fetchSessionInspectorPayload(reqAgentId)
+    if (refreshAgentRef.current !== reqAgentId) {
+      refreshInFlightRef.current = false
+      return
+    }
     if (result.ok) {
       const body = result.body
       setData(body)

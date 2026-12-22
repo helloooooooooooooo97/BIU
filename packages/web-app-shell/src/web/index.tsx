@@ -235,11 +235,21 @@ function Shell(props: SlotProps) {
   })
   const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
   const [configOpen, setConfigOpen] = useState(false)
+  const [configTargetAgentId, setConfigTargetAgentId] = useState<string | null>(null)
   const [renamingTitle, setRenamingTitle] = useState(false)
 
   useEffect(() => {
     setRenamingTitle(false)
   }, [agentId])
+
+  useEffect(() => {
+    return onAppEvent('biu:open-agent-config', (detail) => {
+      const targetId = String(detail?.agentId ?? '').trim()
+      if (!targetId) return
+      setConfigTargetAgentId(targetId)
+      setConfigOpen(true)
+    })
+  }, [])
 
   useShellBootstrap()
   const {
@@ -499,7 +509,10 @@ function Shell(props: SlotProps) {
           sessionView={sessionView}
           localOnly={workspaceLocation === 'device'}
           onStartRename={() => setRenamingTitle(true)}
-          onOpenConfig={() => setConfigOpen(true)}
+          onOpenConfig={() => {
+            setConfigTargetAgentId(null)
+            setConfigOpen(true)
+          }}
         />
         {canCollapseChat ? (
           <button
@@ -722,10 +735,13 @@ function Shell(props: SlotProps) {
 
       <ShellSessionConfigModal
         open={configOpen}
-        onClose={() => setConfigOpen(false)}
+        onClose={() => {
+          setConfigOpen(false)
+          setConfigTargetAgentId(null)
+        }}
         useSessionView={useSessionView}
         sessionView={sessionView}
-        agentId={agentId}
+        agentId={configTargetAgentId ?? agentId}
       />
 
       <HeadlessDialog

@@ -565,6 +565,16 @@ html.dark .fsdb-views {
 .sidebar-row-menu-item.is-danger:hover .sidebar-row-menu-ico {
   color: var(--biu-color-danger);
 }
+.sidebar-row-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.sidebar-row-menu-sep {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--biu-color-divider-popover);
+}
 
 /* 侧边栏视图控制浮窗（分组 / 排序 / 显示 / 筛选）：对齐全局浮窗体系（.inspector-tab-context-menu / .fsdb-tool-flyout / .chat-crumb-menu） */
 .sidebar-filter-menu {

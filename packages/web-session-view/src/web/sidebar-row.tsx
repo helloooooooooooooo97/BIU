@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -23,6 +23,8 @@ export type SidebarRowMenuItem = {
   label: string
   icon?: ReactNode
   danger?: boolean
+  disabled?: boolean
+  separatorBefore?: boolean
   onSelect: () => void
 }
 
@@ -97,23 +99,29 @@ function SidebarRowMenu({
       onClick={(event) => event.stopPropagation()}
     >
       {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="menuitem"
-          data-testid={`sidebar-row-menu-${item.id}`}
-          className={`sidebar-row-menu-item${item.danger ? ' is-danger' : ''}`}
-          aria-label={item.id === 'delete' ? (deleteLabel ?? item.label) : item.label}
-          onClick={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            onClose()
-            item.onSelect()
-          }}
-        >
-          {item.icon ? <span className="sidebar-row-menu-ico" aria-hidden>{item.icon}</span> : null}
-          <span>{item.label}</span>
-        </button>
+        <Fragment key={item.id}>
+          {item.separatorBefore ? (
+            <div role="separator" className="sidebar-row-menu-sep" />
+          ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`sidebar-row-menu-${item.id}`}
+            className={`sidebar-row-menu-item${item.danger ? ' is-danger' : ''}`}
+            disabled={item.disabled}
+            aria-label={item.id === 'delete' ? (deleteLabel ?? item.label) : item.label}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              if (item.disabled) return
+              onClose()
+              item.onSelect()
+            }}
+          >
+            {item.icon ? <span className="sidebar-row-menu-ico" aria-hidden>{item.icon}</span> : null}
+            <span>{item.label}</span>
+          </button>
+        </Fragment>
       ))}
     </div>,
     portalRoot,
@@ -171,6 +179,7 @@ export function SidebarRow({
                 label: t('sidebarRow.delete'),
                 icon: deleteIcon,
                 danger: true,
+                separatorBefore: Boolean(menuItems && menuItems.length > 0),
                 onSelect: onDelete,
               },
             ]

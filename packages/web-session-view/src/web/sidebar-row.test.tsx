@@ -70,3 +70,36 @@ test('SidebarRow renders endTrail after both star and more-actions buttons', () 
   assert.ok(children.indexOf(buttons[1]!) < children.indexOf(endTrail))
   assert.equal(children.at(-1), endTrail)
 })
+
+test('SidebarRow renders separator before delete when menuItems exist and skips disabled items', () => {
+  let configClicks = 0
+  let disabledClicks = 0
+  let deleteClicks = 0
+  render(
+    <SidebarRow
+      main={<span>多操作会话</span>}
+      menuItems={[
+        { id: 'config', label: '配置', onSelect: () => { configClicks += 1 } },
+        { id: 'auto-name', label: '命名中…', disabled: true, onSelect: () => { disabledClicks += 1 } },
+      ]}
+      onDelete={() => { deleteClicks += 1 }}
+    />,
+  )
+
+  fireEvent.click(screen.getByTestId('sidebar-row-more'))
+  const menu = screen.getByTestId('sidebar-row-menu')
+  const sep = menu.querySelector('[role="separator"]')
+  assert.ok(sep)
+  assert.ok(sep.classList.contains('sidebar-row-menu-sep'))
+
+  const autoNameItem = screen.getByTestId('sidebar-row-menu-auto-name') as HTMLButtonElement
+  assert.equal(autoNameItem.disabled, true)
+  fireEvent.click(autoNameItem)
+  assert.equal(disabledClicks, 0)
+  assert.ok(screen.getByTestId('sidebar-row-menu'))
+
+  fireEvent.click(screen.getByTestId('sidebar-row-menu-config'))
+  assert.equal(configClicks, 1)
+  assert.equal(deleteClicks, 0)
+  assert.equal(screen.queryByTestId('sidebar-row-menu'), null)
+})

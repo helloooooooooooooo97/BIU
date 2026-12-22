@@ -1,7 +1,15 @@
-import { memo, useMemo, type DragEvent, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
-import { ChevronRightIcon, FolderMinusIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import {
+  AdjustmentsHorizontalIcon,
+  ChevronRightIcon,
+  FolderMinusIcon,
+  PencilIcon,
+  PlusIcon,
+  SparklesIcon,
+  StarIcon,
+} from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { SidebarMascot, resolveMascotStatus, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
 import { localizeSessionMascotTitle, type PipelineHandoffMode } from '@biu/types/session'
@@ -16,7 +24,7 @@ import {
   type SessionSidebarGroup,
 } from '@biu/web-session-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
-import { SidebarRow } from '@biu/web-session-view/sidebar-row'
+import { SidebarRow, type SidebarRowMenuItem } from '@biu/web-session-view/sidebar-row'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { chromeIcon, chromeIconClass } from './chrome-icon.ts'
 import {
@@ -218,6 +226,12 @@ export const SessionRow = memo(function SessionRow({
   onDelete,
   onPin,
   onOpen,
+  onConfig,
+  onRename,
+  onAutoName,
+  autoNaming = false,
+  canEdit = true,
+  canDelete = true,
 }: {
   item: SessionListItem
   active: boolean
@@ -230,13 +244,54 @@ export const SessionRow = memo(function SessionRow({
   showTime?: boolean
   pipelineStep?: SessionRowPipelineStepMeta
   rowMainProps: SessionRowMainProps
-  onDelete: (item: SessionListItem) => void
+  onDelete?: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
+  onConfig?: (item: SessionListItem) => void
+  onRename?: (item: SessionListItem, nextTitle: string) => void
+  onAutoName?: (item: SessionListItem) => void
+  autoNaming?: boolean
+  canEdit?: boolean
+  canDelete?: boolean
 }) {
   const { t, locale } = useI18n('shell')
   const pinned = Boolean(item.pinned)
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState(displayTitle)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameSettledRef = useRef(false)
+
+  useEffect(() => {
+    if (!renaming) return
+    const el = renameInputRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+  }, [renaming])
+
+  const startRename = useCallback(() => {
+    if (!canEdit || autoNaming) return
+    renameSettledRef.current = false
+    setRenameDraft(displayTitle)
+    setRenaming(true)
+  }, [autoNaming, canEdit, displayTitle])
+
+  const commitRename = () => {
+    if (renameSettledRef.current) return
+    renameSettledRef.current = true
+    setRenaming(false)
+    const next = renameDraft.trim()
+    if (!next || next === displayTitle.trim()) return
+    onRename?.(item, next)
+  }
+
+  const cancelRename = () => {
+    if (renameSettledRef.current) return
+    renameSettledRef.current = true
+    setRenaming(false)
+    setRenameDraft(displayTitle)
+  }
   const isBlockedStep = Boolean(pipelineStep?.blocked)
   const resolvedStatus = isBlockedStep ? 'idle' : resolveMascotStatus(status, busy)
   const showsTimeNode =
@@ -250,7 +305,19 @@ export const SessionRow = memo(function SessionRow({
   const timeTooltip = showsTimeNode && locale ? formatSessionFullTime(item.updatedAt, locale) : ''
   const acpBadge = acpRowBadgeLabel(item)
   const label = (
-    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
+    <>
+      <span className={`sidebar-label min-w-0 flex-1 truncate font-medium${autoNaming ? ' opacity-70' : ''}`}>
+        {displayTitle}
+      </span>
+      {autoNaming ? (
+        <SparklesIcon
+          className="size-3.5 shrink-0 animate-pulse text-(--biu-color-accent)"
+          data-testid="sidebar-session-auto-naming"
+          title={t('sidebar.autoNaming')}
+          aria-label={t('sidebar.autoNaming')}
+        />
+      ) : null}
+    </>
   )
   const blockedHintText =
     pipelineStep && pipelineStep.blocked
@@ -370,7 +437,43 @@ export const SessionRow = memo(function SessionRow({
         </span>
       )
     ) : null
-  const main = onOpen ? (
+  const main = renaming ? (
+    <div
+      className={rowMainProps.className}
+      onClick={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }}
+    >
+      {leadingGlyph}
+      <input
+        ref={renameInputRef}
+        type="text"
+        className="sidebar-session-rename-input min-w-0 flex-1 rounded bg-(--biu-color-bg) px-1 py-0.5 text-[13.5px] font-medium text-(--biu-color-text) outline-none ring-1 ring-(--biu-color-accent)"
+        value={renameDraft}
+        placeholder={t('sidebar.renamePlaceholder')}
+        aria-label={t('sidebar.rename')}
+        data-testid="sidebar-session-rename-input"
+        onClick={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onChange={(event) => setRenameDraft(event.target.value)}
+        onBlur={commitRename}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            cancelRename()
+            return
+          }
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            commitRename()
+          }
+        }}
+      />
+    </div>
+  ) : onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       {leadingGlyph}
       {label}
@@ -470,6 +573,47 @@ export const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
+  const menuItems = useMemo<SidebarRowMenuItem[]>(() => {
+    const items: SidebarRowMenuItem[] = []
+    if (onConfig) {
+      items.push({
+        id: 'config',
+        label: t('sidebar.config'),
+        icon: <AdjustmentsHorizontalIcon {...chromeIcon} />,
+        onSelect: () => onConfig(item),
+      })
+    } else {
+      items.push({
+        id: 'config',
+        label: t('sidebar.config'),
+        icon: <AdjustmentsHorizontalIcon {...chromeIcon} />,
+        onSelect: () => emitAppEvent('biu:open-agent-config', { agentId: item.id }),
+      })
+    }
+    if (canEdit && onRename && !iconRail) {
+      items.push({
+        id: 'rename',
+        label: t('sidebar.rename'),
+        icon: <PencilIcon {...chromeIcon} />,
+        disabled: autoNaming,
+        onSelect: startRename,
+      })
+    }
+    if (canEdit && onAutoName) {
+      items.push({
+        id: 'auto-name',
+        label: autoNaming ? t('sidebar.autoNaming') : t('sidebar.autoName'),
+        icon: (
+          <SparklesIcon
+            className={chromeIconClass(autoNaming ? 'animate-pulse text-(--biu-color-accent)' : undefined)}
+          />
+        ),
+        disabled: autoNaming,
+        onSelect: () => onAutoName(item),
+      })
+    }
+    return items
+  }, [autoNaming, canEdit, iconRail, item, onAutoName, onConfig, onRename, startRename, t])
   const rowActive = active
   return (
     <div className={`min-w-0${isBlockedStep ? ' is-pipeline-blocked' : ''}`}>
@@ -479,7 +623,8 @@ export const SessionRow = memo(function SessionRow({
         main={main}
         trail={creatorTrail}
         endTrail={runtimeTrail}
-        onDelete={() => onDelete(item)}
+        menuItems={menuItems}
+        onDelete={canDelete && onDelete ? () => onDelete(item) : undefined}
         deleteLabel={t('sidebar.deleteSession', { title: displayTitle })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}
         onStar={() => onPin(item)}

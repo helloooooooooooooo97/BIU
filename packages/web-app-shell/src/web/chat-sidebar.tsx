@@ -55,6 +55,7 @@ import {
   useCloudSessionCreators,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
+import { requestModelSessionRename } from './chat-session-title.tsx'
 import {
   AgentSectionActions,
   GroupFoldGlyph,
@@ -102,6 +103,10 @@ type WindowedSessionListProps = {
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
+  onConfig?: (item: SessionListItem) => void
+  onRename?: (item: SessionListItem, nextTitle: string) => void
+  onAutoName?: (item: SessionListItem) => void
+  namingIds?: Record<string, boolean>
   iconRail?: boolean
 }
 
@@ -117,6 +122,10 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   onDelete,
   onPin,
   onOpen,
+  onConfig,
+  onRename,
+  onAutoName,
+  namingIds,
   iconRail,
 }: WindowedSessionListProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -190,6 +199,10 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
               onDelete={onDelete}
               onPin={onPin}
               onOpen={onOpen}
+              onConfig={onConfig}
+              onRename={onRename}
+              onAutoName={onAutoName}
+              autoNaming={Boolean(namingIds?.[item.id])}
             />
           </div>
         )
@@ -211,6 +224,10 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     onDelete,
     onPin,
     onOpen,
+    onConfig,
+    onRename,
+    onAutoName,
+    namingIds,
     iconRail,
   } = props
   const count = sessions.length
@@ -244,6 +261,10 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           onDelete={onDelete}
           onPin={onPin}
           onOpen={onOpen}
+          onConfig={onConfig}
+          onRename={onRename}
+          onAutoName={onAutoName}
+          autoNaming={Boolean(namingIds?.[item.id])}
         />
       ))}
     </div>
@@ -271,6 +292,10 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onDelete,
   onPin,
   onOpen,
+  onConfig,
+  onRename,
+  onAutoName,
+  autoNaming,
 }: {
   item: SessionListItem
   active: boolean
@@ -292,6 +317,10 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
+  onConfig?: (item: SessionListItem) => void
+  onRename?: (item: SessionListItem, nextTitle: string) => void
+  onAutoName?: (item: SessionListItem) => void
+  autoNaming?: boolean
 }) {
   const handleToggleHandoffMode = useCallback(() => {
     if (!onToggleHandoffMode) return
@@ -330,6 +359,10 @@ const PipelineStepRow = memo(function PipelineStepRow({
       onDelete={onDelete}
       onPin={onPin}
       onOpen={onOpen}
+      onConfig={onConfig}
+      onRename={onRename}
+      onAutoName={onAutoName}
+      autoNaming={autoNaming}
     />
   )
 })
@@ -636,6 +669,52 @@ export const ChatSidebar = memo(function ChatSidebar({
     [sessionView],
   )
 
+  const [namingIds, setNamingIds] = useState<Record<string, boolean>>({})
+  const namingIdsRef = useRef(new Set<string>())
+
+  const configChat = useCallback(
+    (item: SessionListItem) => {
+      const targetId = item.id
+      if (!targetId) return
+      popoverClose?.()
+      emitAppEvent('biu:open-agent-config', { agentId: targetId })
+    },
+    [popoverClose],
+  )
+
+  const renameChat = useCallback(
+    (item: SessionListItem, nextTitle: string) => {
+      const targetId = item.id
+      if (!targetId) return
+      void sessionView.setSessionTitle(targetId, nextTitle).catch(() => undefined)
+    },
+    [sessionView],
+  )
+
+  const autoNameChat = useCallback(
+    (item: SessionListItem) => {
+      const targetId = item.id
+      if (!targetId || namingIdsRef.current.has(targetId)) return
+      namingIdsRef.current.add(targetId)
+      setNamingIds((prev) => ({ ...prev, [targetId]: true }))
+      void requestModelSessionRename(
+        targetId,
+        sessionView,
+        () => undefined,
+        () => {
+          namingIdsRef.current.delete(targetId)
+          setNamingIds((prev) => {
+            if (!(targetId in prev)) return prev
+            const next = { ...prev }
+            delete next[targetId]
+            return next
+          })
+        },
+      )
+    },
+    [sessionView],
+  )
+
   const workspaceLocation = useActiveWorkspaceLocation()
   const isCloudSpace = workspaceLocation === 'cloud'
   const { myAccountId, membersById } = useCloudSessionCreators(isCloudSpace)
@@ -663,6 +742,10 @@ export const ChatSidebar = memo(function ChatSidebar({
       onDelete={deleteChat}
       onPin={pinChat}
       onOpen={popover ? openSession : undefined}
+      onConfig={configChat}
+      onRename={renameChat}
+      onAutoName={autoNameChat}
+      namingIds={namingIds}
       iconRail={iconRail}
     />
   )
@@ -855,6 +938,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                     onDelete={deleteChat}
                     onPin={pinChat}
                     onOpen={popover ? openSession : undefined}
+                    onConfig={configChat}
+                    onRename={renameChat}
+                    onAutoName={autoNameChat}
+                    autoNaming={Boolean(namingIds[step.session.id])}
                   />
                 )
               })}
@@ -976,6 +1063,10 @@ export const ChatSidebar = memo(function ChatSidebar({
               onDelete={deleteChat}
               onPin={pinChat}
               onOpen={popover ? openSession : undefined}
+              onConfig={configChat}
+              onRename={renameChat}
+              onAutoName={autoNameChat}
+              namingIds={namingIds}
               iconRail
             />
           </div>
