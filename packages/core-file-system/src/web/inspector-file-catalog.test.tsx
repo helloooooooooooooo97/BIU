@@ -4,9 +4,13 @@ import { ensureLocaleLoaded, setLocalePreference } from '@biu/public-i18n'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { INSPECTOR_CATALOG_COLLECTION_PATH, defaultSeedViewsForCollection } from '../catalog-views.ts'
-import { enumDisplayLabel } from '../shared/field-primitives.ts'
+import { AGENT_ACTIVITY_STATE_TONES, enumDisplayLabel, enumDisplayTone } from '../shared/field-primitives.ts'
 import { filterFieldValueOptions, groupListKeys, groupRecords } from '../shared/fields.ts'
-import { localizeSelectGroupBuckets } from './use-browser-table-model.ts'
+import {
+  localizeSelectGroupBuckets,
+  overlayLiveAgentActivityOnBuckets,
+  overlayLiveAgentActivityOnRows,
+} from './use-browser-table-model.ts'
 import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { localizeRecordTitle } from './sidebar-preview.ts'
@@ -346,7 +350,76 @@ test('localizes /agents activityState labels across cells, groups, filters, and 
     const mcpStatus = { type: 'select' as const, enum: ['idle', 'connecting', 'ready', 'error'] }
     expect(enumDisplayLabel(mcpStatus, 'error', 'zh-CN')).toBe('错误')
     expect(enumDisplayLabel(mcpStatus, 'idle', 'zh-CN')).toBe('空闲')
+    expect(enumDisplayTone(mcpStatus, 'error')).toBeUndefined()
+    expect(enumDisplayTone(activityField, 'working')).toBe(AGENT_ACTIVITY_STATE_TONES.working)
+    expect(enumDisplayTone(activityField, 'waiting')).toBe(AGENT_ACTIVITY_STATE_TONES.waiting)
+    expect(enumDisplayTone(activityField, 'review')).toBe(AGENT_ACTIVITY_STATE_TONES.review)
+    expect(enumDisplayTone(activityField, 'error')).toBe(AGENT_ACTIVITY_STATE_TONES.error)
+    expect(enumDisplayTone(activityField, 'idle')).toBe(AGENT_ACTIVITY_STATE_TONES.idle)
   } finally {
     setLocalePreference('zh-CN')
   }
+})
+
+test('overlays live agent statuses onto /agents rows and activityState buckets cleanly', () => {
+  const activityField = {
+    type: 'select' as const,
+    label: '状态',
+    enum: ['waiting', 'working', 'error', 'review', 'idle'],
+    computed: true,
+    writable: false,
+    sortable: true,
+  }
+  const rows = [
+    { id: 'a1', title: 'Agent 1', activityState: 'review' },
+    { id: 'a2', title: 'Agent 2', activityState: 'idle' },
+  ]
+  const unchanged = new Map([['a1', { state: 'review' as const }]])
+  expect(overlayLiveAgentActivityOnRows(rows, unchanged)).toBe(rows)
+
+  const reviewed = new Map([['a1', { state: 'idle' as const }]])
+  expect(overlayLiveAgentActivityOnRows(rows, reviewed)).toEqual([
+    { id: 'a1', title: 'Agent 1', activityState: 'idle' },
+    { id: 'a2', title: 'Agent 2', activityState: 'idle' },
+  ])
+
+  const buckets = [
+    { key: 'review', label: '待审阅', rows: [rows[0]!], total: 1 },
+    { key: 'idle', label: '空闲', rows: [rows[1]!], total: 5 },
+  ]
+  expect(overlayLiveAgentActivityOnBuckets(buckets, 'activityState', activityField, unchanged, 'zh-CN')).toBe(buckets)
+  const moved = overlayLiveAgentActivityOnBuckets(buckets, 'activityState', activityField, reviewed, 'zh-CN')
+  expect(moved).toEqual([
+    { key: 'review', label: '待审阅', rows: [], total: 0 },
+    {
+      key: 'idle',
+      label: '空闲',
+      rows: [{ id: 'a1', title: 'Agent 1', activityState: 'idle' }, rows[1]!],
+      total: 6,
+    },
+  ])
+
+  // Creating a missing target bucket inserts in semantic priority order
+  const workingMoved = overlayLiveAgentActivityOnBuckets(
+    buckets,
+    'activityState',
+    activityField,
+    new Map([['a2', { state: 'working' as const }]]),
+    'zh-CN',
+  )
+  expect(workingMoved.map((b) => ({ key: b.key, label: b.label, total: b.total }))).toEqual([
+    { key: 'working', label: '运行中', total: 1 },
+    { key: 'review', label: '待审阅', total: 1 },
+    { key: 'idle', label: '空闲', total: 4 },
+  ])
+
+  // When grouped by another field, patch activityState in place without moving rows
+  const byTag = [{ key: 'ops', label: 'ops', rows }]
+  expect(overlayLiveAgentActivityOnBuckets(byTag, 'tag', undefined, reviewed, 'zh-CN')).toEqual([
+    {
+      key: 'ops',
+      label: 'ops',
+      rows: [{ id: 'a1', title: 'Agent 1', activityState: 'idle' }, rows[1]!],
+    },
+  ])
 })

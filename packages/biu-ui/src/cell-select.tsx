@@ -22,7 +22,7 @@ function CaretMark() {
   )
 }
 
-export type CellSelectOption = { value: string; label: string; icon?: ReactNode }
+export type CellSelectOption = { value: string; label: string; icon?: ReactNode; tone?: string }
 
 export function CellSelect({
   value,
@@ -92,7 +92,7 @@ export function CellSelect({
         }}
       >
         {chips && current?.value ? (
-          <TagChip id={current.value} label={current.label} />
+          <TagChip id={current.value} label={current.label} tone={current.tone} />
         ) : (
           <span className="db-cell-select-main">
             {current?.icon}
@@ -122,7 +122,7 @@ export function CellSelect({
               mark={item.value === value ? <CheckMark /> : null}
               onClick={() => pick(item.value)}
             >
-              {chips && item.value ? <TagChip id={item.value} label={item.label} /> : (
+              {chips && item.value ? <TagChip id={item.value} label={item.label} tone={item.tone} /> : (
                 <>
                   {item.icon}
                   {item.label}

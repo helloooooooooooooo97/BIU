@@ -22,6 +22,7 @@ import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { localizeBuiltinFieldLabel } from '../shared/locales/index.ts'
+import { enumDisplayTone } from './fields.ts'
 import { DndGrip } from './dnd-grip.tsx'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { parseGroupByKey, type GroupGrain } from './group-strategies.ts'
@@ -490,7 +491,12 @@ function FilterRuleRow({
   const kind = field?.kind ?? 'string'
   const ops = opsForKind(kind)
   const needsValue = rule.op !== 'is_empty' && rule.op !== 'not_empty'
-  const options = field ? valueOptions(field) : []
+  const options = field
+    ? valueOptions(field).map((opt) => {
+        const tone = enumDisplayTone(field.field, opt.value)
+        return tone ? { ...opt, tone } : opt
+      })
+    : []
   const withinOptions = WITHIN_KEYS.map((item) => ({ value: item.value, label: t(item.labelKey) }))
 
   function setField(next: string) {

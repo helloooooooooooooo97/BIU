@@ -2,6 +2,8 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { render } from '@testing-library/react'
 import { ActionCell, actionIcon, DefaultCell, fieldDraftValue } from './fsdb-cells.tsx'
+import { tagTone } from '@biu/biu-ui/tag-chip'
+import { AGENT_ACTIVITY_STATE_TONES } from './fields.ts'
 
 test('Skill sync actions use distinct directional icons', () => {
   const pull = render(actionIcon('sync-from-directory'))
@@ -231,4 +233,32 @@ test('ActionCell renders semantic-toned pill button, stops propagation, and maps
   assert.equal(dangerBtn.getAttribute('aria-label'), '删除')
   dangerBtn.click()
   assert.equal(ran, 1)
+})
+
+test('activityState select chips use semantic status tokens while ordinary select columns keep hash tagTone', () => {
+  const activityField = {
+    type: 'select' as const,
+    label: '状态',
+    enum: ['waiting', 'working', 'error', 'review', 'idle'],
+  }
+  for (const state of activityField.enum) {
+    const { container, unmount } = render(<DefaultCell field={activityField} value={state} />)
+    const chip = container.querySelector('.biu-tag') as HTMLElement | null
+    assert.ok(chip, `expected chip for ${state}`)
+    assert.equal(
+      chip.style.getPropertyValue('--biu-tag'),
+      AGENT_ACTIVITY_STATE_TONES[state as keyof typeof AGENT_ACTIVITY_STATE_TONES],
+    )
+    unmount()
+  }
+
+  const customField = {
+    type: 'select' as const,
+    label: '优先级',
+    enum: ['high', 'medium', 'low'],
+  }
+  const { container } = render(<DefaultCell field={customField} value="high" />)
+  const customChip = container.querySelector('.biu-tag') as HTMLElement | null
+  assert.ok(customChip)
+  assert.equal(customChip.style.getPropertyValue('--biu-tag'), tagTone('high'))
 })

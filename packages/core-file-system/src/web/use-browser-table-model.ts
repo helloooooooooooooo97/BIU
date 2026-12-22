@@ -4,12 +4,19 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   type SetStateAction,
 } from 'react'
 import { runWithFinally as runAsyncFinally } from '@biu/web-client/async-utils'
+import {
+  getAgentStatusesSnapshot,
+  subscribeAgentStatuses,
+  type AgentStatusSnapshot,
+} from '@biu/web-client/agent-status'
+import { AGENT_ACTIVITY_STATE_ORDER, agentActivityStateRank } from '@biu/types/session'
 import type { Locale } from '@biu/public-i18n'
 import { useLocale } from '@biu/public-i18n/react'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
@@ -27,7 +34,7 @@ import {
 } from './browser-list-cache.ts'
 import type { ColumnViewConfig } from './column-sandbox-model.ts'
 import type { ColumnSummaryOp } from './column-summary.ts'
-import { DATA_COLLECTION_PATH } from './database-path.ts'
+import { AGENTS_COLLECTION_PATH, DATA_COLLECTION_PATH, normalizeCollectionPath } from './database-path.ts'
 import { listCollection } from './db-client.ts'
 import {
   contentFieldKey,
@@ -347,6 +354,127 @@ function deriveViewColumnsMeta(params: {
  * 统一派生列集合、分组桶、树展开/子行加载、TablePaintNode 扁平列表、选区模型、
  * 固定列偏移、列宽拖拽、折叠 FLIP 动画与分组按需补页。
  */
+const EMPTY_AGENT_STATUSES: ReadonlyMap<string, AgentStatusSnapshot> = new Map()
+const noopUnsubscribe = () => {}
+
+export function overlayLiveAgentActivityOnRows(
+  rows: DbRecord[],
+  statuses: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state'>>,
+): DbRecord[] {
+  if (!rows.length || !statuses.size) return rows
+  let changed = false
+  const next = rows.map((row) => {
+    const agentId = String(row.sourceId || row.id || '')
+    const live = agentId ? statuses.get(agentId) : undefined
+    if (!live || row.activityState === live.state) return row
+    changed = true
+    return { ...row, activityState: live.state }
+  })
+  return changed ? next : rows
+}
+
+export function overlayLiveAgentActivityOnBuckets(
+  buckets: GroupBucket[],
+  groupBy: string,
+  field: FieldSpec | undefined,
+  statuses: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state'>>,
+  locale: Locale,
+): GroupBucket[] {
+  if (!buckets.length || !statuses.size) return buckets
+  if (groupBy !== 'activityState') {
+    let changed = false
+    const next = buckets.map((bucket) => {
+      const nextRows = overlayLiveAgentActivityOnRows(bucket.rows, statuses)
+      if (nextRows === bucket.rows) return bucket
+      changed = true
+      return { ...bucket, rows: nextRows }
+    })
+    return changed ? next : buckets
+  }
+
+  let movedAny = false
+  const movedByTarget = new Map<string, DbRecord[]>()
+  const nextBuckets = buckets.map((bucket) => {
+    let kept: DbRecord[] | null = null
+    let movedOut = 0
+    for (let i = 0; i < bucket.rows.length; i += 1) {
+      const row = bucket.rows[i]!
+      const agentId = String(row.sourceId || row.id || '')
+      const live = agentId ? statuses.get(agentId) : undefined
+      if (!live) {
+        if (kept) kept.push(row)
+        continue
+      }
+      if (live.state === bucket.key) {
+        const patched = row.activityState === live.state ? row : { ...row, activityState: live.state }
+        if (patched !== row && !kept) kept = bucket.rows.slice(0, i)
+        if (kept) kept.push(patched)
+        continue
+      }
+      if (!kept) kept = bucket.rows.slice(0, i)
+      movedAny = true
+      movedOut += 1
+      const targetList = movedByTarget.get(live.state) ?? []
+      targetList.push(row.activityState === live.state ? row : { ...row, activityState: live.state })
+      movedByTarget.set(live.state, targetList)
+    }
+    if (!kept) return bucket
+    const nextTotal =
+      typeof bucket.total === 'number' ? Math.max(kept.length, bucket.total - movedOut) : undefined
+    return {
+      ...bucket,
+      rows: kept,
+      ...(nextTotal !== undefined ? { total: nextTotal } : {}),
+    }
+  })
+
+  if (!movedAny) {
+    let patchedAny = false
+    for (let i = 0; i < nextBuckets.length; i += 1) {
+      if (nextBuckets[i] !== buckets[i]) {
+        patchedAny = true
+        break
+      }
+    }
+    return patchedAny ? nextBuckets : buckets
+  }
+
+  const byKey = new Map(nextBuckets.map((bucket) => [bucket.key, bucket]))
+  for (const [targetKey, incoming] of movedByTarget) {
+    const existing = byKey.get(targetKey)
+    if (existing) {
+      const mergedRows = [...incoming, ...existing.rows]
+      const nextTotal =
+        typeof existing.total === 'number' ? Math.max(mergedRows.length, existing.total + incoming.length) : undefined
+      byKey.set(targetKey, {
+        ...existing,
+        rows: mergedRows,
+        ...(nextTotal !== undefined ? { total: nextTotal } : {}),
+      })
+    } else {
+      byKey.set(targetKey, {
+        key: targetKey,
+        label: enumDisplayLabel(field, targetKey, locale),
+        rows: incoming,
+        total: incoming.length,
+      })
+    }
+  }
+
+  const ordered: GroupBucket[] = []
+  for (const state of AGENT_ACTIVITY_STATE_ORDER) {
+    const hit = byKey.get(state)
+    if (hit) {
+      ordered.push(hit)
+      byKey.delete(state)
+    }
+  }
+  const rest = [...byKey.values()].sort(
+    (a, b) => agentActivityStateRank(a.key) - agentActivityStateRank(b.key),
+  )
+  return [...ordered, ...rest]
+}
+
 export function localizeSelectGroupBuckets(
   buckets: GroupBucket[],
   schema: CollectionSchema | undefined,
@@ -643,15 +771,38 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
     }
   }, [schema, setSortDir, setSortField, sortField, sortFields])
 
-  const visible = items
+  const isAgentsCollection = normalizeCollectionPath(collectionPath) === AGENTS_COLLECTION_PATH
+  const subscribeAgents = useCallback(
+    (cb: () => void) => (isAgentsCollection ? subscribeAgentStatuses(cb) : noopUnsubscribe),
+    [isAgentsCollection],
+  )
+  const getAgentsSnap = useCallback(
+    () => (isAgentsCollection ? getAgentStatusesSnapshot() : EMPTY_AGENT_STATUSES),
+    [isAgentsCollection],
+  )
+  const liveAgentStatuses = useSyncExternalStore(
+    subscribeAgents,
+    getAgentsSnap,
+    () => EMPTY_AGENT_STATUSES,
+  )
+
+  const visible = useMemo(
+    () => (isAgentsCollection ? overlayLiveAgentActivityOnRows(items, liveAgentStatuses) : items),
+    [isAgentsCollection, items, liveAgentStatuses],
+  )
 
   const rawGrouped = useMemo(() => {
     if (!grouping) return groupRecords(visible, schema, groupBy, tagCatalog)
-    if (groupBuckets.length) return localizeSelectGroupBuckets(groupBuckets, schema, groupBy, tagCatalog, locale)
+    if (groupBuckets.length) {
+      const localized = localizeSelectGroupBuckets(groupBuckets, schema, groupBy, tagCatalog, locale)
+      if (!isAgentsCollection) return localized
+      const field = resolveGroupField(schema, groupBy, tagCatalog)?.field
+      return overlayLiveAgentActivityOnBuckets(localized, groupBy, field, liveAgentStatuses, locale)
+    }
     // 分享列是计算属性。用行上的 shareScope 再分组，会把「分享出去的私人记录」先画进共享，等 $scope 组桶到了再跳。
     if (groupBy === 'shareScope') return []
     return groupRecords(visible, schema, groupBy, tagCatalog)
-  }, [tagCatalog, groupBuckets, groupBy, grouping, locale, schema, visible])
+  }, [tagCatalog, groupBuckets, groupBy, grouping, isAgentsCollection, liveAgentStatuses, locale, schema, visible])
 
   const panelGroups = useMemo(
     () => (grouping ? applyGroupConfig(rawGrouped, groupConfig, { includeHidden: true }) : []),
