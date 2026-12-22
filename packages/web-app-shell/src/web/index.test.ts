@@ -208,8 +208,24 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(css, /\.sidebar-chat-count \{[^}]*opacity: 0/)
   assert.match(css, /\.sidebar-section-head:hover \.sidebar-chat-count/)
   assert.match(css, /\.sidebar-section-head:hover \.sidebar-chat-count[\s\S]*?min-width: 24px/)
-  assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head \.sidebar-chat-count \{[^}]*min-width: 16px;[^}]*padding: 0;[^}]*opacity: 1;/s)
+  assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head \.sidebar-chat-count \{[^}]*min-width: 24px;[^}]*padding: 0;[^}]*opacity: 1;/s)
   assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[\s\S]*?margin-right: 2px;/)
+  const sessionRowSrc = readFileSync(new URL('./chat-sidebar-session-row.tsx', import.meta.url), 'utf8')
+  assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-acp-badge"/)
+  assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-native-badge"/)
+  const chatSidebarSrc = readFileSync(new URL('./chat-sidebar.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(chatSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
+  const channelSidebarRowSrc = readFileSync(
+    new URL('../../../core-channels/src/web/channel-sidebar-row.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(channelSidebarRowSrc, /className="relative grid size-4 shrink-0 place-items-center" aria-hidden/)
+  assert.match(channelSidebarRowSrc, /className="group\/fold relative grid size-4 shrink-0 cursor-pointer/)
+  const channelSidebarSrc = readFileSync(
+    new URL('../../../core-channels/src/web/channel-sidebar.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.doesNotMatch(channelSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
   assert.match(css, /\.chat-session-row:hover \.sidebar-trail-icon[\s\S]*?width: 24px/)
   assert.match(css, /\.chat-session-row:hover \.chat-session-row-star/)
   assert.match(css, /\.chat-session-row-star\.is-on:hover/)
