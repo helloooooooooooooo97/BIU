@@ -3,12 +3,18 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { useEffect, useState } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
+import { Context } from 'cordis'
+import * as slots from '@biu/web-slots'
+import type { SlotsService } from '@biu/web-slots'
 import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
 import { SessionRow } from './chat-sidebar-session-row.tsx'
+import { ChatHeaderTrajectoryButton } from './chat-session-title.tsx'
+import { Workbench } from './workbench.tsx'
 
 function makeSession(id: string, title: string): SessionListItem {
   return { id, title, eventCount: 3, updatedAt: Date.now() }
@@ -51,8 +57,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', () => {
-  it('toggles trajectory and usage links under an agent row and links to ?view=trajectory / ?view=usage', () => {
+describe('agent sidebar keeps single-line rows and moves trajectory button to chat header', () => {
+  it('does not render nested trajectory sub-rows or fold chevrons under agent rows', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
     const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
@@ -70,24 +76,14 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
       </MemoryRouter>,
     )
 
-    // Collapsed by default so unexpanded sessions do not render extra sub-rows
+    assert.equal(view.queryByTestId('sidebar-session-fold-s-1'), null)
     assert.equal(view.queryByTestId('sidebar-session-subviews-s-1'), null)
-
-    // Clicking the fold button expands 轨迹 and 用量 under that agent
-    const foldBtn = view.getByTestId('sidebar-session-fold-s-1')
-    assert.equal(foldBtn.getAttribute('aria-expanded'), 'false')
-    fireEvent.click(foldBtn)
-    assert.equal(foldBtn.getAttribute('aria-expanded'), 'true')
-
-    const trajLink = view.getByTestId('sidebar-session-trajectory-s-1')
-    assert.equal(trajLink.getAttribute('href'), '/agents/s-1?view=trajectory')
-
-    // Clicking again collapses it cleanly
-    fireEvent.click(foldBtn)
-    assert.equal(view.queryByTestId('sidebar-session-subviews-s-1'), null)
+    assert.equal(view.queryByTestId('sidebar-session-trajectory-s-1'), null)
+    const secondRowSlot = view.container.querySelector<HTMLElement>('[data-session-window] > [data-index="1"]')
+    assert.equal(secondRowSlot?.style.transform, 'translateY(33px)')
   })
 
-  it('auto-expands the active agent when ?view=trajectory is active and highlights active agent and trajectory sub-item', () => {
+  it('does not auto-expand a nested trajectory row even when ?view=trajectory is in the URL', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
     const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
@@ -105,70 +101,161 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
       </MemoryRouter>,
     )
 
-    const trajLink = view.getByTestId('sidebar-session-trajectory-s-1')
-    assert.ok(trajLink.closest('.chat-session-row')?.classList.contains('is-active'))
+    assert.equal(view.queryByTestId('sidebar-session-fold-s-1'), null)
+    assert.equal(view.queryByTestId('sidebar-session-subviews-s-1'), null)
+    assert.equal(view.queryByTestId('sidebar-session-trajectory-s-1'), null)
     const parentRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="s-1"]')
     assert.equal(parentRow?.classList.contains('is-active'), true)
     assert.equal(parentRow?.getAttribute('data-biu-path'), '/agents/s-1')
-    const inactiveRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="s-2"]')
-    assert.equal(inactiveRow?.classList.contains('is-active'), false)
-    assert.equal(view.queryByTestId('sidebar-session-subviews-s-2'), null)
   })
 
-  it('renders only a single trajectory sub-row without usage sub-row when expanded', () => {
-    const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
-    const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
+  it('hides the header trajectory button when no agent is selected', () => {
+    const state = { sessions: [], agentId: null as string | null }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
       get: () => state,
-      newSession: async () => 'x',
-      load: async () => undefined,
-      deleteSession: async () => undefined,
-      setSessionPinned: async () => undefined,
+      ensureTrajectory: vi.fn(async () => undefined),
     } as unknown as SessionViewService
 
     const view = render(
-      <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
-      </MemoryRouter>,
+      <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />,
     )
-
-    fireEvent.click(view.getByTestId('sidebar-session-fold-s-1'))
-    const subviews = view.getByTestId('sidebar-session-subviews-s-1')
-    const subRows = subviews.querySelectorAll('.chat-session-row')
-    assert.equal(subRows.length, 1, 'expanded agent subviews should contain only the single trajectory row')
-    assert.ok(view.getByTestId('sidebar-session-trajectory-s-1'))
-    assert.equal(view.queryByTestId('sidebar-session-usage-s-1'), null)
-    assert.equal(subviews.classList.contains('pl-[11px]'), false, 'sub-row wrapper must not shift row background pill right')
+    assert.equal(view.queryByTestId('chat-header-trajectory'), null)
   })
 
-  it('remeasures virtual row offsets when expanding and collapsing trajectory sub-row without blank gaps', () => {
-    const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
-    const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
+  it('renders the header trajectory button and clicking it expands workbench and focuses the trajectory tab', () => {
+    const state = { sessions: [makeSession('s-1', '研发助手')], agentId: 's-1' }
+    const ensureTrajectory = vi.fn(async () => undefined)
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
       get: () => state,
-      newSession: async () => 'x',
-      load: async () => undefined,
-      deleteSession: async () => undefined,
-      setSessionPinned: async () => undefined,
+      ensureTrajectory,
     } as unknown as SessionViewService
 
-    const view = render(
-      <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
-      </MemoryRouter>,
+    const events: Array<{ type: string; detail: unknown }> = []
+    const offOpen = onAppEvent('biu:workbench-open', (detail) => {
+      events.push({ type: 'biu:workbench-open', detail })
+    })
+    const offTab = onAppEvent('biu:workbench-tab', (detail) => {
+      events.push({ type: 'biu:workbench-tab', detail })
+    })
+    try {
+      const view = render(
+        <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />,
+      )
+      const btn = view.getByTestId('chat-header-trajectory')
+      assert.equal(btn.classList.contains('chat-view-header-expand'), true)
+      assert.equal(btn.getAttribute('title'), '轨迹')
+      assert.equal(btn.getAttribute('aria-label'), '轨迹')
+      assert.ok(btn.querySelector('svg'))
+
+      fireEvent.click(btn)
+
+      assert.equal(ensureTrajectory.mock.calls.length, 1)
+      assert.deepEqual(events, [
+        { type: 'biu:workbench-open', detail: null },
+        { type: 'biu:workbench-tab', detail: { tabId: 'trajectory', focus: true } },
+      ])
+    } finally {
+      offOpen()
+      offTab()
+    }
+  })
+
+  it('places the trajectory button in the chat header right toolbar next to the more menu', () => {
+    const shellSource = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
+    const match = shellSource.match(/<div className="chat-view-header-right">([\s\S]*?)<\/div>/)
+    assert.ok(match, 'expected chat-view-header-right toolbar')
+    assert.match(match[1]!, /<ChatHeaderTrajectoryButton\b/)
+    assert.match(match[1]!, /<ChatHeaderMoreMenu\b/)
+  })
+
+  it('opens a collapsed Workbench and activates the trajectory tab when clicking the header button', async () => {
+    const ctx = new Context()
+    await ctx.plugin(slots)
+    ctx.slots.fill('root', () => null, {
+      children: {
+        'workbench-tabs': { kind: 'list' },
+        'inspector-panels': { kind: 'list' },
+      },
+    })
+    const slotSvc = ctx.get('slots') as SlotsService
+    slotSvc.place('workbench-tabs', () => <div data-testid="trajectory-tab-content">Trajectory Content</div>, {
+      key: 'trajectory',
+      order: 20,
+      props: () => ({
+        tabId: 'trajectory',
+        tabLabel: '轨迹',
+        centerKinds: ['session'],
+        requiresSession: true,
+        ensureTrajectory: true,
+        focusOnCall: true,
+      }),
+    })
+
+    const state = {
+      sessions: [makeSession('s-1', '研发助手')],
+      agentId: 's-1',
+      busyAgents: {},
+      focusCallId: null,
+      inspectorReady: true,
+      sessionInspector: undefined,
+    }
+    const ensureTrajectory = vi.fn(async () => undefined)
+    const releaseTrajectory = vi.fn()
+    const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+    const sessionView = {
+      get: () => state,
+      patchInspector: async () => undefined,
+      ensureTrajectory,
+      releaseTrajectory,
+      clearInspectCall: () => undefined,
+    } as unknown as SessionViewService
+
+    let openFired = 0
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      useEffect(() => {
+        return onAppEvent('biu:workbench-open', () => {
+          openFired += 1
+          setOpen(true)
+        })
+      }, [])
+      return (
+        <>
+          <ChatHeaderTrajectoryButton useSessionView={useSessionView} sessionView={sessionView} />
+          <Workbench
+            open={open}
+            width={520}
+            onWidthChange={() => undefined}
+            useSessionView={useSessionView}
+            sessionView={sessionView}
+            slots={slotSvc}
+            renderSlot={() => null}
+          />
+        </>
+      )
+    }
+
+    const view = render(<Harness />)
+    assert.equal(
+      view.getByTestId('session-inspector').classList.contains('is-closed'),
+      true,
+      'workbench starts collapsed',
     )
 
-    const secondRowSlot = () => view.container.querySelector<HTMLElement>('[data-session-window] > [data-index="1"]')
-    assert.equal(secondRowSlot()?.style.transform, 'translateY(33px)')
+    await act(async () => {
+      fireEvent.click(view.getByTestId('chat-header-trajectory'))
+    })
 
-    const foldBtn = view.getByTestId('sidebar-session-fold-s-1')
-    fireEvent.click(foldBtn)
-    assert.equal(secondRowSlot()?.style.transform, 'translateY(66px)')
-
-    fireEvent.click(foldBtn)
-    assert.equal(secondRowSlot()?.style.transform, 'translateY(33px)')
+    assert.equal(openFired, 1)
+    assert.ok(ensureTrajectory.mock.calls.length >= 1)
+    await waitFor(() => {
+      assert.equal(view.getByTestId('session-inspector').classList.contains('is-closed'), false)
+      const pane = view.getByTestId('inspector-trajectory')
+      assert.equal(pane.classList.contains('is-active'), true)
+      assert.ok(view.getByTestId('trajectory-tab-content'))
+    })
   })
 })
 

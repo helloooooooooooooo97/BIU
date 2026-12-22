@@ -1,7 +1,7 @@
 import { memo, type DragEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
-import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, FolderMinusIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { SidebarMascot, resolveMascotStatus, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
@@ -10,20 +10,18 @@ import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
-import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
   sessionAppPath,
   type SessionListItem,
   type SessionSidebarGroup,
 } from '@biu/web-session-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
-import { SIDEBAR_ROW_MAIN_CLASS, SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
+import { SidebarRow } from '@biu/web-session-view/sidebar-row'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { chromeIcon, chromeIconClass } from './chrome-icon.ts'
 import {
   formatSessionTime,
   type AgentSidebarPrefs,
-  type AgentSubView,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
@@ -104,9 +102,6 @@ function acpRowBadgeLabel(item: SessionListItem): string {
 export const SessionRow = memo(function SessionRow({
   item,
   active,
-  activeView = '',
-  expanded = false,
-  canExpand = false,
   iconRail = false,
   status,
   statusSummary,
@@ -115,16 +110,12 @@ export const SessionRow = memo(function SessionRow({
   creator,
   showTime = true,
   rowMainProps,
-  onToggleExpand,
   onDelete,
   onPin,
   onOpen,
 }: {
   item: SessionListItem
   active: boolean
-  activeView?: AgentSubView
-  expanded?: boolean
-  canExpand?: boolean
   iconRail?: boolean
   status?: AgentActivityState
   statusSummary?: string
@@ -133,7 +124,6 @@ export const SessionRow = memo(function SessionRow({
   creator?: ChatMemberInfo | null
   showTime?: boolean
   rowMainProps: SessionRowMainProps
-  onToggleExpand?: (id: string) => void
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
@@ -181,53 +171,6 @@ export const SessionRow = memo(function SessionRow({
       {label}
       {timeNode}
     </button>
-  ) : canExpand && onToggleExpand ? (
-    <SidebarRowMain>
-      <button
-        type="button"
-        className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-        title={expanded ? t('sidebar.collapseTrajectory', { title: displayTitle }) : t('sidebar.expandTrajectory', { title: displayTitle })}
-        aria-label={expanded ? t('sidebar.collapseTrajectory', { title: displayTitle }) : t('sidebar.expandTrajectory', { title: displayTitle })}
-        aria-expanded={expanded}
-        data-testid={`sidebar-session-fold-${item.id}`}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          onToggleExpand(item.id)
-        }}
-      >
-        <span className="sidebar-rail-icon sidebar-group-fold">
-          <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
-            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
-          </span>
-          <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
-            <ChevronRightIcon
-              className={`size-4 shrink-0 opacity-80 sidebar-chevron${expanded ? ' is-open' : ''}`}
-            />
-          </span>
-        </span>
-      </button>
-      <Link
-        to={sessionAppPath(item.id)}
-        draggable={false}
-        onDragStart={(event: DragEvent<HTMLElement>) => event.preventDefault()}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-          if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-            event.preventDefault()
-            emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-          } else {
-            emitAppEvent('biu:expand-chat')
-          }
-        }}
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
-        data-dock-tip={displayTitle}
-        data-dock-tip-at="e"
-      >
-        {label}
-        {timeNode}
-      </Link>
-    </SidebarRowMain>
   ) : (
     <Link
       to={sessionAppPath(item.id)}
@@ -338,35 +281,6 @@ export const SessionRow = memo(function SessionRow({
           'data-dock-tip-at': 'e',
         }}
       />
-      {canExpand && expanded ? (
-        <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
-          <div className="flex min-w-0 flex-col" data-testid={`sidebar-session-subviews-${item.id}`}>
-            <SidebarRow
-              active={active && activeView === 'trajectory'}
-              attrs={{
-                'data-biu-kind': 'trajectory',
-                'data-biu-id': item.id,
-                'data-biu-label': t('sidebar.trajectoryLabel', { title: displayTitle }),
-              }}
-              main={
-                <Link
-                  to={`${sessionAppPath(item.id)}?view=trajectory`}
-                  data-testid={`sidebar-session-trajectory-${item.id}`}
-                  className={SIDEBAR_ROW_MAIN_CLASS}
-                  title={t('sidebar.viewTrajectory', { title: displayTitle })}
-                >
-                  <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                    <span className="sidebar-rail-icon">
-                      <MapIcon className="size-4 shrink-0" />
-                    </span>
-                  </span>
-                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{t('shell.trajectory')}</span>
-                </Link>
-              }
-            />
-          </div>
-        </SidebarFold>
-      ) : null}
     </div>
   )
 })

@@ -306,6 +306,8 @@ export const enUS = {
   'tool.listSummary': '{count} items',
 
   // Trajectory
+  'traj.tabLabel': 'Trajectory',
+  'traj.tabDescription': 'Inspect runtime events, tool calls, and request details for this agent',
   'traj.loadEventFailed': 'Failed to load event: {status}',
   'traj.loadRequestFailed': 'Failed to load request: {status}',
   'traj.noSessionTitle': 'No agent selected',

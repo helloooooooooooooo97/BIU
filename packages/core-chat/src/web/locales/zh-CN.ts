@@ -306,6 +306,8 @@ export const zhCN = {
   'tool.listSummary': '{count} 条',
 
   // Trajectory
+  'traj.tabLabel': '轨迹',
+  'traj.tabDescription': '查看当前代理的运行事件、工具调用与请求详情',
   'traj.loadEventFailed': '加载事件失败：{status}',
   'traj.loadRequestFailed': '加载 request 失败：{status}',
   'traj.noSessionTitle': '暂无代理',

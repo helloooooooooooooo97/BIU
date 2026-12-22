@@ -1,5 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import {
@@ -45,7 +45,6 @@ import {
   groupSessionsForSidebar,
   resolveSidebarGroupProjectPath,
   useCloudSessionCreators,
-  type AgentSubView,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
 import {
@@ -61,7 +60,6 @@ export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 const SESSION_ROW_PX = 33
 const SESSION_RAIL_ROW_PX = 36
 const SESSION_WINDOW_OVERSCAN = 4
-const SESSION_SUB_ROWS_PX = SESSION_ROW_PX
 
 const sessionRowMainClass = SIDEBAR_ROW_MAIN_CLASS
 
@@ -77,9 +75,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   sessions,
   rowKey,
   highlightId,
-  activeView = '',
-  expandedSessions,
-  onToggleExpand,
   agentStates,
   statusSummaries,
   dancing,
@@ -93,9 +88,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   sessions: SessionListItem[]
   rowKey: string
   highlightId: string | null
-  activeView?: AgentSubView
-  expandedSessions?: Record<string, boolean>
-  onToggleExpand?: (id: string) => void
   agentStates?: Record<string, AgentActivityState>
   statusSummaries?: Readonly<Record<string, string>>
   dancing: boolean
@@ -114,16 +106,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
     setScrollEl(node?.closest('[data-chat-scroll]') as HTMLElement | null)
     setScrollMargin(node?.offsetTop ?? 0)
   }, [])
-  const canExpand = !iconRail && !onOpen && Boolean(onToggleExpand)
-  const isRowExpanded = useCallback(
-    (id: string) => {
-      if (!canExpand) return false
-      const explicit = expandedSessions?.[id]
-      if (explicit !== undefined) return explicit
-      return Boolean(id === highlightId && activeView)
-    },
-    [activeView, canExpand, expandedSessions, highlightId],
-  )
   const count = sessions.length
 
   useLayoutEffect(() => {
@@ -131,20 +113,13 @@ const WindowedSessionList = memo(function WindowedSessionList({
     setScrollMargin((prev) => (prev === next ? prev : next))
   }, [count, iconRail, scrollEl])
 
-  const remeasureKey = iconRail
-    ? `rail:${count}`
-    : sessions.map((item) => (isRowExpanded(item.id) ? `${item.id}:1` : `${item.id}:0`)).join('|')
+  const remeasureKey = iconRail ? `rail:${count}` : `rows:${count}`
 
   const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
     count,
     getScrollElement: () => scrollEl,
     getItemKey: (index) => sessions[index]?.id ?? index,
-    estimateSize: (index) => {
-      if (iconRail) return SESSION_RAIL_ROW_PX
-      const item = sessions[index]
-      if (item && isRowExpanded(item.id)) return SESSION_ROW_PX + SESSION_SUB_ROWS_PX
-      return SESSION_ROW_PX
-    },
+    estimateSize: () => (iconRail ? SESSION_RAIL_ROW_PX : SESSION_ROW_PX),
     overscan: SESSION_WINDOW_OVERSCAN,
     scrollMargin,
     remeasureKey,
@@ -166,7 +141,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
       {items.map((row) => {
         const item = sessions[row.index]
         if (!item) return null
-        const expanded = isRowExpanded(item.id)
         return (
           <div
             key={`${rowKey}:${item.id}`}
@@ -182,9 +156,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
             <SessionRow
               item={item}
               active={item.id === highlightId}
-              activeView={item.id === highlightId ? activeView : ''}
-              expanded={expanded}
-              canExpand={canExpand}
               iconRail={iconRail}
               status={agentStates?.[item.id]}
               statusSummary={statusSummaries?.[item.id]}
@@ -193,7 +164,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
               rowMainProps={sessionRowMainProps}
-              onToggleExpand={onToggleExpand}
               onDelete={onDelete}
               onPin={onPin}
               onOpen={onOpen}
@@ -461,30 +431,11 @@ export const ChatSidebar = memo(function ChatSidebar({
     [isCloudSpace, myAccountId, membersById],
   )
 
-  const location = useLocation()
-  const activeAgentView: AgentSubView = useMemo(() => {
-    const raw = new URLSearchParams(location.search).get('view')
-    return raw === 'trajectory' ? raw : ''
-  }, [location.search])
-  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
-  const toggleSessionExpand = useCallback(
-    (id: string) => {
-      setExpandedSessions((prev) => {
-        const current = prev[id] ?? Boolean(id === highlightId && activeAgentView)
-        return { ...prev, [id]: !current }
-      })
-    },
-    [activeAgentView, highlightId],
-  )
-
   const list = (_section: SidebarSection, rowKey: string, rows: SessionListItem[]) => (
     <WindowedSessionList
       sessions={rows}
       rowKey={rowKey}
       highlightId={highlightId}
-      activeView={activeAgentView}
-      expandedSessions={expandedSessions}
-      onToggleExpand={popover ? undefined : toggleSessionExpand}
       agentStates={agentStates}
       statusSummaries={statusSummaries}
       dancing={dancing}

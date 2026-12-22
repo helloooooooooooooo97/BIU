@@ -1,12 +1,13 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react'
 import type { Context } from 'cordis'
-import { ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'
+import { ChatBubbleLeftRightIcon, MapIcon } from '@heroicons/react/16/solid'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/web-slots'
 import { ChatSelectBubble } from './chat-select-bubble.tsx'
 import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project-view'
 import type { PickService } from '@biu/core-pick/web'
 import type { DatabaseUi } from '@biu/type-file-system/ui'
+import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 export const name = 'chat-ui'
 export const inject = ['slots', 'sessionView', 'projectView']
@@ -51,6 +52,23 @@ export function apply(ctx: Context) {
   ctx.slots.place('stage', ChatThread, { key: 'chat-thread', order: 1, props })
   ctx.slots.place('stage-aside', StageChatMessageOutline, { key: 'chat-outline', order: 1, props })
   ctx.slots.place('trajectory', TrajectoryView, { key: 'trajectory', order: 1, props })
+  ctx.slots.place('workbench-tabs', TrajectoryView, {
+    key: 'trajectory',
+    order: 20,
+    props: () => ({
+      ...slotProps,
+      tabId: 'trajectory',
+      tabLabel: tChat('traj.tabLabel'),
+      tabLabelKey: `${CHAT_I18N_NS}:traj.tabLabel`,
+      tabDescription: tChat('traj.tabDescription'),
+      tabDescriptionKey: `${CHAT_I18N_NS}:traj.tabDescription`,
+      tabIcon: MapIcon,
+      centerKinds: ['session'],
+      requiresSession: true,
+      ensureTrajectory: true,
+      focusOnCall: true,
+    }),
+  })
   ctx.slots.place('composer', ChatComposer, {
     key: 'chat',
     order: 10,
