@@ -979,6 +979,7 @@ export function SessionRecordChat({
             <ChatNodeList
               nodes={mountedNodes}
               agentId={agentId}
+              runtime={activeSession?.runtime}
               newestFirst={false}
               onInspect={NOOP_INSPECT}
               onFork={onFork}

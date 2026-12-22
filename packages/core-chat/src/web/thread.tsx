@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'reac
 import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import './chat-thread.css'
 import { useNavigate } from 'react-router-dom'
+import type { SessionRuntime } from '@biu/types/session'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/types/slots'
 import { useT } from '@biu/public-i18n/react'
@@ -72,6 +73,20 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   )
   const pending = Boolean(agentId && isAgentStateActive(agentStatuses.get(agentId)?.state))
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const activeStatus = agentId ? agentStatuses.get(agentId) : undefined
+  const activeSession = useMemo(
+    () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
+    [agentId, sessions],
+  )
+  const storeEngine = activeStatus && activeStatus.revision > 0 ? activeStatus.engine : undefined
+  const runtime: SessionRuntime | undefined =
+    storeEngine?.kind === 'acp'
+      ? 'acp'
+      : storeEngine?.kind === 'terminal-cli'
+        ? (storeEngine.terminal?.fallbackKind ?? activeSession?.runtime)
+        : storeEngine?.kind === 'native'
+          ? 'native'
+          : activeSession?.runtime
   const error = useSessionViewValue(sessionSource, (state) => state.error)
   const hasMoreOlder = useSessionViewValue(sessionSource, (state) => state.hasMoreOlder)
   const loadingOlder = useSessionViewValue(sessionSource, (state) => state.loadingOlder)
@@ -170,6 +185,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         onFork={onFork}
         sessions={sessions}
         agentId={agentId ?? undefined}
+        runtime={runtime}
         virtualize={virtualize}
         scrollRef={scrollRef}
         scrollEpoch={scrollEpoch}

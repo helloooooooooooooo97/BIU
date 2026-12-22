@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import type { SessionRuntime } from '@biu/types/session'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { parsePicks, pickDomAttrs, pickPreview, splitPickStream } from '@biu/core-pick/web'
 import { ContentEditsTable } from '../content-edits-table.tsx'
@@ -95,6 +96,7 @@ function NodeView({
   senderTitle,
   senderMascot,
   agentId,
+  runtime,
 }: {
   node: ChatNode
   /** 用户消息发起的本回合回复（统计挂在用户气泡下） */
@@ -108,6 +110,7 @@ function NodeView({
   senderTitle?: string
   senderMascot?: SessionListItem['mascot']
   agentId?: string
+  runtime?: SessionRuntime
 }) {
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
@@ -205,7 +208,7 @@ function NodeView({
         {...pickDomAttrs('reply', node.id, pickPreview(node.copyText) || 'reply')}
       >
         <div className="chat-reply-body">
-          <ReplyParts node={node} onInspect={onInspect} expanded={expanded} />
+          <ReplyParts node={node} onInspect={onInspect} expanded={expanded} runtime={runtime} />
           {agentId && node.turn != null && node.contentEdits?.length ? (
             <ContentEditsTable files={node.contentEdits} agentId={agentId} turn={node.turn} />
           ) : null}

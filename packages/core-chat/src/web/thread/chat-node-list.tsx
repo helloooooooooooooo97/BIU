@@ -1,5 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import { defaultRangeExtractor, useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
+import type { SessionRuntime } from '@biu/types/session'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { pickDomAttrs, pickPreview } from '@biu/core-pick/web'
 import { groupNodesIntoTurns } from '../thread-reveal.ts'
@@ -18,6 +19,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   onFork,
   sessions = [],
   agentId,
+  runtime,
   newestFirst = false,
   virtualize = false,
   scrollRef,
@@ -33,6 +35,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   onFork: (upToSeq?: number) => void | Promise<void>
   sessions?: SessionListItem[]
   agentId?: string
+  runtime?: SessionRuntime
   newestFirst?: boolean
   virtualize?: boolean
   scrollRef?: RefObject<HTMLElement | null>
@@ -69,6 +72,7 @@ export const ChatNodeList = memo(function ChatNodeList({
     for (let i = 0; i < sessions.length; i += 1) map.set(sessions[i]!.id, sessions[i]!)
     return map
   }, [sessions])
+  const resolvedRuntime = runtime ?? (agentId ? sessionById.get(agentId)?.runtime : undefined)
   const liveTurnId = grouped.at(-1)?.[0]?.id
   const turns = useMemo(() => (newestFirst ? [...grouped].reverse() : grouped), [grouped, newestFirst])
 
@@ -153,6 +157,7 @@ export const ChatNodeList = memo(function ChatNodeList({
                 senderTitle={senderSession?.title}
                 senderMascot={senderSession?.mascot}
                 agentId={agentId}
+                runtime={node.kind === 'reply' ? resolvedRuntime : undefined}
               />
             </div>
           )
