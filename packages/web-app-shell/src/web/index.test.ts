@@ -228,6 +228,15 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(css, /\.sidebar-tree-branch\.is-depth-3 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 48px;/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-4 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main \{[^}]*padding-left: 64px;/s)
   assert.match(css, /\.sidebar-race-status-dot \{/)
+  // Generic row button reset must not override pipeline step badge button sizing, pill fill, or left spacing
+  assert.match(
+    css,
+    /\.chat-session-row>button:not\(\.sidebar-pipeline-step-badge\)\s*\{/,
+  )
+  assert.match(
+    css,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*height:\s*16px;[^}]*margin:\s*0 0 0 6px;[^}]*padding:\s*0 4px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*10px;[^}]*line-height:\s*1;/s,
+  )
   const channelSidebarRowSrc = readFileSync(
     resolve(import.meta.dirname, '../../../core-channels/src/web/channel-sidebar-row.tsx'),
     'utf8',
