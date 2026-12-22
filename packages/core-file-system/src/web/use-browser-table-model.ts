@@ -10,6 +10,8 @@ import {
   type SetStateAction,
 } from 'react'
 import { runWithFinally as runAsyncFinally } from '@biu/web-client/async-utils'
+import type { Locale } from '@biu/public-i18n'
+import { useLocale } from '@biu/public-i18n/react'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'
@@ -30,6 +32,7 @@ import { listCollection } from './db-client.ts'
 import {
   contentFieldKey,
   defaultColumnKeys,
+  enumDisplayLabel,
   fieldEntries,
   filterFieldValueOptions,
   flattenTagColumns,
@@ -48,6 +51,7 @@ import {
   tagColumnTitle,
   type GroupBucket,
 } from './fields.ts'
+import { resolveGroupField } from './group-strategies.ts'
 import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { COL_WIDTH_MAX, COL_WIDTH_MIN, applyGroupConfig, type GroupConfig, type SavedView } from './saved-view.ts'
 import { LiveTableCellSelection, type TableSelectionModel } from './table-cell-selection.ts'
@@ -343,7 +347,33 @@ function deriveViewColumnsMeta(params: {
  * 统一派生列集合、分组桶、树展开/子行加载、TablePaintNode 扁平列表、选区模型、
  * 固定列偏移、列宽拖拽、折叠 FLIP 动画与分组按需补页。
  */
+export function localizeSelectGroupBuckets(
+  buckets: GroupBucket[],
+  schema: CollectionSchema | undefined,
+  groupBy: string,
+  packs: CollectionSchemaPack[],
+  locale: Locale,
+): GroupBucket[] {
+  if (!buckets.length || !groupBy || groupBy === 'shareScope' || groupBy === 'table' || groupBy === 'tablePath') {
+    return buckets
+  }
+  const field = resolveGroupField(schema, groupBy, packs)?.field
+  if (!field?.enum?.length) return buckets
+  const kind = resolveFieldType(field)
+  if (kind !== 'select' && kind !== 'multi-select') return buckets
+  let changed = false
+  const next = buckets.map((bucket) => {
+    if (!bucket.key) return bucket
+    const localized = enumDisplayLabel(field, bucket.key, locale)
+    if (localized === bucket.label) return bucket
+    changed = true
+    return { ...bucket, label: localized }
+  })
+  return changed ? next : buckets
+}
+
 export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
+  const locale = useLocale()
   const {
     collectionPath,
     dataPath,
@@ -617,11 +647,11 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
 
   const rawGrouped = useMemo(() => {
     if (!grouping) return groupRecords(visible, schema, groupBy, tagCatalog)
-    if (groupBuckets.length) return groupBuckets
+    if (groupBuckets.length) return localizeSelectGroupBuckets(groupBuckets, schema, groupBy, tagCatalog, locale)
     // 分享列是计算属性。用行上的 shareScope 再分组，会把「分享出去的私人记录」先画进共享，等 $scope 组桶到了再跳。
     if (groupBy === 'shareScope') return []
     return groupRecords(visible, schema, groupBy, tagCatalog)
-  }, [tagCatalog, groupBuckets, groupBy, grouping, schema, visible])
+  }, [tagCatalog, groupBuckets, groupBy, grouping, locale, schema, visible])
 
   const panelGroups = useMemo(
     () => (grouping ? applyGroupConfig(rawGrouped, groupConfig, { includeHidden: true }) : []),

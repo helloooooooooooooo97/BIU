@@ -368,6 +368,16 @@ const BUILTIN_ENUM_RULES: readonly BuiltinEnumRule[] = [
     },
   },
   {
+    required: ['waiting', 'working', 'error', 'review', 'idle'],
+    labels: {
+      waiting: 'builtinEnum.agentActivityState.waiting',
+      working: 'builtinEnum.agentActivityState.working',
+      error: 'builtinEnum.agentActivityState.error',
+      review: 'builtinEnum.agentActivityState.review',
+      idle: 'builtinEnum.agentActivityState.idle',
+    },
+  },
+  {
     required: ['approval', 'task', 'session', 'channel', 'system'],
     labels: {
       approval: 'builtinEnum.noticeKind.approval',

@@ -5,6 +5,8 @@ import { onAppEvent } from '@biu/web-client/app-events'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { INSPECTOR_CATALOG_COLLECTION_PATH, defaultSeedViewsForCollection } from '../catalog-views.ts'
 import { enumDisplayLabel } from '../shared/field-primitives.ts'
+import { filterFieldValueOptions, groupListKeys, groupRecords } from '../shared/fields.ts'
+import { localizeSelectGroupBuckets } from './use-browser-table-model.ts'
 import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { localizeRecordTitle } from './sidebar-preview.ts'
@@ -262,4 +264,89 @@ test('localizes legacy seeded views, default record titles, and built-in system 
   const mcpStatus = { type: 'select' as const, enum: ['idle', 'connecting', 'ready', 'error'] }
   expect(enumDisplayLabel(mcpStatus, 'ready', 'en-US')).toBe('Ready')
   expect(enumDisplayLabel(mcpStatus, 'ready', 'zh-CN')).toBe('就绪')
+})
+
+test('localizes /agents activityState labels across cells, groups, filters, and cached buckets while preserving keys and order', () => {
+  const activityField = {
+    type: 'select' as const,
+    label: '状态',
+    enum: ['waiting', 'working', 'error', 'review', 'idle'],
+    computed: true,
+    writable: false,
+    sortable: true,
+  }
+  const agentsSchema = {
+    labelField: 'title',
+    fields: {
+      id: { type: 'string' as const, label: 'ID' },
+      createdAt: { type: 'datetime' as const, label: '创建时间' },
+      updatedAt: { type: 'datetime' as const, label: '更新时间' },
+      title: { type: 'string' as const, label: '标题', writable: true },
+      activityState: activityField,
+    },
+  }
+  const rows = [
+    { id: 'a1', title: 'Agent 1', activityState: 'working' },
+    { id: 'a2', title: 'Agent 2', activityState: 'error' },
+    { id: 'a3', title: 'Agent 3', activityState: 'idle' },
+  ]
+
+  try {
+    setLocalePreference('zh-CN')
+    expect(enumDisplayLabel(activityField, 'waiting')).toBe('等待审批')
+    expect(enumDisplayLabel(activityField, 'working')).toBe('运行中')
+    expect(enumDisplayLabel(activityField, 'error')).toBe('出错')
+    expect(enumDisplayLabel(activityField, 'review')).toBe('待审阅')
+    expect(enumDisplayLabel(activityField, 'idle')).toBe('空闲')
+    expect(groupListKeys(agentsSchema, 'activityState').slice(0, 5)).toEqual([
+      { key: 'waiting', label: '等待审批' },
+      { key: 'working', label: '运行中' },
+      { key: 'error', label: '出错' },
+      { key: 'review', label: '待审阅' },
+      { key: 'idle', label: '空闲' },
+    ])
+    expect(groupRecords(rows, agentsSchema, 'activityState').map((b) => ({ key: b.key, label: b.label }))).toEqual([
+      { key: 'working', label: '运行中' },
+      { key: 'error', label: '出错' },
+      { key: 'idle', label: '空闲' },
+    ])
+    expect(filterFieldValueOptions(rows, 'activityState', activityField)).toEqual([
+      { value: 'waiting', label: '等待审批' },
+      { value: 'working', label: '运行中' },
+      { value: 'error', label: '出错' },
+      { value: 'review', label: '待审阅' },
+      { value: 'idle', label: '空闲' },
+    ])
+
+    const cachedZh = groupRecords(rows, agentsSchema, 'activityState')
+    setLocalePreference('en-US')
+    expect(groupListKeys(agentsSchema, 'activityState').slice(0, 5)).toEqual([
+      { key: 'waiting', label: 'Waiting' },
+      { key: 'working', label: 'Working' },
+      { key: 'error', label: 'Error' },
+      { key: 'review', label: 'Review' },
+      { key: 'idle', label: 'Idle' },
+    ])
+    expect(filterFieldValueOptions(rows, 'activityState', activityField)).toEqual([
+      { value: 'waiting', label: 'Waiting' },
+      { value: 'working', label: 'Working' },
+      { value: 'error', label: 'Error' },
+      { value: 'review', label: 'Review' },
+      { value: 'idle', label: 'Idle' },
+    ])
+    const refreshedEn = localizeSelectGroupBuckets(cachedZh, agentsSchema, 'activityState', [], 'en-US')
+    expect(refreshedEn.map((b) => ({ key: b.key, label: b.label }))).toEqual([
+      { key: 'working', label: 'Working' },
+      { key: 'error', label: 'Error' },
+      { key: 'idle', label: 'Idle' },
+    ])
+    expect(localizeSelectGroupBuckets(refreshedEn, agentsSchema, 'activityState', [], 'en-US')).toBe(refreshedEn)
+
+    // Ensure mcpStatus enum (idle/connecting/ready/error) stays distinct
+    const mcpStatus = { type: 'select' as const, enum: ['idle', 'connecting', 'ready', 'error'] }
+    expect(enumDisplayLabel(mcpStatus, 'error', 'zh-CN')).toBe('错误')
+    expect(enumDisplayLabel(mcpStatus, 'idle', 'zh-CN')).toBe('空闲')
+  } finally {
+    setLocalePreference('zh-CN')
+  }
 })
