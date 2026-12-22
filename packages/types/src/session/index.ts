@@ -19,6 +19,29 @@ export {
 } from './session-mascot-name.ts'
 export { isSessionCompactPoint, sessionCompactSummaryText } from './compact-point.ts'
 export { formatLiveUiContext, sanitizeLiveUiContext, type LiveUiContext } from './live-ui-context.ts'
+export {
+  PIPELINE_UNGROUPED_WORKTREE_KEY,
+  buildWorktreePipelines,
+  detectDependsOnCycle,
+  isPipelineNodeCompleted,
+  isPipelineTurnComplete,
+  normalizeDependsOnList,
+  normalizeHandoffMode,
+  normalizeHandoffTriggeredFrom,
+  normalizePipelineWorktreeKey,
+  pipelineGroupKey,
+  type PipelineComponent,
+  type PipelineEdge,
+  type PipelineHandoffMode,
+  type PipelineNodeInput,
+  type PipelineTopologyNode,
+} from './pipeline-dag.ts'
+import {
+  normalizeDependsOnList,
+  normalizeHandoffMode,
+  normalizeHandoffTriggeredFrom,
+  type PipelineHandoffMode,
+} from './pipeline-dag.ts'
 export const SESSION_FORMAT_VERSION = 1
 
 /**
@@ -530,6 +553,16 @@ export interface SessionConfig {
    * 未设 / 0 = 不限制（默认，无限步）。正整数表示硬上限，到顶即自动停止并落一条 assistant 消息。
    */
   maxSteps?: number
+  /** 流水线 DAG 前置依赖代理 ID 列表（B.dependsOn 含 A.id 表示 A -> B）。 */
+  dependsOn?: string[]
+  /** 可选：所属流水线自定义标题（缺省取拓扑首节点标题）。 */
+  pipelineTitle?: string
+  /** 可选：作为下游棒预设的接力任务指令（自动或手动接棒时组装进精简接力包）。 */
+  pipelinePrompt?: string
+  /** 接力触发模式：'manual'（默认半自动，完成后发通知确认启动）或 'auto'（显式开启全自动接棒）。 */
+  handoffMode?: PipelineHandoffMode
+  /** 已触发过接棒的上游代理 ID -> 触发时间戳（ms），用于保证每条 (A, B) 边幂等只自动触发一次。 */
+  handoffTriggeredFrom?: Record<string, number>
 }
 
 /** 检查器打开的页签和各栏库路径，跟这条 session 走。开合/宽度/跟随只记本机。 */
@@ -784,6 +817,18 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   }
   const locale = normalizeSessionLocale(raw.locale)
   if (locale) next.locale = locale
+  const dependsOn = normalizeDependsOnList(raw.dependsOn)
+  if (dependsOn.length) next.dependsOn = dependsOn
+  if (typeof raw.pipelineTitle === 'string' && raw.pipelineTitle.trim()) {
+    next.pipelineTitle = raw.pipelineTitle.trim().slice(0, 80)
+  }
+  if (typeof raw.pipelinePrompt === 'string' && raw.pipelinePrompt.trim()) {
+    next.pipelinePrompt = raw.pipelinePrompt.trim().slice(0, 16_000)
+  }
+  const handoffMode = normalizeHandoffMode(raw.handoffMode)
+  if (handoffMode) next.handoffMode = handoffMode
+  const handoffTriggeredFrom = normalizeHandoffTriggeredFrom(raw.handoffTriggeredFrom)
+  if (handoffTriggeredFrom) next.handoffTriggeredFrom = handoffTriggeredFrom
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined
 }
@@ -792,7 +837,20 @@ export function mergeSessionConfig(
   base: SessionConfig | undefined,
   patch: Omit<
     SessionConfig,
-    'title' | 'runtime' | 'acp' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale' | 'maxSteps'
+    | 'title'
+    | 'runtime'
+    | 'acp'
+    | 'systemPrompt'
+    | 'inspector'
+    | 'goal'
+    | 'skipLlmImages'
+    | 'locale'
+    | 'maxSteps'
+    | 'dependsOn'
+    | 'pipelineTitle'
+    | 'pipelinePrompt'
+    | 'handoffMode'
+    | 'handoffTriggeredFrom'
   > & {
     title?: string | null
     runtime?: SessionRuntime | null
@@ -803,6 +861,11 @@ export function mergeSessionConfig(
     skipLlmImages?: boolean | null
     locale?: string | null
     maxSteps?: number | null
+    dependsOn?: string[] | null
+    pipelineTitle?: string | null
+    pipelinePrompt?: string | null
+    handoffMode?: PipelineHandoffMode | null
+    handoffTriggeredFrom?: Record<string, number> | null
   },
 ): SessionConfig | undefined {
   const next: SessionConfig = { ...(base ?? {}) }
@@ -944,6 +1007,37 @@ export function mergeSessionConfig(
     const maxSteps = normalizeMaxSteps(patch.maxSteps)
     if (maxSteps) next.maxSteps = maxSteps
     else delete next.maxSteps
+  }
+  if ('dependsOn' in patch) {
+    if (patch.dependsOn == null) {
+      delete next.dependsOn
+    } else {
+      const deps = normalizeDependsOnList(patch.dependsOn)
+      if (deps.length) next.dependsOn = deps
+      else delete next.dependsOn
+    }
+  }
+  if ('pipelineTitle' in patch) {
+    if (patch.pipelineTitle == null || !String(patch.pipelineTitle).trim()) delete next.pipelineTitle
+    else next.pipelineTitle = String(patch.pipelineTitle).trim().slice(0, 80)
+  }
+  if ('pipelinePrompt' in patch) {
+    if (patch.pipelinePrompt == null || !String(patch.pipelinePrompt).trim()) delete next.pipelinePrompt
+    else next.pipelinePrompt = String(patch.pipelinePrompt).trim().slice(0, 16_000)
+  }
+  if ('handoffMode' in patch) {
+    const mode = normalizeHandoffMode(patch.handoffMode)
+    if (mode) next.handoffMode = mode
+    else delete next.handoffMode
+  }
+  if ('handoffTriggeredFrom' in patch) {
+    if (patch.handoffTriggeredFrom == null) {
+      delete next.handoffTriggeredFrom
+    } else {
+      const triggered = normalizeHandoffTriggeredFrom(patch.handoffTriggeredFrom)
+      if (triggered) next.handoffTriggeredFrom = triggered
+      else delete next.handoffTriggeredFrom
+    }
   }
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined

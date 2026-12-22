@@ -2,6 +2,7 @@ import { deepEqual } from 'fast-equals'
 import {
   mergeContentEditFiles,
   type HostAgentStateSnapshot,
+  type PipelineHandoffMode,
   type SessionAcpConfig,
   type SessionGoal,
   type SessionInspectorBind,
@@ -43,6 +44,18 @@ export interface SessionListItem {
   goal?: SessionGoal
   runtime?: SessionRuntime
   acp?: SessionAcpConfig
+  /** 流水线 DAG 前置依赖代理 ID 列表 */
+  dependsOn?: string[]
+  /** 可选：所属流水线自定义名称 */
+  pipelineTitle?: string
+  /** 可选：下游接力任务指令 */
+  pipelinePrompt?: string
+  /** 接力触发模式（'manual' | 'auto'） */
+  handoffMode?: PipelineHandoffMode
+  /** 已自动触发过接棒的上游代理 ID -> 时间戳 */
+  handoffTriggeredFrom?: Record<string, number>
+  /** 最近一次已完成回合的结束原因（用于流水线完成判定兜底） */
+  lastTurnEndReason?: string
 }
 
 export type ConversationView = 'chat' | 'debug'
@@ -239,7 +252,13 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       !jsonOptionalEqual(left.inspector, right.inspector) ||
       !jsonOptionalEqual(left.goal, right.goal) ||
       (left.runtime ?? 'native') !== (right.runtime ?? 'native') ||
-      !jsonOptionalEqual(left.acp, right.acp)
+      !jsonOptionalEqual(left.acp, right.acp) ||
+      !tagsEqual(left.dependsOn, right.dependsOn) ||
+      (left.pipelineTitle ?? '') !== (right.pipelineTitle ?? '') ||
+      (left.pipelinePrompt ?? '') !== (right.pipelinePrompt ?? '') ||
+      (left.handoffMode ?? 'manual') !== (right.handoffMode ?? 'manual') ||
+      !jsonOptionalEqual(left.handoffTriggeredFrom, right.handoffTriggeredFrom) ||
+      (left.lastTurnEndReason ?? '') !== (right.lastTurnEndReason ?? '')
     ) {
       return false
     }

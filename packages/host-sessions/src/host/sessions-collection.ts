@@ -19,16 +19,20 @@ import { attachRecordWarnings, recordBuiltinValues, normalizeSchemaValue } from 
 import {
   AGENT_ACTIVITY_STATE_ORDER,
   agentActivityStateRank,
+  detectDependsOnCycle,
   formatAcpCommandLine,
   isAgentStateActive,
   isErrorTurnEndReason,
   isSessionCompactPoint,
   nameFromSessionMascot,
+  normalizeDependsOnList,
+  normalizeHandoffMode,
   normalizeSessionConfig,
   parseAcpCommandLine,
   type AgentActivityState,
   type HostAgentStateSnapshot,
   type MessageSender,
+  type PipelineHandoffMode,
   type SessionAcpConfig,
   type SessionConfig,
   type SessionEvent,
@@ -108,10 +112,17 @@ type SessionsLike = {
   rename: (id: string, title: string) => Promise<unknown>
   patchConfig: (
     id: string,
-    patch: Omit<SessionConfig, 'maxSteps' | 'runtime' | 'acp'> & {
+    patch: Omit<
+      SessionConfig,
+      'maxSteps' | 'runtime' | 'acp' | 'dependsOn' | 'pipelineTitle' | 'pipelinePrompt' | 'handoffMode'
+    > & {
       maxSteps?: number | null
       runtime?: SessionRuntime | null
       acp?: SessionAcpConfig | null
+      dependsOn?: string[] | null
+      pipelineTitle?: string | null
+      pipelinePrompt?: string | null
+      handoffMode?: PipelineHandoffMode | null
     },
   ) => Promise<unknown>
   delete: (id: string) => Promise<boolean>
@@ -514,6 +525,9 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     extraTools: Array.isArray(row.config?.extraTools) ? row.config.extraTools.map(String) : [],
     autoCompactInputTokens: row.config?.autoCompactInputTokens ?? 0,
     maxSteps: row.config?.maxSteps ?? 0,
+    pipelineTitle: row.config?.pipelineTitle ?? '',
+    pipelinePrompt: row.config?.pipelinePrompt ?? '',
+    handoffMode: row.config?.handoffMode ?? 'manual',
     ...(typeof row.lastTurnEndedAt === 'number' && Number.isFinite(row.lastTurnEndedAt) && row.lastTurnEndedAt > 0
       ? { lastTurnEndedAt: row.lastTurnEndedAt }
       : {}),
@@ -530,6 +544,7 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
       updatedAt: row.updatedAt,
       emoji: row.config?.emoji,
       tag: row.config?.tag,
+      dependsOn: row.config?.dependsOn ?? [],
     }),
   }
   return applyLiveActivityFields(base, hooks, row.config)
@@ -913,7 +928,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     records: { update: true, create: Boolean(sessions.create), delete: true, allocateId: true },
     schema: {
-      builtins: ['appearance', 'tag', 'tree', 'order', 'audit', 'recordViews'],
+      builtins: ['appearance', 'tag', 'tree', 'deps', 'order', 'audit', 'recordViews'],
       contentField: 'events',
       contentBackend: 'computed',
       columns: ['title', 'activityState', 'tag', 'eventCount', 'projectPath', 'updatedAt'],
@@ -957,6 +972,9 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         extraTools: { type: 'multi-select', label: '额外工具', writable: true },
         autoCompactInputTokens: { type: 'number', label: '自动压缩上限', writable: true },
         maxSteps: { type: 'number', label: '单回合最大步数', writable: true },
+        pipelineTitle: { type: 'string', label: '流水线名称', writable: true },
+        pipelinePrompt: { type: 'string', label: '接力任务指令', writable: true },
+        handoffMode: { type: 'select', label: '接力模式', enum: ['manual', 'auto'], writable: true },
         updatedAt: { type: 'datetime', label: '更新时间', sortable: true },
         mascotName: { type: 'string', label: '形象', computed: true },
         mascotShape: { type: 'select', label: '外形', enum: [...GROK_SHAPES], computed: true },
@@ -1098,10 +1116,17 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       const acpModelPatch = parseAcpModelPatch(patch)
       const acpConfigOptionsPatch = parseAcpConfigOptionsPatch(patch)
       if (typeof patch.title === 'string') await sessions.rename(id, patch.title)
-      const config: Omit<SessionConfig, 'maxSteps' | 'runtime' | 'acp'> & {
+      const config: Omit<
+        SessionConfig,
+        'maxSteps' | 'runtime' | 'acp' | 'dependsOn' | 'pipelineTitle' | 'pipelinePrompt' | 'handoffMode'
+      > & {
         maxSteps?: number | null
         runtime?: SessionRuntime | null
         acp?: SessionAcpConfig | null
+        dependsOn?: string[] | null
+        pipelineTitle?: string | null
+        pipelinePrompt?: string | null
+        handoffMode?: PipelineHandoffMode | null
       } = {}
       if ('emoji' in patch) config.emoji = String(patch.emoji ?? '')
       if ('tag' in patch) config.tag = normalizeSchemaValue(patch.tag)
@@ -1212,6 +1237,42 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         const n = Number(patch.maxSteps)
         config.maxSteps = Number.isFinite(n) && n > 0 ? Math.floor(n) : null
       }
+      if ('dependsOn' in patch) {
+        if (patch.dependsOn == null) {
+          config.dependsOn = null
+        } else {
+          const rawDeps = Array.isArray(patch.dependsOn)
+            ? patch.dependsOn.map((item) => String(item ?? '').trim()).filter(Boolean)
+            : []
+          if (rawDeps.includes(id)) {
+            throw new Error(`检测到依赖环路（${id} → ${id}）：代理不能依赖自身`)
+          }
+          const nextDeps = normalizeDependsOnList(rawDeps, id)
+          if (nextDeps.length) {
+            const allSummaries = await sessions.listSummaries()
+            const depsMap = new Map<string, readonly string[] | undefined>()
+            for (const row of allSummaries) {
+              depsMap.set(row.id, row.config?.dependsOn)
+            }
+            const cycle = detectDependsOnCycle(id, nextDeps, depsMap)
+            if (cycle) {
+              throw new Error(`检测到依赖环路（${cycle.join(' → ')}），已拒绝写入 dependsOn`)
+            }
+          }
+          config.dependsOn = nextDeps.length ? nextDeps : null
+        }
+      }
+      if ('pipelineTitle' in patch) {
+        const val = typeof patch.pipelineTitle === 'string' ? patch.pipelineTitle.trim() : ''
+        config.pipelineTitle = val ? val.slice(0, 80) : null
+      }
+      if ('pipelinePrompt' in patch) {
+        const val = typeof patch.pipelinePrompt === 'string' ? patch.pipelinePrompt.trim() : ''
+        config.pipelinePrompt = val ? val.slice(0, 16_000) : null
+      }
+      if ('handoffMode' in patch) {
+        config.handoffMode = normalizeHandoffMode(patch.handoffMode) ?? null
+      }
       if (Object.keys(config).length) await sessions.patchConfig(id, config)
       if ('projectPath' in patch && sessions.setProject) {
         const path = String(patch.projectPath ?? '').trim()
@@ -1274,8 +1335,34 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (typeof fields.model === 'string' && fields.model.trim()) {
               initConfig.model = fields.model.trim()
             }
+            const requestedId = typeof fields.id === 'string' && fields.id.trim() ? fields.id.trim() : undefined
+            if (Array.isArray(fields.dependsOn)) {
+              const rawDeps = fields.dependsOn.map((item) => String(item ?? '').trim()).filter(Boolean)
+              if (requestedId && rawDeps.includes(requestedId)) {
+                throw new Error(`检测到依赖环路（${requestedId} → ${requestedId}）：代理不能依赖自身`)
+              }
+              const nextDeps = normalizeDependsOnList(rawDeps, requestedId)
+              if (nextDeps.length && requestedId) {
+                const allSummaries = await sessions.listSummaries()
+                const depsMap = new Map<string, readonly string[] | undefined>()
+                for (const row of allSummaries) depsMap.set(row.id, row.config?.dependsOn)
+                const cycle = detectDependsOnCycle(requestedId, nextDeps, depsMap)
+                if (cycle) {
+                  throw new Error(`检测到依赖环路（${cycle.join(' → ')}），已拒绝创建`)
+                }
+              }
+              if (nextDeps.length) initConfig.dependsOn = nextDeps
+            }
+            if (typeof fields.pipelineTitle === 'string' && fields.pipelineTitle.trim()) {
+              initConfig.pipelineTitle = fields.pipelineTitle.trim().slice(0, 80)
+            }
+            if (typeof fields.pipelinePrompt === 'string' && fields.pipelinePrompt.trim()) {
+              initConfig.pipelinePrompt = fields.pipelinePrompt.trim().slice(0, 16_000)
+            }
+            const mode = normalizeHandoffMode(fields.handoffMode)
+            if (mode) initConfig.handoffMode = mode
             const rec = await sessions.create!({
-              ...(typeof fields.id === 'string' && fields.id.trim() ? { id: fields.id.trim() } : {}),
+              ...(requestedId ? { id: requestedId } : {}),
               ...(typeof fields.title === 'string' ? { title: fields.title } : {}),
               ...(Object.keys(initConfig).length ? { config: initConfig } : {}),
             })

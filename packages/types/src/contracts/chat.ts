@@ -97,10 +97,17 @@ export const SESSION_CONTRACTS = {
     method: 'POST',
     path: '/api/agents',
     body: z.object({
+      title: z.optional(z.string()),
       projectPath: z.optional(z.string()),
       createProject: z.optional(z.boolean()),
       runtime: z.optional(z.enum(['native', 'acp'])),
       acp: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
+      provider: z.optional(z.enum(['deepseek', 'openai', 'anthropic'])),
+      model: z.optional(z.string()),
+      dependsOn: z.optional(z.array(z.string())),
+      pipelineTitle: z.optional(z.string()),
+      pipelinePrompt: z.optional(z.string()),
+      handoffMode: z.optional(z.enum(['manual', 'auto'])),
     }),
     response: z.looseObject({
       id: z.string(),
@@ -287,8 +294,49 @@ export const SESSION_CONTRACTS = {
       pinned: z.optional(z.boolean()),
       autoCompactInputTokens: z.optional(z.number()),
       maxSteps: z.optional(z.nullable(z.number())),
+      dependsOn: z.optional(z.nullable(z.array(z.string()))),
+      pipelineTitle: z.optional(z.nullable(z.string())),
+      pipelinePrompt: z.optional(z.nullable(z.string())),
+      handoffMode: z.optional(z.nullable(z.enum(['manual', 'auto']))),
     }),
     response: z.record(z.string(), z.unknown()),
+  }),
+
+  pipeline: defineApiContract({
+    method: 'GET',
+    path: '/api/agents/:id/pipeline',
+    response: z.looseObject({
+      pipelineKey: z.string(),
+      worktreeKey: z.string(),
+      worktreePath: z.optional(z.string()),
+      rootAgentId: z.string(),
+      title: z.string(),
+      completedCount: z.number(),
+      totalCount: z.number(),
+      hadCycle: z.optional(z.boolean()),
+      gitSummary: z.optional(z.string()),
+      nodes: z.array(z.record(z.string(), z.unknown())),
+      edges: z.array(z.object({ from: z.string(), to: z.string() })),
+    }),
+  }),
+
+  handoff: defineApiContract({
+    method: 'POST',
+    path: '/api/agents/:id/handoff',
+    body: z.optional(
+      z.object({
+        prompt: z.optional(z.string()),
+        force: z.optional(z.boolean()),
+      }),
+    ),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      agentId: z.optional(z.string()),
+      packet: z.optional(z.string()),
+      triggeredFrom: z.optional(z.record(z.string(), z.number())),
+      agentState: z.optional(hostAgentStateSnapshotSchema),
+      error: z.optional(z.string()),
+    }),
   }),
 
   sendMessage: defineApiContract({

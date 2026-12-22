@@ -1,6 +1,7 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react'
 import type { Context } from 'cordis'
-import { ChatBubbleLeftRightIcon, MapIcon } from '@heroicons/react/16/solid'
+import { ArrowRightCircleIcon, ChatBubbleLeftRightIcon, MapIcon } from '@heroicons/react/16/solid'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/web-slots'
 import { ChatSelectBubble } from './chat-select-bubble.tsx'
@@ -26,6 +27,10 @@ const ChatMessageOutline = lazySlot(async () => ({
   default: (await import('./message-outline.tsx')).ChatMessageOutline,
 }))
 const TrajectoryView = lazySlot(async () => ({ default: (await import('./trajectory.tsx')).TrajectoryView }))
+const PipelineDagView = lazySlot(async () => ({ default: (await import('./pipeline-dag-view.tsx')).PipelineDagView }))
+const HandoffCreateDialogHost = lazySlot(async () => ({
+  default: (await import('./handoff-dialog.tsx')).HandoffCreateDialogHost,
+}))
 const ChatComposer = lazySlot(async () => ({ default: (await import('./composer-lazy-shell.tsx')).LazyChatComposerShell }))
 const ChatConfigBanner = lazySlot(async () => ({ default: (await import('./config-banner.tsx')).ChatConfigBanner }))
 const ApprovalsRail = lazySlot(async () => ({ default: (await import('./approvals.tsx')).ApprovalsRail }))
@@ -49,6 +54,11 @@ export function apply(ctx: Context) {
   }
   const props = () => slotProps
   ctx.slots.place('root-overlays', ChatSelectBubble, { key: 'chat-select-bubble', order: 12 })
+  ctx.slots.place('root-overlays', HandoffCreateDialogHost, {
+    key: 'handoff-create-dialog',
+    order: 18,
+    props,
+  })
   ctx.slots.place('stage', ChatThread, { key: 'chat-thread', order: 1, props })
   ctx.slots.place('stage-aside', StageChatMessageOutline, { key: 'chat-outline', order: 1, props })
   ctx.slots.place('trajectory', TrajectoryView, { key: 'trajectory', order: 1, props })
@@ -69,6 +79,38 @@ export function apply(ctx: Context) {
       focusOnCall: true,
     }),
   })
+  ctx.slots.place('workbench-tabs', PipelineDagView, {
+    key: 'pipeline',
+    order: 24,
+    props: () => ({
+      ...slotProps,
+      tabId: 'pipeline',
+      tabLabel: tChat('pipeline.tabLabel'),
+      tabLabelKey: `${CHAT_I18N_NS}:pipeline.tabLabel`,
+      tabDescription: tChat('pipeline.tabDescription'),
+      tabDescriptionKey: `${CHAT_I18N_NS}:pipeline.tabDescription`,
+      tabIcon: ArrowRightCircleIcon,
+      repeatable: true,
+      requiresSession: false,
+    }),
+  })
+  ctx.effect(() => {
+    return onAppEvent('biu:open-pipeline-tab', (detail) => {
+      const rootId = detail?.rootAgentId?.trim()
+      if (!rootId) return
+      const paneId = `pipeline::${rootId}`
+      emitAppEvent('biu:inspector-caption', {
+        id: paneId,
+        label: detail.title?.trim() || tChat('pipeline.tabLabel'),
+      })
+      emitAppEvent('biu:workbench-open')
+      emitAppEvent('biu:workbench-tab', {
+        tabId: paneId,
+        focus: true,
+        ...(detail.split ? { split: detail.split } : {}),
+      })
+    })
+  }, 'chat-ui.pipeline-tab-open')
   ctx.slots.place('composer', ChatComposer, {
     key: 'chat',
     order: 10,

@@ -39,9 +39,11 @@ import {
   formatLiveUiContext,
   isAgentStateActive,
   isSessionCompactPoint,
+  normalizeHandoffMode,
   normalizeSessionAcpConfig,
   parseAcpCommandLine,
   sanitizeLiveUiContext,
+  type PipelineHandoffMode,
   type SessionAcpConfig,
   type SessionConfig,
   type SessionRecord,
@@ -64,6 +66,13 @@ import {
 import type { ChatMessage } from './chat-types.ts'
 import type { ChatService } from './index.ts'
 import { stripAcpRemoteSessionId } from './chat-config.ts'
+import {
+  PipelineBlockedError,
+  PipelineCycleError,
+  buildPipelineDagSummary,
+  triggerAgentHandoff,
+  validateAgentDependsOnCycle,
+} from './pipeline-handoff.ts'
 
 export function createSessionAccessHelpers(ctx: Context) {
   const isInWorkspace = async (id: string): Promise<boolean> => {
@@ -385,12 +394,22 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       createProject?: boolean
       runtime?: SessionRuntime
       acp?: Record<string, unknown> | null
+      provider?: SessionConfig['provider']
+      model?: string
+      dependsOn?: string[]
+      pipelineTitle?: string
+      pipelinePrompt?: string
+      handoffMode?: PipelineHandoffMode
     }
     const requestedId = typeof payload.id === 'string' ? payload.id.trim() : ''
     const agentId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
     const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
     const requestLocale = resolveRoutePromptLocale(route.req?.headers)
     let seededConfig: SessionConfig | undefined
+    const ensureConfig = () => {
+      if (!seededConfig) seededConfig = {}
+      return seededConfig
+    }
     const allowLocalAcp = Boolean(getRuntimeCapabilities().allowLocalDiskState)
     if (allowLocalAcp) {
       if (payload.runtime === 'acp') {
@@ -409,6 +428,33 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           }
         }
       }
+    }
+    if (payload.provider === 'deepseek' || payload.provider === 'openai' || payload.provider === 'anthropic') {
+      ensureConfig().provider = payload.provider
+    }
+    if (typeof payload.model === 'string' && payload.model.trim()) {
+      ensureConfig().model = payload.model.trim()
+    }
+    if (Array.isArray(payload.dependsOn) && payload.dependsOn.length > 0) {
+      try {
+        const validatedDeps = await validateAgentDependsOnCycle(ctx.sessions, agentId, payload.dependsOn)
+        if (validatedDeps.length) ensureConfig().dependsOn = validatedDeps
+      } catch (error) {
+        if (error instanceof PipelineCycleError) {
+          return route.send(400, { error: error.message, code: error.code, cycle: error.cycle })
+        }
+        return route.send(400, { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    if (typeof payload.pipelineTitle === 'string' && payload.pipelineTitle.trim()) {
+      ensureConfig().pipelineTitle = payload.pipelineTitle.trim().slice(0, 80)
+    }
+    if (typeof payload.pipelinePrompt === 'string' && payload.pipelinePrompt.trim()) {
+      ensureConfig().pipelinePrompt = payload.pipelinePrompt.trim().slice(0, 16_000)
+    }
+    const normalizedHandoffMode = normalizeHandoffMode(payload.handoffMode)
+    if (normalizedHandoffMode) {
+      ensureConfig().handoffMode = normalizedHandoffMode
     }
     const record = await ctx.sessions.create(agentId, {
       ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
@@ -479,6 +525,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         autoCompactInputTokens?: number | null
         maxSteps?: number | null
         inspector?: SessionConfig['inspector'] | null
+        dependsOn?: string[] | null
+        pipelineTitle?: string | null
+        pipelinePrompt?: string | null
+        handoffMode?: PipelineHandoffMode | null
       } = {}
       if (typeof payload.title === 'string' || payload.title === null) patch.title = payload.title as string | null
       if (payload.runtime === 'native' || payload.runtime === 'acp' || payload.runtime === null) {
@@ -538,6 +588,33 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       else if (payload.inspector && typeof payload.inspector === 'object' && !Array.isArray(payload.inspector)) {
         patch.inspector = payload.inspector as SessionConfig['inspector']
       }
+      if ('dependsOn' in payload) {
+        if (payload.dependsOn === null) {
+          patch.dependsOn = null
+        } else if (Array.isArray(payload.dependsOn)) {
+          const validatedDeps = await validateAgentDependsOnCycle(
+            ctx.sessions,
+            route.params.id,
+            payload.dependsOn.map((item) => String(item ?? '')),
+          )
+          patch.dependsOn = validatedDeps.length ? validatedDeps : null
+        }
+      }
+      if ('pipelineTitle' in payload) {
+        if (payload.pipelineTitle === null) patch.pipelineTitle = null
+        else if (typeof payload.pipelineTitle === 'string') patch.pipelineTitle = payload.pipelineTitle
+      }
+      if ('pipelinePrompt' in payload) {
+        if (payload.pipelinePrompt === null) patch.pipelinePrompt = null
+        else if (typeof payload.pipelinePrompt === 'string') patch.pipelinePrompt = payload.pipelinePrompt
+      }
+      if ('handoffMode' in payload) {
+        if (payload.handoffMode === null) patch.handoffMode = null
+        else {
+          const mode = normalizeHandoffMode(payload.handoffMode)
+          if (mode) patch.handoffMode = mode
+        }
+      }
       const record = await ctx.sessions.patchConfig(
         route.params.id,
         patch as SessionConfig & {
@@ -546,6 +623,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           acp?: SessionAcpConfig | null
           systemPrompt?: string | null
           inspector?: SessionConfig['inspector'] | null
+          dependsOn?: string[] | null
+          pipelineTitle?: string | null
+          pipelinePrompt?: string | null
+          handoffMode?: PipelineHandoffMode | null
         },
       )
       if (getRuntimeCapabilities().allowLocalDiskState && payload.setAsDefault === true && ('runtime' in patch || 'acp' in patch)) {
@@ -568,6 +649,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         effective: resolved.effective,
       })
     } catch (error) {
+      if (error instanceof PipelineCycleError) {
+        route.send(400, { error: error.message, code: error.code, cycle: error.cycle })
+        return
+      }
       route.send(400, { error: String(error) })
     }
   })
@@ -737,6 +822,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ...(item.config?.goal ? { goal: item.config.goal } : {}),
           ...(item.config?.runtime === 'acp' ? { runtime: 'acp' as const } : {}),
           ...(item.config?.acp ? { acp: item.config.acp } : {}),
+          ...(item.config?.dependsOn?.length ? { dependsOn: item.config.dependsOn } : {}),
+          ...(item.config?.pipelineTitle ? { pipelineTitle: item.config.pipelineTitle } : {}),
+          ...(item.config?.pipelinePrompt ? { pipelinePrompt: item.config.pipelinePrompt } : {}),
+          ...(item.config?.handoffMode ? { handoffMode: item.config.handoffMode } : {}),
+          ...(item.config?.handoffTriggeredFrom && Object.keys(item.config.handoffTriggeredFrom).length
+            ? { handoffTriggeredFrom: item.config.handoffTriggeredFrom }
+            : {}),
         }
       }),
     })
@@ -800,6 +892,41 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           : Math.max(0, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
     const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns)
     route.send(result.status, result.body)
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/pipeline', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const summary = await buildPipelineDagSummary(ctx, route.params.id)
+    if (!summary) return route.send(404, { error: 'unknown session' })
+    route.send(200, summary)
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/handoff', async (route) => {
+    const record = await requireManageableSession(route.params.id, route)
+    if (!record) return
+    await chat.activateAccount()
+    chat.syncRuntimeLlm?.()
+    const payload = ((await route.json().catch(() => ({}))) ?? {}) as {
+      prompt?: unknown
+      force?: unknown
+    }
+    try {
+      const result = await triggerAgentHandoff(ctx, route.params.id, {
+        ...(typeof payload.prompt === 'string' && payload.prompt.trim() ? { prompt: payload.prompt.trim() } : {}),
+        force: payload.force === true,
+      })
+      route.send(200, result)
+    } catch (error) {
+      if (error instanceof PipelineBlockedError) {
+        return route.send(409, {
+          error: error.message,
+          code: error.code,
+          pendingIds: error.pendingIds,
+        })
+      }
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
   })
 
   ctx.http.route('GET', '/api/agents/:id/events', async (route) => {
@@ -1053,6 +1180,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         ...(child.mascot ? { mascot: child.mascot } : {}),
       })
     } catch (error) {
+      if (error instanceof PipelineCycleError) {
+        route.send(400, { error: error.message, code: error.code, cycle: error.cycle })
+        return
+      }
       route.send(400, { error: String(error) })
     }
   })
@@ -1298,6 +1429,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         agentState: readAgentStateSnapshot(ctx, id),
       })
     } catch (error) {
+      if (error instanceof PipelineCycleError) {
+        route.send(400, { error: error.message, code: error.code, cycle: error.cycle })
+        return
+      }
       route.send(400, { error: String(error) })
     }
   })

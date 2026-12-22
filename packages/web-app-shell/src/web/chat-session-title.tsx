@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   AdjustmentsHorizontalIcon,
+  ArrowRightCircleIcon,
   ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
@@ -681,11 +682,17 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   const t = useT('shell')
   const sessionSource = sessionView ?? useSessionView
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const title = useSessionViewValue(sessionSource, (state) => {
-    const id = state.agentId
-    if (!id) return ''
-    return state.sessions.find((item) => item.id === id)?.title ?? ''
-  })
+  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const activeSession = useMemo(
+    () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
+    [agentId, sessions],
+  )
+  const title = activeSession?.title ?? ''
+  const hasPipelineLink = useMemo(() => {
+    if (!agentId) return false
+    if (activeSession?.dependsOn?.length) return true
+    return sessions.some((item) => item.dependsOn?.includes(agentId))
+  }, [activeSession?.dependsOn, agentId, sessions])
   const [menuOpen, setMenuOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [naming, setNaming] = useState(false)
@@ -706,6 +713,19 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
     void sessionView.ensureTrajectory()
     emitAppEvent('biu:workbench-open')
     emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
+  }
+
+  const handleOpenHandoff = () => {
+    if (!agentId) return
+    emitAppEvent('biu:open-handoff-dialog', { sourceAgentId: agentId })
+  }
+
+  const handleOpenPipeline = () => {
+    if (!agentId) return
+    emitAppEvent('biu:open-pipeline-tab', {
+      rootAgentId: agentId,
+      title: activeSession?.pipelineTitle?.trim() || title.trim() || undefined,
+    })
   }
 
   return (
@@ -775,6 +795,24 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                   <MapIcon className="size-3.5" aria-hidden />
                   <span>{t('shell.trajectory')}</span>
                 </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-handoff"
+                  onSelect={() => handleOpenHandoff()}
+                >
+                  <ArrowRightCircleIcon className="size-3.5" aria-hidden />
+                  <span>{t('shell.handoff')}</span>
+                </DropdownMenu.Item>
+                {hasPipelineLink ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid="chat-more-pipeline"
+                    onSelect={() => handleOpenPipeline()}
+                  >
+                    <ArrowRightCircleIcon className="size-3.5" aria-hidden />
+                    <span>{t('shell.pipeline')}</span>
+                  </DropdownMenu.Item>
+                ) : null}
                 <DropdownMenu.Item
                   className="inspector-tab-context-item"
                   data-testid="chat-more-share"

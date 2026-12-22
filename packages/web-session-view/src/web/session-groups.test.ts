@@ -7,14 +7,18 @@ import {
   buildSidebarSections,
   countRaceGroupSessions,
   countSidebarGroupSessions,
+  countWorktreeGroupSessions,
   folderNameFromPath,
   groupSessionsByProject,
   mostRecentAgentId,
   parseRaceBranchTopic,
+  pipelineGroupKey,
   raceGroupKey,
   resolveSessionWorktreeMeta,
+  summarizePipelineProgress,
   worktreeGroupKey,
 } from './session-groups.ts'
+import { buildWorktreePipelines, detectDependsOnCycle } from '@biu/types/session'
 import type { SessionListItem } from './index.ts'
 
 function item(partial: Partial<SessionListItem> & { id: string }): SessionListItem {
@@ -660,4 +664,203 @@ test('aggregateSessionsStatus and aggregateRaceGroupStatus prioritize waiting > 
   assert.equal(aggregateRaceGroupStatus(race, { a: 'review', c: 'working' }), 'working')
   assert.equal(aggregateRaceGroupStatus(race, { a: 'working', b: 'error', c: 'review' }), 'error')
   assert.equal(aggregateRaceGroupStatus(race, { a: 'error', b: 'working', c: 'waiting' }), 'waiting')
+})
+
+test('same-worktree DAG splits multiple independent pipelines, keeps isolated agents standalone, and ignores cross-worktree edges', () => {
+  const wtA = {
+    name: 'wt-a',
+    path: '/repo/.worktrees/wt-a',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'wt-a',
+    branch: 'feat/wt-a',
+    boundAt: 1,
+  }
+  const wtB = {
+    name: 'wt-b',
+    path: '/repo/.worktrees/wt-b',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'wt-b',
+    branch: 'feat/wt-b',
+    boundAt: 2,
+  }
+  const mainRepo = {
+    name: 'repo',
+    path: '/repo',
+    repoRoot: '/repo',
+    isWorktree: false,
+    branch: 'main',
+    boundAt: 3,
+  }
+
+  const groups = groupSessionsByProject([
+    // Pipeline 1 in wt-a: p1-a -> p1-b -> p1-c (linear 1->1->1)
+    item({ id: 'p1-a', title: '设计方案', updatedAt: 100, project: wtA }),
+    item({ id: 'p1-b', title: '编码实现', updatedAt: 200, project: wtA, dependsOn: ['p1-a'] }),
+    item({ id: 'p1-c', title: '测试验收', updatedAt: 300, project: wtA, dependsOn: ['p1-b'] }),
+    // Pipeline 2 in wt-a: p2-x -> p2-y (separate component in the SAME worktree)
+    item({ id: 'p2-x', title: '文档初稿', pipelineTitle: '文档发布流', updatedAt: 50, project: wtA }),
+    item({ id: 'p2-y', title: '文档校对', updatedAt: 60, project: wtA, dependsOn: ['p2-x'] }),
+    // Isolated agent in wt-a with cross-worktree dependency on wt-b -> edge ignored, stays standalone
+    item({ id: 'solo-a', title: '独立调试', updatedAt: 40, project: wtA, dependsOn: ['wtb-1'] }),
+    // Agent in wt-b depending on p1-a (cross-worktree) -> ignored, stays standalone in wt-b
+    item({ id: 'wtb-1', title: '另一 worktree', updatedAt: 80, project: wtB, dependsOn: ['p1-a'] }),
+    // Agent in main repo depending on p1-a (main vs linked worktree) -> ignored, stays standalone in main
+    item({ id: 'main-1', title: '主仓助手', updatedAt: 90, project: mainRepo, dependsOn: ['p1-a'] }),
+  ])
+
+  assert.equal(groups.length, 1)
+  const repo = groups[0]!
+  assert.equal(countSidebarGroupSessions(repo), 8)
+  // Main repo agent stayed standalone (no pipeline)
+  assert.equal(repo.pipelines, undefined)
+  assert.deepEqual(
+    repo.sessions.map((s) => s.id),
+    ['main-1'],
+  )
+
+  const wtGroupA = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/wt-a')
+  const wtGroupB = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/wt-b')
+  assert.ok(wtGroupA)
+  assert.ok(wtGroupB)
+
+  // wt-a has 2 independent pipelines + 1 standalone agent = 6 total
+  assert.equal(countWorktreeGroupSessions(wtGroupA), 6)
+  assert.deepEqual(
+    wtGroupA.sessions.map((s) => s.id),
+    ['solo-a'],
+  )
+  assert.equal(wtGroupA.pipelines?.length, 2)
+  assert.equal(wtGroupA.pipelines?.[0]?.key, pipelineGroupKey('/repo/.worktrees/wt-a', 'p1-a'))
+  assert.equal(wtGroupA.pipelines?.[0]?.label, '设计方案')
+  assert.deepEqual(
+    wtGroupA.pipelines?.[0]?.steps.map((s) => ({ id: s.session.id, layer: s.layer })),
+    [
+      { id: 'p1-a', layer: 1 },
+      { id: 'p1-b', layer: 2 },
+      { id: 'p1-c', layer: 3 },
+    ],
+  )
+  assert.equal(wtGroupA.pipelines?.[1]?.key, pipelineGroupKey('/repo/.worktrees/wt-a', 'p2-x'))
+  assert.equal(wtGroupA.pipelines?.[1]?.label, '文档发布流')
+  assert.deepEqual(
+    wtGroupA.pipelines?.[1]?.steps.map((s) => ({ id: s.session.id, layer: s.layer })),
+    [
+      { id: 'p2-x', layer: 1 },
+      { id: 'p2-y', layer: 2 },
+    ],
+  )
+
+  // wt-b cross-worktree edge was ignored, so wtb-1 stayed standalone with no pipeline
+  assert.equal(wtGroupB.pipelines, undefined)
+  assert.deepEqual(
+    wtGroupB.sessions.map((s) => s.id),
+    ['wtb-1'],
+  )
+})
+
+test('topological layering handles 1->N fan-out, N->1 fan-in, diamond DAG, cycle detection, and defensive cycle breaking', () => {
+  // Diamond: root -> (left, right) -> merge
+  const diamond = buildWorktreePipelines(
+    [
+      { id: 'merge', title: '合并', dependsOn: ['left', 'right'], createdAt: 4 },
+      { id: 'right', title: '右支', dependsOn: ['root'], createdAt: 3 },
+      { id: 'left', title: '左支', dependsOn: ['root'], createdAt: 2 },
+      { id: 'root', title: '起点', createdAt: 1 },
+    ],
+    '/wt',
+  )
+  assert.equal(diamond.pipelines.length, 1)
+  assert.equal(diamond.pipelines[0]!.hadCycle, false)
+  assert.deepEqual(
+    diamond.pipelines[0]!.nodes.map((n) => ({ id: n.id, layer: n.layer, deps: n.dependsOn })),
+    [
+      { id: 'root', layer: 1, deps: [] },
+      { id: 'left', layer: 2, deps: ['root'] },
+      { id: 'right', layer: 2, deps: ['root'] },
+      { id: 'merge', layer: 3, deps: ['left', 'right'] },
+    ],
+  )
+
+  // Cycle detection: self-loop, 2-cycle, 3-cycle, valid edge
+  const depsMap = new Map<string, string[]>([
+    ['a', []],
+    ['b', ['a']],
+    ['c', ['b']],
+  ])
+  assert.ok(detectDependsOnCycle('a', ['a'], depsMap), 'self-loop rejected')
+  assert.ok(detectDependsOnCycle('a', ['b'], depsMap), '2-cycle a->b->a rejected')
+  assert.ok(detectDependsOnCycle('a', ['c'], depsMap), '3-cycle a->b->c->a rejected')
+  assert.equal(detectDependsOnCycle('d', ['a', 'c'], depsMap), null, 'valid fan-in accepted')
+
+  // Defensive cycle breaking in buildWorktreePipelines never infinite-loops
+  const cyclic = buildWorktreePipelines(
+    [
+      { id: 'x', title: 'X', dependsOn: ['z'], createdAt: 1 },
+      { id: 'y', title: 'Y', dependsOn: ['x'], createdAt: 2 },
+      { id: 'z', title: 'Z', dependsOn: ['y'], createdAt: 3 },
+    ],
+    '/wt-cyc',
+  )
+  assert.equal(cyclic.pipelines.length, 1)
+  assert.equal(cyclic.pipelines[0]!.hadCycle, true)
+  assert.equal(cyclic.pipelines[0]!.nodes.length, 3)
+  assert.deepEqual(
+    cyclic.pipelines[0]!.nodes.map((n) => n.layer),
+    [1, 2, 3],
+  )
+})
+
+test('summarizePipelineProgress computes prereq counts and prevents blocked downstream from triggering error/working status', () => {
+  const wt = {
+    name: 'wt',
+    path: '/repo/.worktrees/wt',
+    repoRoot: '/repo',
+    isWorktree: true,
+    branch: 'race/demo/neon',
+    boundAt: 1,
+  }
+  const groups = groupSessionsByProject([
+    item({
+      id: 'a1',
+      title: '前端',
+      project: wt,
+      updatedAt: 10,
+      lastTurnEndReason: 'complete',
+    }),
+    item({
+      id: 'a2',
+      title: '后端',
+      project: wt,
+      updatedAt: 20,
+    }),
+    item({
+      id: 'merge',
+      title: '联调验收',
+      project: wt,
+      updatedAt: 30,
+      dependsOn: ['a1', 'a2'],
+    }),
+  ])
+
+  // Coexists inside Racing group (repo -> race -> worktree -> pipeline)
+  const race = groups[0]!.races![0]!
+  assert.equal(countRaceGroupSessions(race), 3)
+  const pipeline = race.worktrees[0]!.pipelines![0]!
+  assert.ok(pipeline)
+
+  // Even if blocked downstream `merge` somehow holds an error or working state, it must NOT escalate status!
+  const prog = summarizePipelineProgress(pipeline, { a1: 'idle', a2: 'working', merge: 'error' })
+  assert.equal(prog.completedCount, 1)
+  assert.equal(prog.totalCount, 3)
+  assert.equal(prog.status, 'working', 'blocked downstream error must not override upstream working')
+  const mergeSt = prog.stepStatuses.get('merge')!
+  assert.equal(mergeSt.blocked, true)
+  assert.equal(mergeSt.prereqCompleted, 1)
+  assert.equal(mergeSt.prereqTotal, 2)
+  assert.equal(mergeSt.effectiveState, 'idle')
+
+  // Race status aggregation also respects blocked downstream
+  assert.equal(aggregateRaceGroupStatus(race, { a1: 'idle', a2: 'working', merge: 'error' }), 'working')
 })

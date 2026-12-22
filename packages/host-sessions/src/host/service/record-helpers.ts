@@ -33,7 +33,18 @@ export interface SessionAgentsHandle {
 
 export type SessionConfigPatch = Omit<
   SessionConfig,
-  'title' | 'runtime' | 'acp' | 'systemPrompt' | 'inspector' | 'goal' | 'maxSteps'
+  | 'title'
+  | 'runtime'
+  | 'acp'
+  | 'systemPrompt'
+  | 'inspector'
+  | 'goal'
+  | 'maxSteps'
+  | 'dependsOn'
+  | 'pipelineTitle'
+  | 'pipelinePrompt'
+  | 'handoffMode'
+  | 'handoffTriggeredFrom'
 > & {
   title?: string | null
   runtime?: SessionRuntime | null
@@ -42,6 +53,11 @@ export type SessionConfigPatch = Omit<
   inspector?: SessionConfig['inspector'] | null
   goal?: SessionConfig['goal'] | null
   maxSteps?: number | null
+  dependsOn?: string[] | null
+  pipelineTitle?: string | null
+  pipelinePrompt?: string | null
+  handoffMode?: SessionConfig['handoffMode'] | null
+  handoffTriggeredFrom?: Record<string, number> | null
 }
 
 export interface SessionCacheStats {
