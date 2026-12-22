@@ -28,10 +28,9 @@ test('tool panels match the step bar CSS tokens and render bash/diff/chart/artif
   assert.match(css, /\.tool-call-head\s*\{[^}]*padding:\s*0;/s)
   assert.match(css, /\.tool-call-head\s*\{[^}]*gap:\s*0;/s)
   assert.match(css, /\.tool-call \+ \.tool-call\s*\{[^}]*margin-top:\s*calc\(2px - var\(--biu-chat-gap\)\);/s)
-  assert.match(
-    css,
-    /\.tool-call:has\(\.tool-call-head\.is-open\) \+ \.tool-call[\s\S]*?\.tool-call:has\(> \.tool-call-body\) \+ \.tool-call[\s\S]*?\.tool-call \+ \.tool-call:has\(\.tool-call-head\.is-open\)[\s\S]*?margin-top:\s*calc\(6px - var\(--biu-chat-gap\)\);/,
-  )
+  assert.doesNotMatch(css, /\.tool-call:has\(\.tool-call-head\.is-open\) \+ \.tool-call/)
+  assert.doesNotMatch(css, /\.tool-call:has\(> \.tool-call-body\) \+ \.tool-call/)
+  assert.doesNotMatch(css, /\.tool-call \+ \.tool-call:has\(\.tool-call-head\.is-open\)/)
   assert.match(css, /\.tool-call-chars\s*\{[^}]*padding:\s*0 0 0 6px;/s)
   assert.match(css, /\.tool-call-head:hover:not\(\.is-running\) \.tool-call-title[\s\S]*?color:\s*var\(--biu-color-text\)/)
   assert.match(css, /\.tool-call-head:hover \.tool-call-chevron:not\(\.is-ok\):not\(\.is-fail\)[\s\S]*?color:\s*var\(--biu-color-icon-active\)/)
