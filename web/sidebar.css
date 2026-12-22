@@ -268,6 +268,7 @@ html.dark .fsdb-views {
 .app-side-bar.is-narrow .sidebar-section-head,
 .app-side-bar.is-narrow .sidebar-group-head,
 .app-side-bar.is-narrow .sidebar-chat-count,
+.app-side-bar.is-narrow .sidebar-race-status-dot,
 .app-side-bar.is-narrow .chat-session-row-delete,
 .app-side-bar.is-narrow .chat-session-row-star,
 .app-side-bar.is-narrow .sidebar-view-status,
@@ -779,6 +780,86 @@ html.dark .fsdb-views {
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-session-list .sidebar-group-head>[role='button'] {
   padding-left: 11px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
+  .sidebar-session-list
+  .sidebar-session-list
+  .sidebar-group-head>[role='button'] {
+  padding-left: 22px;
+}
+
+/* 代理项目树（3 层 / 4 层按需共存）：收紧至每层 9px，配合淡灰极细左侧引导竖线，防止 240px 侧栏第 4 层被挤爆；右侧计数与引擎图标严格保持原列对齐 */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner {
+  position: relative;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-open > .sidebar-fold-inner::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 4px;
+  left: 15px;
+  width: 1px;
+  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2.is-open > .sidebar-fold-inner::before {
+  left: 24px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3.is-open > .sidebar-fold-inner::before {
+  left: 33px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+  padding-left: 9px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+  padding-left: 18px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
+  padding-left: 27px;
+}
+
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner::before {
+  display: none;
+}
+
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+  padding-left: 0;
+}
+
+.sidebar-race-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  margin-right: 4px;
+  background: currentColor;
+}
+
+.sidebar-race-status-dot.is-waiting {
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.sidebar-race-status-dot.is-error {
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.sidebar-race-status-dot.is-working {
+  color: var(--biu-color-accent, #38bdf8);
+}
+
+.sidebar-race-status-dot.is-review {
+  color: var(--biu-color-success, #22c55e);
 }
 
 /* 顶部「收藏/项目」与数据页「分享/用户数据/系统数据」同一套：12px 粗体；行高与会话行一致 */

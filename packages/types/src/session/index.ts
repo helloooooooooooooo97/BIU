@@ -122,6 +122,8 @@ export interface SessionProject {
   worktreeName?: string
   /** 当前检出的 Git 分支名（detached HEAD 时省略）。 */
   branch?: string
+  /** 可选显式赛马组标识（优先于 `race/<topic>/<variant>` 分支前缀解析）。 */
+  raceId?: string
 }
 
 /** Per-chat Grok shape+color(+eye) role — assigned once at create and persisted. */

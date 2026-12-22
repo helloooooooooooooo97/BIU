@@ -82,6 +82,27 @@ export function GitWorktreeGlyph({ className }: { className?: string }) {
   )
 }
 
+export function RaceFlagGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
+    >
+      <path d="M3.25 13.75V2.75" />
+      <path d="M3.25 3h9.5v6.5h-9.5" />
+      <rect x="4" y="3.75" width="2.5" height="2.5" fill="currentColor" stroke="none" />
+      <rect x="9" y="3.75" width="2.5" height="2.5" fill="currentColor" stroke="none" />
+      <rect x="6.5" y="6.25" width="2.5" height="2.5" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 function buildBiuCliCommand(agentId?: string): string {
   const id = agentId?.trim() || ''
   return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
@@ -322,6 +343,26 @@ export const WorktreeFoldGlyph = memo(function WorktreeFoldGlyph({
     <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
       <span className="sidebar-group-fold-face">
         <GitWorktreeGlyph className={chromeIconClass()} />
+      </span>
+      <span className="sidebar-group-fold-chevron">
+        <ChevronRightIcon
+          className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+        />
+      </span>
+    </span>
+  )
+})
+
+/** 二级赛马组目录头的「赛马旗帜图标 + 折叠箭头」：与一级目录和 worktree 图标尺寸/交互风格一致。 */
+export const RaceFoldGlyph = memo(function RaceFoldGlyph({
+  collapsed,
+}: {
+  collapsed: boolean
+}) {
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        <RaceFlagGlyph className={chromeIconClass()} />
       </span>
       <span className="sidebar-group-fold-chevron">
         <ChevronRightIcon

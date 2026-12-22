@@ -616,6 +616,7 @@ export const enUS: Record<string, string> = {
   'sidebar.addAgent': 'New Agent',
   'sidebar.addInUngrouped': 'Add agent to ungrouped',
   'sidebar.addInGroup': 'Add agent in {group}',
+  'sidebar.raceGroupTitle': 'Race {topic} · {worktrees} worktrees · {agents} agents',
   'sidebar.sessionsDialogAria': 'Agents',
   'sidebar.creator': 'Created by: {name}',
   'sidebar.deleteSession': 'Delete agent {title}',

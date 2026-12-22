@@ -616,6 +616,7 @@ export const zhCN: Record<string, string> = {
   'sidebar.addAgent': '添加 Agent',
   'sidebar.addInUngrouped': '在未分组下添加代理',
   'sidebar.addInGroup': '在 {group} 下添加代理',
+  'sidebar.raceGroupTitle': '赛马组 {topic} · {worktrees} 个 worktree · {agents} 个代理',
   'sidebar.sessionsDialogAria': '代理',
   'sidebar.creator': '创建人：{name}',
   'sidebar.deleteSession': '删除代理 {title}',
