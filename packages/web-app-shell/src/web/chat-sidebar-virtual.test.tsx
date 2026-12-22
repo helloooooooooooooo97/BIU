@@ -1411,3 +1411,86 @@ test('status filter offers 非空闲 option between 全部 and 运行中, keepin
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
 })
+
+test('Display menu toggles optional tree guides (default off) and persists in localStorage', async () => {
+  window.localStorage.removeItem('biu.sidebar.agents.view')
+  const proj = { name: 'biu', path: '/repo/biu', boundAt: 1 }
+  const sessions: SessionListItem[] = [
+    { id: 'g-1', title: '主代理', eventCount: 1, updatedAt: 200, project: proj },
+  ]
+  const state = {
+    sessions,
+    agentId: 'g-1',
+    agentStates: {} as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="g-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    const scroller = view.container.querySelector('[data-chat-scroll]') as HTMLElement
+    assert.ok(scroller)
+    assert.equal(scroller.getAttribute('data-tree-guides'), 'false')
+    assert.equal(scroller.classList.contains('has-tree-guides'), false)
+
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-trigger'))
+    })
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-agents-filter-row-shows'))
+    })
+    const toggle = view.getByTestId('sidebar-agents-filter-show-showTreeGuides')
+    assert.equal(toggle.textContent?.trim(), '层级引导线')
+    assert.equal(toggle.getAttribute('aria-checked'), 'false')
+
+    await act(async () => {
+      fireEvent.click(toggle)
+    })
+    assert.equal(toggle.getAttribute('aria-checked'), 'true')
+    assert.equal(scroller.getAttribute('data-tree-guides'), 'true')
+    assert.equal(scroller.classList.contains('has-tree-guides'), true)
+
+    const saved = JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}') as Record<string, unknown>
+    assert.equal(saved.showTreeGuides, true)
+
+    // Remounting preserves the persisted preference
+    view.unmount()
+    const remounted = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="g-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    const remountedScroller = remounted.container.querySelector('[data-chat-scroll]') as HTMLElement
+    assert.equal(remountedScroller.getAttribute('data-tree-guides'), 'true')
+    assert.equal(remountedScroller.classList.contains('has-tree-guides'), true)
+
+    // Toggling off hides guides and persists false
+    await act(async () => {
+      fireEvent.click(remounted.getByTestId('sidebar-agents-filter-trigger'))
+    })
+    await act(async () => {
+      fireEvent.click(remounted.getByTestId('sidebar-agents-filter-row-shows'))
+    })
+    await act(async () => {
+      fireEvent.click(remounted.getByTestId('sidebar-agents-filter-show-showTreeGuides'))
+    })
+    assert.equal(remountedScroller.getAttribute('data-tree-guides'), 'false')
+    assert.equal(remountedScroller.classList.contains('has-tree-guides'), false)
+    const afterOff = JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}') as Record<string, unknown>
+    assert.equal(afterOff.showTreeGuides, false)
+  } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

@@ -215,8 +215,13 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-native-badge"/)
   const chatSidebarSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
   assert.doesNotMatch(chatSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
-  // Uniform 12px-step project tree indentation (12/24/36/48px, pipeline children +12px -> 36/48/60px) without vertical guide lines or disturbing right-edge alignment
-  assert.doesNotMatch(css, /\.sidebar-tree-branch[^>]*>\s*\.sidebar-fold-inner::before/)
+  // Uniform 12px-step project tree indentation (12/24/36/48px, pipeline children +12px -> 36/48/60px) with opt-in tree guides gated behind .has-tree-guides and hidden in narrow rail
+  assert.doesNotMatch(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\)\s+\.sidebar-tree-branch[^>]*>\s*\.sidebar-fold-inner::before/)
+  assert.match(css, /\.has-tree-guides \.sidebar-tree-branch\.is-open > \.sidebar-fold-inner::before\s*\{[^}]*left:\s*16px;[^}]*width:\s*1px;[^}]*pointer-events:\s*none;/s)
+  assert.match(css, /\.has-tree-guides \.sidebar-tree-branch\.is-depth-2\.is-open > \.sidebar-fold-inner::before\s*\{[^}]*left:\s*28px;/s)
+  assert.match(css, /\.has-tree-guides \.sidebar-tree-branch\.is-depth-3\.is-open > \.sidebar-fold-inner::before\s*\{[^}]*left:\s*40px;/s)
+  assert.match(css, /\.has-tree-guides \.sidebar-tree-branch\.is-depth-4\.is-open > \.sidebar-fold-inner::before\s*\{[^}]*left:\s*52px;/s)
+  assert.match(css, /\.app-side-bar\.is-narrow \.has-tree-guides \.sidebar-tree-branch > \.sidebar-fold-inner::before\s*\{[^}]*display:\s*none;/s)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-1 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 12px;/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-2 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main[\s\S]*?padding-left: 24px;/)
   assert.match(css, /\.sidebar-tree-branch\.is-depth-3 > \.sidebar-fold-inner \.chat-session-row > \.chat-session-row-main \{[^}]*padding-left: 36px;/s)
