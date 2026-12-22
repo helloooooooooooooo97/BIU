@@ -9,6 +9,17 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS, tChat } from './locales/index.ts'
+import { agentTemplateToViewTemplate, type AgentTemplateProvider, type AgentTemplateRuntime } from '../shared/builtin-agent-templates.ts'
+import {
+  DEFAULT_AGENTS_COLLECTION_PATH,
+  DEFAULT_AGENTS_VIEW_ID,
+  canEditViewTemplates,
+  createNewCustomTemplateId,
+  fetchCollectionViews,
+  pickTargetView,
+  saveViewRecordTemplates,
+  type ViewSummary,
+} from './view-templates-api.ts'
 
 export type TemplateBaseMode = 'minimal' | 'file' | 'plan' | 'standard'
 
@@ -74,8 +85,9 @@ export interface SaveTemplateDialogProps {
   open: boolean
   agentId: string | null
   defaultTitle?: string
+  targetView?: Pick<ViewSummary, 'id' | 'name' | 'collectionPath' | 'locked' | 'viewRole'> | null
   onClose: () => void
-  onSaved?: (created: { id: string; title: string; baseMode: TemplateBaseMode }) => void
+  onSaved?: (created: { id: string; title: string; baseMode: TemplateBaseMode; viewId: string }) => void
 }
 
 function parseTemplateBaseMode(value: unknown): TemplateBaseMode {
@@ -86,29 +98,6 @@ function parseTemplateBaseMode(value: unknown): TemplateBaseMode {
 function toStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return [...new Set(value.map((item) => String(item ?? '').trim()).filter(Boolean))]
-}
-
-function extractCreatedTemplateId(body: unknown): string | undefined {
-  if (!body || typeof body !== 'object') return undefined
-  const obj = body as Record<string, unknown>
-  const items = Array.isArray(obj.items) ? obj.items : []
-  const first = items[0]
-  if (first && typeof first === 'object') {
-    const rec = first as Record<string, unknown>
-    const val = rec.value && typeof rec.value === 'object' ? (rec.value as Record<string, unknown>) : null
-    if (typeof val?.id === 'string' && val.id.trim()) return val.id.trim()
-    if (typeof rec.id === 'string' && rec.id.trim()) return rec.id.trim()
-    if (typeof rec.path === 'string') {
-      const seg = rec.path.split('/').filter(Boolean).pop()
-      if (seg && seg !== 'agent-templates') return seg
-    }
-  }
-  if (typeof obj.id === 'string' && obj.id.trim()) return obj.id.trim()
-  if (typeof obj.path === 'string') {
-    const seg = obj.path.split('/').filter(Boolean).pop()
-    if (seg && seg !== 'agent-templates') return seg
-  }
-  return undefined
 }
 
 async function fetchEffectiveSnapshot(agentId: string | null): Promise<EffectiveSnapshot> {
@@ -198,6 +187,7 @@ export const SaveTemplateDialog = memo(function SaveTemplateDialog({
   open,
   agentId,
   defaultTitle,
+  targetView,
   onClose,
   onSaved,
 }: SaveTemplateDialogProps) {
@@ -281,52 +271,65 @@ export const SaveTemplateDialog = memo(function SaveTemplateDialog({
       async () => {
         const cleanEmoji = emoji.trim()
         const cleanDesc = description.trim()
-        const record: Record<string, unknown> = {
-          title: cleanTitle,
-          ...(cleanEmoji ? { emoji: cleanEmoji } : {}),
-          ...(cleanDesc ? { description: cleanDesc } : {}),
-          baseMode: snapshot.baseMode,
-          tools: snapshot.tools,
-          extraTools: snapshot.extraTools,
-          skills: snapshot.skills,
-          systemPrompt: snapshot.systemPrompt,
-          ...(includeEngine
-            ? {
-                ...(snapshot.runtime ? { runtime: snapshot.runtime } : {}),
-                ...(snapshot.provider ? { provider: snapshot.provider } : {}),
-                ...(snapshot.model ? { model: snapshot.model } : {}),
-                ...(snapshot.acpCommand ? { acpCommand: snapshot.acpCommand } : {}),
-                ...(snapshot.acpModel ? { acpModel: snapshot.acpModel } : {}),
-                ...(snapshot.acpConfigOptions ? { acpConfigOptions: snapshot.acpConfigOptions } : {}),
-              }
-            : {}),
-        }
+        const collectionPath = targetView?.collectionPath || DEFAULT_AGENTS_COLLECTION_PATH
+        const preferredViewId = targetView?.id || DEFAULT_AGENTS_VIEW_ID
         try {
-          const res = await apiFetch('/api/db/create', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              path: '/agent-templates',
-              records: [record],
-            }),
-          })
-          const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
-          if (!res.ok) {
-            const msg = typeof body?.error === 'string' && body.error.trim()
-              ? body.error.trim()
-              : t('saveTemplate.errCreateFailed', { status: res.status })
-            setError(msg)
+          const views = await fetchCollectionViews(collectionPath)
+          const resolvedView = views ? pickTargetView(views, collectionPath, preferredViewId) : null
+          const viewId = resolvedView?.id ?? preferredViewId
+          const viewName = resolvedView?.name ?? targetView?.name ?? viewId
+          if (resolvedView && !canEditViewTemplates(resolvedView)) {
+            setError(t('saveTemplate.errViewReadOnly'))
             return
           }
-          const createdId = extractCreatedTemplateId(body)
-          emitAppEvent('fsdb:change', { scope: 'records', path: '/agent-templates' })
-          onSaved?.({ id: createdId ?? '', title: cleanTitle, baseMode: snapshot.baseMode })
+          const now = Date.now()
+          const createdId = createNewCustomTemplateId()
+          const runtime: AgentTemplateRuntime =
+            includeEngine && (snapshot.runtime === 'native' || snapshot.runtime === 'acp')
+              ? snapshot.runtime
+              : ''
+          const provider: AgentTemplateProvider =
+            includeEngine &&
+            (snapshot.provider === 'deepseek' || snapshot.provider === 'openai' || snapshot.provider === 'anthropic')
+              ? snapshot.provider
+              : ''
+          const newViewTemplate = agentTemplateToViewTemplate({
+            id: createdId,
+            title: cleanTitle,
+            emoji: cleanEmoji,
+            description: cleanDesc,
+            builtin: false,
+            baseMode: snapshot.baseMode,
+            tools: snapshot.tools,
+            extraTools: snapshot.extraTools,
+            skills: snapshot.skills,
+            runtime,
+            provider,
+            model: includeEngine ? (snapshot.model ?? '') : '',
+            acpCommand: includeEngine ? (snapshot.acpCommand ?? '') : '',
+            acpModel: includeEngine ? (snapshot.acpModel ?? '') : '',
+            acpConfigOptions: includeEngine ? (snapshot.acpConfigOptions ?? '') : '',
+            systemPrompt: snapshot.systemPrompt,
+            createdAt: now,
+            updatedAt: now,
+          })
+          const existingTemplates = resolvedView?.recordTemplates ?? []
+          const saved = await saveViewRecordTemplates(collectionPath, viewId, [
+            ...existingTemplates,
+            newViewTemplate,
+          ])
+          if (!saved.ok) {
+            setError(saved.error || t('saveTemplate.errCreateFailed', { status: saved.status }))
+            return
+          }
+          onSaved?.({ id: createdId, title: cleanTitle, baseMode: snapshot.baseMode, viewId })
           onClose()
           if (openDetails) {
-            emitAppEvent('biu:inspector-reveal', {
-              collection: '/agent-templates',
-              ...(createdId ? { recordId: createdId } : {}),
-              unique: true,
+            emitAppEvent('biu:open-view-templates', {
+              collectionPath,
+              viewId,
+              viewName,
+              templateId: createdId,
             })
           }
         } catch (err) {
@@ -360,7 +363,11 @@ export const SaveTemplateDialog = memo(function SaveTemplateDialog({
             <h3 id={headingId} className="biu-float-title">
               {t('saveTemplate.title')}
             </h3>
-            <p className="tpl-save-subtitle">{t('saveTemplate.subtitle')}</p>
+            <p className="tpl-save-subtitle">
+              {targetView?.name
+                ? t('saveTemplate.targetViewHint', { view: targetView.name })
+                : t('saveTemplate.subtitle')}
+            </p>
           </div>
           <button
             type="button"

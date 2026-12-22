@@ -43,8 +43,8 @@ export type CollectionSchema = {
   labelField?: string
   /** 记录正文：真正存的文件内容。未启用 content 且未指定时为 undefined。结构由登记方自定。 */
   contentField?: string
-  /** 正文后端：sqlite 旁表 / 文件 / 只读投影。 */
-  contentBackend?: 'editorContent' | 'file' | 'computed'
+  /** 正文后端：sqlite 旁表 / 只读投影。 */
+  contentBackend?: 'editorContent' | 'computed'
   /**
    * 集合选配的通用内置字段（支持功能组名、单字段名数组，或布尔开关对象）。
    * 缺省极简，只保留 id / title(labelField) / createdAt / updatedAt。

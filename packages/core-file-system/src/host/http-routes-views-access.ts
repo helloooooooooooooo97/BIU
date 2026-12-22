@@ -49,6 +49,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         await requireSavedViewsPath(normalized)
         const views = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
           ensureSeedsForPath(normalized)
+          await savedViews.runPreReadHooksAsync(normalized)
           await savedViews.flushAsync()
           return savedViews.clientViewsFor(normalized, accountId)
         })
@@ -72,6 +73,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         const out: Record<string, StoredView[]> = {}
         for (const path of allowedPaths) {
           ensureSeedsForPath(path)
+          await savedViews.runPreReadHooksAsync(path)
           out[path] = savedViews.clientViewsFor(path, accountId)
         }
         await savedViews.flushAsync()

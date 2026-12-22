@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./ui": "./src/ui.ts",
     "./record-views": "./src/record-views.ts",
+    "./record-templates": "./src/record-templates.ts",
     "./asset-ref": "./src/asset-ref.ts",
     "./editor-doc": "./src/editor-doc.ts",
     "./editor-schema": "./src/editor-schema.ts",

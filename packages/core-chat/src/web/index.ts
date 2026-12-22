@@ -1,6 +1,6 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react'
 import type { Context } from 'cordis'
-import { ArrowRightCircleIcon, ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'
+import { ArrowRightCircleIcon, ChatBubbleLeftRightIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
@@ -10,6 +10,13 @@ import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project
 import type { PickService } from '@biu/core-pick/web'
 import type { DatabaseUi, FsContentProps } from '@biu/type-file-system/ui'
 import { CHAT_I18N_NS, tChat } from './locales/index.ts'
+import {
+  DEFAULT_AGENTS_COLLECTION_PATH,
+  DEFAULT_AGENTS_VIEW_ID,
+  VIEW_TEMPLATES_TAB_ID,
+  setPendingViewTemplateSelection,
+  viewTemplatesPaneId,
+} from './view-templates-api.ts'
 
 export const name = 'chat-ui'
 export const inject = ['slots', 'sessionView', 'projectView']
@@ -29,6 +36,9 @@ const ChatMessageOutline = lazySlot(async () => ({
 }))
 const TrajectoryView = lazySlot(async () => ({ default: (await import('./trajectory.tsx')).TrajectoryView }))
 const PipelineDagView = lazySlot(async () => ({ default: (await import('./pipeline-dag-view.tsx')).PipelineDagView }))
+const ViewTemplatesPanel = lazySlot(async () => ({
+  default: (await import('./view-templates-panel.tsx')).ViewTemplatesPanel,
+}))
 const HandoffCreateDialogHost = lazySlot(async () => ({
   default: (await import('./handoff-dialog.tsx')).HandoffCreateDialogHost,
 }))
@@ -96,6 +106,42 @@ export function apply(ctx: Context) {
       requiresSession: false,
     }),
   })
+  ctx.slots.place('workbench-tabs', ViewTemplatesPanel, {
+    key: VIEW_TEMPLATES_TAB_ID,
+    order: 26,
+    props: () => ({
+      ...slotProps,
+      tabId: VIEW_TEMPLATES_TAB_ID,
+      tabLabel: tChat('viewTemplates.tabLabel'),
+      tabLabelKey: `${CHAT_I18N_NS}:viewTemplates.tabLabel`,
+      tabDescription: tChat('viewTemplates.tabDescription'),
+      tabDescriptionKey: `${CHAT_I18N_NS}:viewTemplates.tabDescription`,
+      tabIcon: SparklesIcon,
+      repeatable: true,
+      requiresSession: false,
+    }),
+  })
+  ctx.effect(() => {
+    return onAppEvent('biu:open-view-templates', (detail) => {
+      const collectionPath = detail?.collectionPath?.trim() || DEFAULT_AGENTS_COLLECTION_PATH
+      const viewId = detail?.viewId?.trim() || DEFAULT_AGENTS_VIEW_ID
+      const paneId = viewTemplatesPaneId(collectionPath, viewId)
+      if (detail?.templateId?.trim()) {
+        setPendingViewTemplateSelection(paneId, detail.templateId.trim())
+      }
+      const viewName = detail?.viewName?.trim() || viewId
+      emitAppEvent('biu:inspector-caption', {
+        id: paneId,
+        label: tChat('viewTemplates.caption', { view: viewName }),
+      })
+      emitAppEvent('biu:workbench-open')
+      emitAppEvent('biu:workbench-tab', {
+        tabId: paneId,
+        focus: true,
+        ...(detail?.split ? { split: detail.split } : {}),
+      })
+    })
+  }, 'chat-ui.view-templates-tab-open')
   ctx.effect(() => {
     return onAppEvent('biu:open-pipeline-tab', (detail) => {
       const rootId = detail?.rootAgentId?.trim()

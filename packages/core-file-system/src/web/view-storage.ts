@@ -140,6 +140,7 @@ function mergePatchOntoView(base: SavedView | undefined, patch: SavedViewFieldPa
     freezeUntil: patch.freezeUntil === null ? undefined : (patch.freezeUntil ?? base.freezeUntil),
     groupConfig: patch.groupConfig === null ? undefined : (patch.groupConfig ?? base.groupConfig),
     filterTree: patch.filterTree === null ? undefined : (patch.filterTree ?? base.filterTree),
+    recordTemplates: patch.recordTemplates === null ? undefined : (patch.recordTemplates ?? base.recordTemplates),
     id: base.id,
     name: typeof patch.name === 'string' && patch.name.trim() ? patch.name : base.name,
   } as SavedView)
@@ -364,6 +365,7 @@ function patchWirePayload(patch: SavedViewFieldPatch) {
   if ('detailPropViews' in patch && patch.detailPropViews === undefined) out.detailPropViews = []
   if ('detailLayouts' in patch && patch.detailLayouts === undefined) out.detailLayouts = []
   if ('defaultDetailLayoutId' in patch && patch.defaultDetailLayoutId === undefined) out.defaultDetailLayoutId = null
+  if ('recordTemplates' in patch && patch.recordTemplates === undefined) out.recordTemplates = []
   return out
 }
 
@@ -532,6 +534,7 @@ export function savedViewFromRecord(row: Record<string, unknown>): SavedView | n
     detailPropViews: row.detailPropViews as SavedView['detailPropViews'],
     detailLayouts: row.detailLayouts as SavedView['detailLayouts'],
     defaultDetailLayoutId: typeof row.defaultDetailLayoutId === 'string' ? row.defaultDetailLayoutId : undefined,
+    recordTemplates: row.recordTemplates as SavedView['recordTemplates'],
     rank: Number.isFinite(Number(row.rank)) ? Math.round(Number(row.rank)) : undefined,
     updatedAt: Number(row.updatedAt) || 0,
   })

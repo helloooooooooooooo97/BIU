@@ -431,6 +431,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       provider?: SessionConfig['provider']
       model?: string
       templateId?: string
+      templateViewId?: string
       agentMode?: string
       systemPrompt?: string
       extraTools?: string[]
@@ -488,7 +489,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
     }
     const rawTemplateId = typeof payload.templateId === 'string' ? payload.templateId.trim() : ''
-    const tpl = rawTemplateId ? await chat.templatesStore?.getAsync?.(rawTemplateId) : null
+    const rawTemplateViewId = typeof payload.templateViewId === 'string' ? payload.templateViewId.trim() : ''
+    const tpl = rawTemplateId
+      ? await chat.templatesStore?.getAsync?.(rawTemplateId, rawTemplateViewId ? { viewId: rawTemplateViewId } : undefined)
+      : null
     const allowLocalAcp = Boolean(getRuntimeCapabilities().allowLocalDiskState)
     if (allowLocalAcp) {
       if (payload.runtime === 'acp') {
@@ -697,8 +701,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           patch.templateId = null
         } else {
           const tid = String(payload.templateId).trim()
+          const tvid = typeof payload.templateViewId === 'string' ? payload.templateViewId.trim() : ''
           patch.templateId = tid
-          const tpl = await chat.templatesStore?.getAsync?.(tid)
+          const tpl = await chat.templatesStore?.getAsync?.(tid, tvid ? { viewId: tvid } : undefined)
           if (tpl) {
             if (!('agentMode' in patch)) patch.agentMode = tpl.baseMode
             if (payload.applyTemplateDefaults === true) {

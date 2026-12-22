@@ -1,5 +1,10 @@
-import { allocateRecordId } from '@biu/type-file-system'
-import { currentPromptLocale, currentTenantScope } from '@biu/host-runtime/data-paths'
+import {
+  allocateRecordId,
+  normalizeViewTemplateId,
+  parseViewRecordTemplates,
+  type ViewRecordTemplate,
+} from '@biu/type-file-system'
+import { currentAccountId, currentPromptLocale, currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
   createSqlParams,
@@ -7,45 +12,67 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
+import { normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
 import {
-  FILE_TOOL_NAMES,
-  MINIMAL_TOOL_NAMES,
-  normalizeAgentMode,
-  type AgentToolMode,
-} from '@biu/host-tools'
+  BUILTIN_AGENT_TEMPLATE_IDS,
+  agentTemplateToViewTemplate,
+  buildBuiltinAgentTemplate as buildBuiltinShared,
+  isBuiltinTemplateId,
+  listBuiltinAgentTemplates as listBuiltinShared,
+  parseTemplateAcpConfigOptions,
+  sortAgentTemplates,
+  viewTemplateToAgentTemplate,
+  type AgentTemplate,
+  type AgentTemplateProvider,
+  type AgentTemplateRuntime,
+  type BuiltinAgentTemplateId,
+} from '../shared/builtin-agent-templates.ts'
 
-const KEY_PREFIX = 'agent_template:'
+const LEGACY_KEY_PREFIX = 'agent_template:'
+export const DEFAULT_AGENT_TEMPLATES_VIEW_ID = 'all'
 
-export const BUILTIN_AGENT_TEMPLATE_IDS = ['minimal', 'file', 'standard', 'plan'] as const
-export type BuiltinAgentTemplateId = (typeof BUILTIN_AGENT_TEMPLATE_IDS)[number]
+export {
+  BUILTIN_AGENT_TEMPLATE_IDS,
+  isBuiltinTemplateId,
+  parseTemplateAcpConfigOptions,
+  type AgentTemplate,
+  type AgentTemplateProvider,
+  type AgentTemplateRuntime,
+  type BuiltinAgentTemplateId,
+}
 
-export type AgentTemplateRuntime = '' | 'native' | 'acp'
-export type AgentTemplateProvider = '' | 'deepseek' | 'openai' | 'anthropic'
+export function buildBuiltinAgentTemplate(
+  id: BuiltinAgentTemplateId,
+  locale?: string | null,
+): AgentTemplate {
+  return buildBuiltinShared(id, locale ?? currentPromptLocale())
+}
 
-export interface AgentTemplate {
+export function listBuiltinAgentTemplates(locale?: string | null): AgentTemplate[] {
+  return listBuiltinShared(locale ?? currentPromptLocale())
+}
+
+export interface ViewTemplateSource {
   id: string
-  workspaceId?: string
-  title: string
-  emoji: string
-  description: string
-  builtin: boolean
-  baseMode: AgentToolMode
-  tools: string[]
-  extraTools: string[]
-  skills: string[]
-  runtime: AgentTemplateRuntime
-  provider: AgentTemplateProvider
-  model: string
-  acpCommand: string
-  acpModel: string
-  acpConfigOptions: string
-  systemPrompt: string
-  createdAt: number
-  updatedAt: number
+  name: string
+  locked?: boolean
+  viewRole?: string
+  recordTemplates?: ViewRecordTemplate[]
+}
+
+export interface ViewTemplatesBackend {
+  listAgentViewsAsync(opts?: { accountId?: string; workspaceId?: string }): Promise<ViewTemplateSource[]>
+  saveAgentViewTemplatesAsync(
+    viewId: string,
+    templates: ViewRecordTemplate[],
+    opts?: { accountId?: string; workspaceId?: string; systemMigration?: boolean },
+  ): Promise<ViewTemplateSource>
 }
 
 export interface AgentTemplateScopeOverride {
   workspaceId?: string
+  viewId?: string
+  accountId?: string
 }
 
 export interface CreateAgentTemplateInput {
@@ -83,34 +110,55 @@ export interface UpdateAgentTemplateInput {
   systemPrompt?: string | null
 }
 
-const BUILTIN_ID_SET = new Set<string>(BUILTIN_AGENT_TEMPLATE_IDS)
-
-export function isBuiltinTemplateId(id: unknown): id is BuiltinAgentTemplateId {
-  return typeof id === 'string' && BUILTIN_ID_SET.has(id.trim())
-}
-
 function httpError(status: number, message: string): Error & { status: number } {
   const err = new Error(message) as Error & { status: number }
   err.status = status
   return err
 }
 
+function mapViewMutationError(err: unknown): Error & { status: number } {
+  if (err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number') {
+    return err as Error & { status: number }
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  if (msg.includes('permission denied') || msg.includes('VIEW_LOCKED') || msg.includes('BUILTIN_TEMPLATE_READONLY')) {
+    return httpError(403, msg)
+  }
+  if (msg.includes('unknown view')) {
+    return httpError(404, msg)
+  }
+  return httpError(400, msg)
+}
+
 function normalizeWorkspaceKey(workspaceId: string | undefined): string {
   return String(workspaceId ?? '').trim() || 'default'
 }
 
-function storageKey(workspaceId: string, id: string): string {
-  return `${KEY_PREFIX}${normalizeWorkspaceKey(workspaceId)}:${id}`
+function rawWorkspaceId(workspaceKey: string): string {
+  return workspaceKey === 'default' ? '' : workspaceKey
 }
 
-function storagePrefix(workspaceId: string): string {
-  return `${KEY_PREFIX}${normalizeWorkspaceKey(workspaceId)}:`
+function legacyStorageKey(workspaceId: string, id: string): string {
+  return `${LEGACY_KEY_PREFIX}${normalizeWorkspaceKey(workspaceId)}:${id}`
+}
+
+function legacyStoragePrefix(workspaceId: string): string {
+  return `${LEGACY_KEY_PREFIX}${normalizeWorkspaceKey(workspaceId)}:`
 }
 
 function cleanTemplateId(raw: unknown): string {
+  return normalizeViewTemplateId(raw)
+}
+
+function parseQualifiedTemplateRef(raw: string): { viewId?: string; id: string } {
   const trimmed = String(raw ?? '').trim()
-  if (!trimmed) return ''
-  return /^[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ? trimmed : ''
+  const cut = trimmed.indexOf('::')
+  if (cut > 0) {
+    const viewId = trimmed.slice(0, cut).trim()
+    const id = trimmed.slice(cut + 2).trim()
+    if (viewId && id) return { viewId, id }
+  }
+  return { id: trimmed }
 }
 
 function normalizeStringList(raw: unknown, maxLen: number): string[] {
@@ -156,119 +204,9 @@ function normalizeProvider(raw: unknown): AgentTemplateProvider {
   return ''
 }
 
-export function parseTemplateAcpConfigOptions(raw: unknown): Record<string, string> | undefined {
-  if (raw == null || raw === '') return undefined
-  let obj: unknown = raw
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (!trimmed) return undefined
-    try {
-      obj = JSON.parse(trimmed) as unknown
-    } catch {
-      return undefined
-    }
-  }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    const key = String(k).trim()
-    const val = typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim()
-    if (!key || !val || key.length > 64 || val.length > 256) continue
-    out[key] = val
-    if (Object.keys(out).length >= 16) break
-  }
-  return Object.keys(out).length ? out : undefined
-}
-
 function normalizeAcpConfigOptionsString(raw: unknown): string {
   const parsed = parseTemplateAcpConfigOptions(raw)
   return parsed ? JSON.stringify(parsed) : ''
-}
-
-const BUILTIN_TEMPLATE_DEFS: ReadonlyArray<{
-  id: BuiltinAgentTemplateId
-  titleZh: string
-  titleEn: string
-  emoji: string
-  descriptionZh: string
-  descriptionEn: string
-  baseMode: AgentToolMode
-  tools: readonly string[]
-}> = [
-  {
-    id: 'minimal',
-    titleZh: '极简',
-    titleEn: 'Minimal',
-    emoji: '⚡',
-    descriptionZh: '只开放 bash 和文件编辑。上下文更省，适合改一小段、少打扰。',
-    descriptionEn: 'Only exposes bash and file editing for minimal context overhead.',
-    baseMode: 'minimal',
-    tools: [...MINIMAL_TOOL_NAMES],
-  },
-  {
-    id: 'file',
-    titleZh: '数据',
-    titleEn: 'Data',
-    emoji: '🗃️',
-    descriptionZh: '只开放 BIU 数据表的 db 工具，用来查表、改记录。',
-    descriptionEn: 'Only exposes BIU database tools for querying and editing records.',
-    baseMode: 'file',
-    tools: [...FILE_TOOL_NAMES],
-  },
-  {
-    id: 'standard',
-    titleZh: '标准',
-    titleEn: 'Standard',
-    emoji: '✨',
-    descriptionZh: '内置 Agent 工具和已安装商店插件全开。',
-    descriptionEn: 'Enables all built-in agent tools and installed store plugins.',
-    baseMode: 'standard',
-    tools: [],
-  },
-  {
-    id: 'plan',
-    titleZh: '计划',
-    titleEn: 'Plan',
-    emoji: '🧭',
-    descriptionZh: '只读规划模式，禁止写入。',
-    descriptionEn: 'Read-only planning mode; all write operations are blocked.',
-    baseMode: 'plan',
-    tools: [],
-  },
-]
-
-const BUILTIN_ORDER = new Map<string, number>(BUILTIN_AGENT_TEMPLATE_IDS.map((id, idx) => [id, idx]))
-
-export function buildBuiltinAgentTemplate(
-  id: BuiltinAgentTemplateId,
-  locale?: string | null,
-): AgentTemplate {
-  const def = BUILTIN_TEMPLATE_DEFS.find((item) => item.id === id) ?? BUILTIN_TEMPLATE_DEFS[2]!
-  const isEn = (locale ?? currentPromptLocale()) === 'en-US'
-  return {
-    id: def.id,
-    title: isEn ? def.titleEn : def.titleZh,
-    emoji: def.emoji,
-    description: isEn ? def.descriptionEn : def.descriptionZh,
-    builtin: true,
-    baseMode: def.baseMode,
-    tools: [...def.tools],
-    extraTools: [],
-    skills: [],
-    runtime: '',
-    provider: '',
-    model: '',
-    acpCommand: '',
-    acpModel: '',
-    acpConfigOptions: '',
-    systemPrompt: '',
-    createdAt: 0,
-    updatedAt: 0,
-  }
-}
-
-export function listBuiltinAgentTemplates(locale?: string | null): AgentTemplate[] {
-  return BUILTIN_AGENT_TEMPLATE_IDS.map((id) => buildBuiltinAgentTemplate(id, locale))
 }
 
 function normalizeCustomTemplate(raw: unknown, fallbackWorkspaceId: string): AgentTemplate | null {
@@ -292,6 +230,8 @@ function normalizeCustomTemplate(raw: unknown, fallbackWorkspaceId: string): Age
   return {
     id,
     workspaceId,
+    ...(typeof rec.viewId === 'string' && rec.viewId.trim() ? { viewId: rec.viewId.trim() } : {}),
+    ...(typeof rec.viewName === 'string' && rec.viewName.trim() ? { viewName: rec.viewName.trim() } : {}),
     title,
     emoji: typeof rec.emoji === 'string' ? rec.emoji.trim().slice(0, 32) : '',
     description: typeof rec.description === 'string' ? rec.description.trim().slice(0, 500) : '',
@@ -312,14 +252,11 @@ function normalizeCustomTemplate(raw: unknown, fallbackWorkspaceId: string): Age
   }
 }
 
-function sortTemplates(items: AgentTemplate[]): AgentTemplate[] {
-  return items.sort((a, b) => {
-    const orderA = BUILTIN_ORDER.get(a.id)
-    const orderB = BUILTIN_ORDER.get(b.id)
-    if (orderA !== undefined && orderB !== undefined) return orderA - orderB
-    if (orderA !== undefined) return -1
-    if (orderB !== undefined) return 1
-    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+function orderViewsDefaultFirst(views: readonly ViewTemplateSource[]): ViewTemplateSource[] {
+  return [...views].sort((a, b) => {
+    const aDef = a.id === DEFAULT_AGENT_TEMPLATES_VIEW_ID ? 0 : 1
+    const bDef = b.id === DEFAULT_AGENT_TEMPLATES_VIEW_ID ? 0 : 1
+    if (aDef !== bDef) return aDef - bDef
     return a.id.localeCompare(b.id)
   })
 }
@@ -327,17 +264,24 @@ function sortTemplates(items: AgentTemplate[]): AgentTemplate[] {
 export class AgentTemplatesStore {
   private sqlDriver: SqlDriverPort | null = null
   private ownsDriver = false
+  private viewBackend: ViewTemplatesBackend | null = null
   private workspaceResolver: (() => string) | null = null
-  /** In-memory storage fallback when no SqlDriverPort is attached (or collab_state is absent). */
+  /** Fallback in-memory storage when no ViewTemplatesBackend or SqlDriverPort is attached. */
   private memory = new Map<string, AgentTemplate>()
   /** Per-workspace warm cache for synchronous peek() / peekAll() access. */
   private cache = new Map<string, Map<string, AgentTemplate>>()
-  private hydratedWorkspaces = new Set<string>()
+  /** Per-workspace warm cache indexed by `${viewId}::${id}` for view-qualified lookups. */
+  private qualifiedCache = new Map<string, Map<string, AgentTemplate>>()
+  private migratedWorkspaces = new Set<string>()
+  private inflightMigrations = new Map<string, Promise<number>>()
   private lastTs = 0
 
-  constructor(driver?: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+  constructor(driver?: SqlDriverPort | null, opts?: { ownsDriver?: boolean; viewBackend?: ViewTemplatesBackend | null }) {
     if (driver) {
       this.attachSqlDriver(driver, opts)
+    }
+    if (opts?.viewBackend) {
+      this.attachViewBackend(opts.viewBackend)
     }
   }
 
@@ -351,6 +295,20 @@ export class AgentTemplatesStore {
     this.workspaceResolver = resolver
   }
 
+  attachViewBackend(backend: ViewTemplatesBackend | null) {
+    if (this.viewBackend === backend) return this
+    this.viewBackend = backend
+    this.cache.clear()
+    this.qualifiedCache.clear()
+    this.migratedWorkspaces.clear()
+    this.inflightMigrations.clear()
+    return this
+  }
+
+  viewBackendPort(): ViewTemplatesBackend | null {
+    return this.viewBackend
+  }
+
   attachSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
     if (this.sqlDriver === driver) {
       if (opts?.ownsDriver !== undefined) this.ownsDriver = Boolean(driver && opts.ownsDriver)
@@ -361,7 +319,9 @@ export class AgentTemplatesStore {
     this.sqlDriver = driver
     this.ownsDriver = Boolean(driver && opts?.ownsDriver)
     this.cache.clear()
-    this.hydratedWorkspaces.clear()
+    this.qualifiedCache.clear()
+    this.migratedWorkspaces.clear()
+    this.inflightMigrations.clear()
     if (prev && owned) {
       void prev.close().catch(() => undefined)
     }
@@ -381,9 +341,13 @@ export class AgentTemplatesStore {
     return normalizeWorkspaceKey(rawWs)
   }
 
-  private driverFor(workspaceId: string): SqlDriverPort | null {
+  private resolveAccountId(override?: AgentTemplateScopeOverride): string {
+    return (override?.accountId ?? currentAccountId() ?? '').trim()
+  }
+
+  private driverFor(workspaceKey: string): SqlDriverPort | null {
     if (!this.sqlDriver) return null
-    const rawWs = workspaceId === 'default' ? '' : workspaceId
+    const rawWs = rawWorkspaceId(workspaceKey)
     if (rawWs && typeof this.sqlDriver.forWorkspace === 'function') {
       return this.sqlDriver.forWorkspace(rawWs)
     }
@@ -399,41 +363,185 @@ export class AgentTemplatesStore {
     return map
   }
 
+  private workspaceQualifiedCache(workspaceId: string): Map<string, AgentTemplate> {
+    let map = this.qualifiedCache.get(workspaceId)
+    if (!map) {
+      map = new Map<string, AgentTemplate>()
+      this.qualifiedCache.set(workspaceId, map)
+    }
+    return map
+  }
+
   private setCached(workspaceId: string, tpl: AgentTemplate) {
     this.workspaceCache(workspaceId).set(tpl.id, structuredClone(tpl))
+    if (tpl.viewId) {
+      this.workspaceQualifiedCache(workspaceId).set(`${tpl.viewId}::${tpl.id}`, structuredClone(tpl))
+    }
   }
 
-  private deleteCached(workspaceId: string, id: string) {
+  private deleteCached(workspaceId: string, id: string, viewId?: string) {
     this.cache.get(workspaceId)?.delete(id)
-  }
-
-  private async readAllCustomFromStorageAsync(workspaceId: string): Promise<AgentTemplate[]> {
-    const prefix = storagePrefix(workspaceId)
-    const driver = this.driverFor(workspaceId)
-    if (driver) {
-      try {
-        const p = createSqlParams(driver.dialect)
-        const pattern = `${prefix.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
-        const rows = await queryNativeOrFallback<{ key: string; value: string }>(
-          driver,
-          `SELECT key, value FROM collab_state WHERE key LIKE ${p.add(pattern)} ESCAPE '\\'`,
-          p.params,
-        )
-        const out: AgentTemplate[] = []
-        for (const row of rows) {
-          try {
-            const parsed = JSON.parse(row.value) as unknown
-            const tpl = normalizeCustomTemplate(parsed, workspaceId)
-            if (tpl && tpl.workspaceId === workspaceId) out.push(tpl)
-          } catch {
-            /* skip corrupt row */
-          }
+    const qMap = this.qualifiedCache.get(workspaceId)
+    if (qMap) {
+      if (viewId) qMap.delete(`${viewId}::${id}`)
+      else {
+        for (const k of [...qMap.keys()]) {
+          if (k.endsWith(`::${id}`)) qMap.delete(k)
         }
-        return out
-      } catch {
-        // Fall through to in-memory map if collab_state is unavailable in minimal test drivers
       }
     }
+  }
+
+  private async readLegacyCollabTemplatesAsync(workspaceKey: string): Promise<{ keys: string[]; templates: AgentTemplate[] }> {
+    const prefix = legacyStoragePrefix(workspaceKey)
+    const driver = this.driverFor(workspaceKey)
+    if (!driver) return { keys: [], templates: [] }
+    try {
+      const p = createSqlParams(driver.dialect)
+      const pattern = `${prefix.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+      const rows = await queryNativeOrFallback<{ key: string; value: string }>(
+        driver,
+        `SELECT key, value FROM collab_state WHERE key LIKE ${p.add(pattern)} ESCAPE '\\'`,
+        p.params,
+      )
+      const keys: string[] = []
+      const templates: AgentTemplate[] = []
+      for (const row of rows) {
+        keys.push(row.key)
+        try {
+          const parsed = JSON.parse(row.value) as unknown
+          const tpl = normalizeCustomTemplate(parsed, workspaceKey)
+          if (tpl && tpl.workspaceId === workspaceKey) templates.push(tpl)
+        } catch {
+          /* skip corrupt row */
+        }
+      }
+      return { keys, templates }
+    } catch {
+      return { keys: [], templates: [] }
+    }
+  }
+
+  private async deleteLegacyCollabKeysAsync(workspaceKey: string, keys: readonly string[]): Promise<void> {
+    if (!keys.length) return
+    const driver = this.driverFor(workspaceKey)
+    if (!driver) return
+    try {
+      for (const key of keys) {
+        const p = createSqlParams(driver.dialect)
+        await executeNativeOrFallback(
+          driver,
+          `DELETE FROM collab_state WHERE key = ${p.add(key)}`,
+          p.params,
+        )
+      }
+    } catch {
+      /* ignore cleanup error */
+    }
+  }
+
+  /**
+   * Idempotently migrates legacy `collab_state` `agent_template:<ws>:*` records into the workspace's
+   * default `/agents` view (`all`) `recordTemplates`. Never overwrites templates already present in
+   * any `/agents` view and only removes legacy keys after the view write succeeds.
+   */
+  async migrateLegacyToViewsAsync(override?: AgentTemplateScopeOverride): Promise<number> {
+    if (!this.viewBackend || !this.sqlDriver) return 0
+    const workspaceKey = this.resolveWorkspaceId(override)
+    if (this.migratedWorkspaces.has(workspaceKey)) return 0
+    const inflight = this.inflightMigrations.get(workspaceKey)
+    if (inflight) return inflight
+
+    const task = (async () => {
+      try {
+        const { keys, templates } = await this.readLegacyCollabTemplatesAsync(workspaceKey)
+        if (!keys.length) {
+          this.migratedWorkspaces.add(workspaceKey)
+          return 0
+        }
+        const wsRaw = rawWorkspaceId(workspaceKey)
+        const views = orderViewsDefaultFirst(
+          await this.viewBackend!.listAgentViewsAsync({ accountId: '', workspaceId: wsRaw }),
+        )
+        const targetView = views.find((v) => v.id === DEFAULT_AGENT_TEMPLATES_VIEW_ID) ?? views[0]
+        if (!targetView) {
+          // Views not initialized yet; retry on next read
+          return 0
+        }
+        const existingIds = new Set<string>()
+        for (const v of views) {
+          for (const item of parseViewRecordTemplates(v.recordTemplates, { rejectAgentBuiltinIds: true })) {
+            existingIds.add(item.id)
+          }
+        }
+        const currentTarget = parseViewRecordTemplates(targetView.recordTemplates, { rejectAgentBuiltinIds: true })
+        const toAdd: ViewRecordTemplate[] = []
+        for (const legacy of templates) {
+          if (existingIds.has(legacy.id) || isBuiltinTemplateId(legacy.id)) continue
+          existingIds.add(legacy.id)
+          toAdd.push(agentTemplateToViewTemplate(legacy))
+        }
+        if (toAdd.length > 0) {
+          await this.viewBackend!.saveAgentViewTemplatesAsync(
+            targetView.id,
+            [...currentTarget, ...toAdd],
+            { accountId: '', workspaceId: wsRaw, systemMigration: true },
+          )
+        }
+        await this.deleteLegacyCollabKeysAsync(workspaceKey, keys)
+        this.migratedWorkspaces.add(workspaceKey)
+        return toAdd.length
+      } catch {
+        // Keep legacy keys intact for retry on failure
+        return 0
+      } finally {
+        this.inflightMigrations.delete(workspaceKey)
+      }
+    })()
+
+    this.inflightMigrations.set(workspaceKey, task)
+    return task
+  }
+
+  private async readAllCustomFromBackendAsync(
+    workspaceKey: string,
+    override?: AgentTemplateScopeOverride,
+  ): Promise<AgentTemplate[]> {
+    if (this.viewBackend) {
+      await this.migrateLegacyToViewsAsync({ workspaceId: workspaceKey })
+      const wsRaw = rawWorkspaceId(workspaceKey)
+      const accountId = this.resolveAccountId(override)
+      const views = orderViewsDefaultFirst(
+        await this.viewBackend.listAgentViewsAsync({ accountId, workspaceId: wsRaw }),
+      )
+      const wantViewId = override?.viewId?.trim()
+      const scopedViews = wantViewId ? views.filter((v) => v.id === wantViewId) : views
+      const byId = new Map<string, AgentTemplate>()
+      const qMap = this.workspaceQualifiedCache(workspaceKey)
+      if (!wantViewId) qMap.clear()
+      for (const view of scopedViews) {
+        const items = parseViewRecordTemplates(view.recordTemplates, { rejectAgentBuiltinIds: true })
+        for (const vt of items) {
+          const tpl = viewTemplateToAgentTemplate(vt, {
+            viewId: view.id,
+            viewName: view.name,
+            workspaceId: workspaceKey,
+          })
+          qMap.set(`${view.id}::${tpl.id}`, structuredClone(tpl))
+          const prev = byId.get(tpl.id)
+          if (!prev) {
+            byId.set(tpl.id, tpl)
+          }
+        }
+      }
+      return [...byId.values()]
+    }
+
+    const legacy = await this.readLegacyCollabTemplatesAsync(workspaceKey)
+    if (legacy.templates.length || this.driverFor(workspaceKey)) {
+      return legacy.templates
+    }
+    const prefix = legacyStoragePrefix(workspaceKey)
     const out: AgentTemplate[] = []
     for (const [k, tpl] of this.memory.entries()) {
       if (k.startsWith(prefix)) out.push(structuredClone(tpl))
@@ -441,9 +549,9 @@ export class AgentTemplatesStore {
     return out
   }
 
-  private async readOneCustomFromStorageAsync(workspaceId: string, id: string): Promise<AgentTemplate | null> {
-    const key = storageKey(workspaceId, id)
-    const driver = this.driverFor(workspaceId)
+  private async readOneCustomFromFallbackAsync(workspaceKey: string, id: string): Promise<AgentTemplate | null> {
+    const key = legacyStorageKey(workspaceKey, id)
+    const driver = this.driverFor(workspaceKey)
     if (driver) {
       try {
         const p = createSqlParams(driver.dialect)
@@ -453,7 +561,7 @@ export class AgentTemplatesStore {
           p.params,
         )
         if (!row) return null
-        return normalizeCustomTemplate(JSON.parse(row.value) as unknown, workspaceId)
+        return normalizeCustomTemplate(JSON.parse(row.value) as unknown, workspaceKey)
       } catch {
         // Fall through to in-memory map
       }
@@ -462,9 +570,9 @@ export class AgentTemplatesStore {
     return hit ? structuredClone(hit) : null
   }
 
-  private async writeOneToStorageAsync(workspaceId: string, tpl: AgentTemplate): Promise<void> {
-    const key = storageKey(workspaceId, tpl.id)
-    const driver = this.driverFor(workspaceId)
+  private async writeOneToFallbackAsync(workspaceKey: string, tpl: AgentTemplate): Promise<void> {
+    const key = legacyStorageKey(workspaceKey, tpl.id)
+    const driver = this.driverFor(workspaceKey)
     if (driver) {
       try {
         const p = createSqlParams(driver.dialect)
@@ -474,19 +582,19 @@ export class AgentTemplatesStore {
            ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`,
           p.params,
         )
-        this.setCached(workspaceId, tpl)
+        this.setCached(workspaceKey, tpl)
         return
       } catch {
         // Fall through to in-memory map
       }
     }
     this.memory.set(key, structuredClone(tpl))
-    this.setCached(workspaceId, tpl)
+    this.setCached(workspaceKey, tpl)
   }
 
-  private async deleteOneFromStorageAsync(workspaceId: string, id: string): Promise<boolean> {
-    const key = storageKey(workspaceId, id)
-    const driver = this.driverFor(workspaceId)
+  private async deleteOneFromFallbackAsync(workspaceKey: string, id: string): Promise<boolean> {
+    const key = legacyStorageKey(workspaceKey, id)
+    const driver = this.driverFor(workspaceKey)
     if (driver) {
       try {
         const p = createSqlParams(driver.dialect)
@@ -495,61 +603,80 @@ export class AgentTemplatesStore {
           `DELETE FROM collab_state WHERE key = ${p.add(key)}`,
           p.params,
         )
-        this.deleteCached(workspaceId, id)
+        this.deleteCached(workspaceKey, id)
         return Number(res.changes) > 0
       } catch {
         // Fall through to in-memory map
       }
     }
-    this.deleteCached(workspaceId, id)
+    this.deleteCached(workspaceKey, id)
     return this.memory.delete(key)
   }
 
-  /** Warm the in-memory workspace cache from storage so synchronous peek() sees persisted custom templates. */
+  /** Warm the in-memory workspace cache from view storage so synchronous peek() sees persisted custom templates. */
   async hydrateAsync(override?: AgentTemplateScopeOverride): Promise<AgentTemplate[]> {
-    const workspaceId = this.resolveWorkspaceId(override)
-    const custom = await this.readAllCustomFromStorageAsync(workspaceId)
-    const wsMap = new Map<string, AgentTemplate>()
-    for (const tpl of custom) {
-      wsMap.set(tpl.id, structuredClone(tpl))
+    const workspaceKey = this.resolveWorkspaceId(override)
+    const custom = await this.readAllCustomFromBackendAsync(workspaceKey, override)
+    if (!override?.viewId) {
+      const wsMap = new Map<string, AgentTemplate>()
+      for (const tpl of custom) {
+        wsMap.set(tpl.id, structuredClone(tpl))
+      }
+      this.cache.set(workspaceKey, wsMap)
     }
-    this.cache.set(workspaceId, wsMap)
-    this.hydratedWorkspaces.add(workspaceId)
-    return sortTemplates([...listBuiltinAgentTemplates(), ...custom])
+    return sortAgentTemplates([...listBuiltinAgentTemplates(), ...custom])
   }
 
   /** Synchronous read from built-in defs + warm workspace cache (no I/O). */
   peek(id: string, override?: AgentTemplateScopeOverride): AgentTemplate | null {
     const raw = String(id ?? '').trim()
     if (!raw) return null
-    if (isBuiltinTemplateId(raw)) {
-      return buildBuiltinAgentTemplate(raw)
+    const qualified = parseQualifiedTemplateRef(raw)
+    if (isBuiltinTemplateId(qualified.id)) {
+      return buildBuiltinAgentTemplate(qualified.id)
     }
-    const clean = cleanTemplateId(raw)
+    const clean = cleanTemplateId(qualified.id)
     if (!clean) return null
-    const workspaceId = this.resolveWorkspaceId(override)
-    const cached = this.cache.get(workspaceId)?.get(clean)
-    if (cached) return structuredClone(cached)
-    const mem = this.memory.get(storageKey(workspaceId, clean))
+    const workspaceKey = this.resolveWorkspaceId(override)
+    const targetViewId = override?.viewId?.trim() || qualified.viewId
+    if (targetViewId) {
+      const qHit = this.qualifiedCache.get(workspaceKey)?.get(`${targetViewId}::${clean}`)
+      if (qHit) return structuredClone(qHit)
+    }
+    const cached = this.cache.get(workspaceKey)?.get(clean)
+    if (cached && (!targetViewId || !cached.viewId || cached.viewId === targetViewId)) {
+      return structuredClone(cached)
+    }
+    const mem = this.memory.get(legacyStorageKey(workspaceKey, clean))
     return mem ? structuredClone(mem) : null
   }
 
   /** Synchronous list from built-in defs + warm workspace cache (no I/O). */
   peekAll(override?: AgentTemplateScopeOverride): AgentTemplate[] {
-    const workspaceId = this.resolveWorkspaceId(override)
+    const workspaceKey = this.resolveWorkspaceId(override)
+    const wantViewId = override?.viewId?.trim()
     const byId = new Map<string, AgentTemplate>()
-    const cached = this.cache.get(workspaceId)
-    if (cached) {
-      for (const [id, tpl] of cached.entries()) {
-        byId.set(id, structuredClone(tpl))
+    if (wantViewId) {
+      const qMap = this.qualifiedCache.get(workspaceKey)
+      if (qMap) {
+        for (const tpl of qMap.values()) {
+          if (tpl.viewId === wantViewId) byId.set(tpl.id, structuredClone(tpl))
+        }
       }
     } else {
-      const prefix = storagePrefix(workspaceId)
-      for (const [k, tpl] of this.memory.entries()) {
-        if (k.startsWith(prefix)) byId.set(tpl.id, structuredClone(tpl))
+      const cached = this.cache.get(workspaceKey)
+      if (cached) {
+        for (const [id, tpl] of cached.entries()) {
+          byId.set(id, structuredClone(tpl))
+        }
+      } else {
+        const prefix = legacyStoragePrefix(workspaceKey)
+        for (const [k, tpl] of this.memory.entries()) {
+          if (k.startsWith(prefix)) byId.set(tpl.id, structuredClone(tpl))
+        }
       }
     }
-    return sortTemplates([...listBuiltinAgentTemplates(), ...byId.values()])
+    return sortAgentTemplates([...listBuiltinAgentTemplates(), ...byId.values()])
   }
 
   async listAsync(override?: AgentTemplateScopeOverride): Promise<AgentTemplate[]> {
@@ -559,17 +686,34 @@ export class AgentTemplatesStore {
   async getAsync(id: string, override?: AgentTemplateScopeOverride): Promise<AgentTemplate | null> {
     const raw = String(id ?? '').trim()
     if (!raw) return null
-    if (isBuiltinTemplateId(raw)) {
-      return buildBuiltinAgentTemplate(raw)
+    const qualified = parseQualifiedTemplateRef(raw)
+    if (isBuiltinTemplateId(qualified.id)) {
+      return buildBuiltinAgentTemplate(qualified.id)
     }
-    const clean = cleanTemplateId(raw)
+    const clean = cleanTemplateId(qualified.id)
     if (!clean) return null
-    const workspaceId = this.resolveWorkspaceId(override)
-    const found = await this.readOneCustomFromStorageAsync(workspaceId, clean)
+    const workspaceKey = this.resolveWorkspaceId(override)
+    const targetViewId = override?.viewId?.trim() || qualified.viewId
+
+    if (this.viewBackend) {
+      const all = await this.readAllCustomFromBackendAsync(workspaceKey, {
+        ...override,
+        ...(targetViewId ? { viewId: targetViewId } : {}),
+      })
+      const hit = all.find((item) => item.id === clean) ?? null
+      if (hit) {
+        this.setCached(workspaceKey, hit)
+      } else if (!targetViewId) {
+        this.deleteCached(workspaceKey, clean)
+      }
+      return hit
+    }
+
+    const found = await this.readOneCustomFromFallbackAsync(workspaceKey, clean)
     if (found) {
-      this.setCached(workspaceId, found)
+      this.setCached(workspaceKey, found)
     } else {
-      this.deleteCached(workspaceId, clean)
+      this.deleteCached(workspaceKey, clean)
     }
     return found
   }
@@ -578,10 +722,80 @@ export class AgentTemplatesStore {
     input: CreateAgentTemplateInput,
     override?: AgentTemplateScopeOverride,
   ): Promise<AgentTemplate> {
-    const workspaceId = this.resolveWorkspaceId(override)
+    const workspaceKey = this.resolveWorkspaceId(override)
     const title = String(input.title ?? '').trim().slice(0, 80)
     if (!title) {
       throw httpError(400, 'template title is required')
+    }
+
+    if (this.viewBackend) {
+      await this.migrateLegacyToViewsAsync({ workspaceId: workspaceKey })
+      const wsRaw = rawWorkspaceId(workspaceKey)
+      const accountId = this.resolveAccountId(override)
+      const views = orderViewsDefaultFirst(
+        await this.viewBackend.listAgentViewsAsync({ accountId, workspaceId: wsRaw }),
+      )
+      const requestedViewId = override?.viewId?.trim()
+      const targetView = requestedViewId
+        ? views.find((v) => v.id === requestedViewId)
+        : (views.find((v) => v.id === DEFAULT_AGENT_TEMPLATES_VIEW_ID) ?? views[0])
+      if (!targetView) {
+        throw httpError(404, `unknown view: /views/agents::${requestedViewId || DEFAULT_AGENT_TEMPLATES_VIEW_ID}`)
+      }
+      const existing = parseViewRecordTemplates(targetView.recordTemplates, { rejectAgentBuiltinIds: true })
+      const existingIds = new Set(existing.map((item) => item.id))
+
+      let id = ''
+      if (input.id !== undefined && String(input.id).trim()) {
+        const rawId = String(input.id).trim()
+        if (isBuiltinTemplateId(rawId)) {
+          throw httpError(400, `template id "${rawId}" is reserved for a built-in template`)
+        }
+        id = cleanTemplateId(rawId)
+        if (!id) throw httpError(400, `invalid template id: "${rawId}"`)
+        if (existingIds.has(id)) throw httpError(400, `template already exists: ${id}`)
+      } else {
+        id = `tpl_${allocateRecordId()}`
+        for (let tries = 0; tries < 8 && existingIds.has(id); tries += 1) {
+          id = `tpl_${allocateRecordId()}`
+        }
+      }
+
+      const now = this.nextTs()
+      const tpl: AgentTemplate = {
+        id,
+        workspaceId: workspaceKey,
+        viewId: targetView.id,
+        viewName: targetView.name,
+        title,
+        emoji: typeof input.emoji === 'string' ? input.emoji.trim().slice(0, 32) : '',
+        description: typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '',
+        builtin: false,
+        baseMode: normalizeAgentMode(input.baseMode, 'standard'),
+        tools: normalizeStringList(input.tools, 128),
+        extraTools: normalizeStringList(input.extraTools, 128),
+        skills: normalizeStringList(input.skills, 64),
+        runtime: normalizeRuntime(input.runtime),
+        provider: normalizeProvider(input.provider),
+        model: typeof input.model === 'string' ? input.model.trim().slice(0, 256) : '',
+        acpCommand: typeof input.acpCommand === 'string' ? input.acpCommand.trim().slice(0, 512) : '',
+        acpModel: typeof input.acpModel === 'string' ? input.acpModel.trim().slice(0, 256) : '',
+        acpConfigOptions: normalizeAcpConfigOptionsString(input.acpConfigOptions),
+        systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt.slice(0, 64_000) : '',
+        createdAt: now,
+        updatedAt: now,
+      }
+      const nextList = [...existing, agentTemplateToViewTemplate(tpl)]
+      try {
+        await this.viewBackend.saveAgentViewTemplatesAsync(targetView.id, nextList, {
+          accountId,
+          workspaceId: wsRaw,
+        })
+      } catch (err) {
+        throw mapViewMutationError(err)
+      }
+      this.setCached(workspaceKey, tpl)
+      return structuredClone(tpl)
     }
 
     let id = ''
@@ -594,14 +808,14 @@ export class AgentTemplatesStore {
       if (!id) {
         throw httpError(400, `invalid template id: "${rawId}"`)
       }
-      const existing = await this.readOneCustomFromStorageAsync(workspaceId, id)
+      const existing = await this.readOneCustomFromFallbackAsync(workspaceKey, id)
       if (existing) {
         throw httpError(400, `template already exists: ${id}`)
       }
     } else {
       id = `tpl_${allocateRecordId()}`
       for (let tries = 0; tries < 8; tries += 1) {
-        const exists = await this.readOneCustomFromStorageAsync(workspaceId, id)
+        const exists = await this.readOneCustomFromFallbackAsync(workspaceKey, id)
         if (!exists) break
         id = `tpl_${allocateRecordId()}`
       }
@@ -610,7 +824,8 @@ export class AgentTemplatesStore {
     const now = this.nextTs()
     const tpl: AgentTemplate = {
       id,
-      workspaceId,
+      workspaceId: workspaceKey,
+      viewId: override?.viewId?.trim() || DEFAULT_AGENT_TEMPLATES_VIEW_ID,
       title,
       emoji: typeof input.emoji === 'string' ? input.emoji.trim().slice(0, 32) : '',
       description: typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '',
@@ -630,28 +845,11 @@ export class AgentTemplatesStore {
       updatedAt: now,
     }
 
-    await this.writeOneToStorageAsync(workspaceId, tpl)
+    await this.writeOneToFallbackAsync(workspaceKey, tpl)
     return structuredClone(tpl)
   }
 
-  async updateAsync(
-    id: string,
-    patch: UpdateAgentTemplateInput,
-    override?: AgentTemplateScopeOverride,
-  ): Promise<AgentTemplate> {
-    const rawId = String(id ?? '').trim()
-    if (!rawId) throw httpError(404, `unknown record: /agent-templates/${id}`)
-    if (isBuiltinTemplateId(rawId)) {
-      throw httpError(403, `built-in template "${rawId}" is read-only and cannot be modified`)
-    }
-    const clean = cleanTemplateId(rawId)
-    if (!clean) throw httpError(404, `unknown record: /agent-templates/${id}`)
-    const workspaceId = this.resolveWorkspaceId(override)
-    const current = await this.readOneCustomFromStorageAsync(workspaceId, clean)
-    if (!current) {
-      throw httpError(404, `unknown record: /agent-templates/${clean}`)
-    }
-
+  private applyPatchToTemplate(current: AgentTemplate, patch: UpdateAgentTemplateInput): AgentTemplate {
     const next: AgentTemplate = { ...current, builtin: false }
     if (patch.title !== undefined) {
       const trimmed = String(patch.title ?? '').trim().slice(0, 80)
@@ -698,25 +896,111 @@ export class AgentTemplatesStore {
       next.systemPrompt = patch.systemPrompt === null ? '' : String(patch.systemPrompt).slice(0, 64_000)
     }
     next.updatedAt = this.nextTs()
+    return next
+  }
 
-    await this.writeOneToStorageAsync(workspaceId, next)
+  async updateAsync(
+    id: string,
+    patch: UpdateAgentTemplateInput,
+    override?: AgentTemplateScopeOverride,
+  ): Promise<AgentTemplate> {
+    const rawId = String(id ?? '').trim()
+    if (!rawId) throw httpError(404, `unknown template: ${id}`)
+    const qualified = parseQualifiedTemplateRef(rawId)
+    if (isBuiltinTemplateId(qualified.id)) {
+      throw httpError(403, `built-in template "${qualified.id}" is read-only and cannot be modified`)
+    }
+    const clean = cleanTemplateId(qualified.id)
+    if (!clean) throw httpError(404, `unknown template: ${id}`)
+    const workspaceKey = this.resolveWorkspaceId(override)
+
+    if (this.viewBackend) {
+      await this.migrateLegacyToViewsAsync({ workspaceId: workspaceKey })
+      const wsRaw = rawWorkspaceId(workspaceKey)
+      const accountId = this.resolveAccountId(override)
+      const views = orderViewsDefaultFirst(
+        await this.viewBackend.listAgentViewsAsync({ accountId, workspaceId: wsRaw }),
+      )
+      const targetViewId = override?.viewId?.trim() || qualified.viewId
+      const searchViews = targetViewId ? views.filter((v) => v.id === targetViewId) : views
+      for (const view of searchViews) {
+        const items = parseViewRecordTemplates(view.recordTemplates, { rejectAgentBuiltinIds: true })
+        const idx = items.findIndex((item) => item.id === clean)
+        if (idx < 0) continue
+        const current = viewTemplateToAgentTemplate(items[idx]!, {
+          viewId: view.id,
+          viewName: view.name,
+          workspaceId: workspaceKey,
+        })
+        const next = this.applyPatchToTemplate(current, patch)
+        const nextList = items.slice()
+        nextList[idx] = agentTemplateToViewTemplate(next)
+        try {
+          await this.viewBackend.saveAgentViewTemplatesAsync(view.id, nextList, {
+            accountId,
+            workspaceId: wsRaw,
+          })
+        } catch (err) {
+          throw mapViewMutationError(err)
+        }
+        this.setCached(workspaceKey, next)
+        return structuredClone(next)
+      }
+      throw httpError(404, `unknown template: ${clean}`)
+    }
+
+    const current = await this.readOneCustomFromFallbackAsync(workspaceKey, clean)
+    if (!current) {
+      throw httpError(404, `unknown template: ${clean}`)
+    }
+    const next = this.applyPatchToTemplate(current, patch)
+    await this.writeOneToFallbackAsync(workspaceKey, next)
     return structuredClone(next)
   }
 
   async removeAsync(id: string, override?: AgentTemplateScopeOverride): Promise<boolean> {
     const rawId = String(id ?? '').trim()
-    if (!rawId) throw httpError(404, `unknown record: /agent-templates/${id}`)
-    if (isBuiltinTemplateId(rawId)) {
-      throw httpError(403, `built-in template "${rawId}" is read-only and cannot be deleted`)
+    if (!rawId) throw httpError(404, `unknown template: ${id}`)
+    const qualified = parseQualifiedTemplateRef(rawId)
+    if (isBuiltinTemplateId(qualified.id)) {
+      throw httpError(403, `built-in template "${qualified.id}" is read-only and cannot be deleted`)
     }
-    const clean = cleanTemplateId(rawId)
-    if (!clean) throw httpError(404, `unknown record: /agent-templates/${id}`)
-    const workspaceId = this.resolveWorkspaceId(override)
-    const current = await this.readOneCustomFromStorageAsync(workspaceId, clean)
+    const clean = cleanTemplateId(qualified.id)
+    if (!clean) throw httpError(404, `unknown template: ${id}`)
+    const workspaceKey = this.resolveWorkspaceId(override)
+
+    if (this.viewBackend) {
+      await this.migrateLegacyToViewsAsync({ workspaceId: workspaceKey })
+      const wsRaw = rawWorkspaceId(workspaceKey)
+      const accountId = this.resolveAccountId(override)
+      const views = orderViewsDefaultFirst(
+        await this.viewBackend.listAgentViewsAsync({ accountId, workspaceId: wsRaw }),
+      )
+      const targetViewId = override?.viewId?.trim() || qualified.viewId
+      const searchViews = targetViewId ? views.filter((v) => v.id === targetViewId) : views
+      for (const view of searchViews) {
+        const items = parseViewRecordTemplates(view.recordTemplates, { rejectAgentBuiltinIds: true })
+        const nextList = items.filter((item) => item.id !== clean)
+        if (nextList.length === items.length) continue
+        try {
+          await this.viewBackend.saveAgentViewTemplatesAsync(view.id, nextList, {
+            accountId,
+            workspaceId: wsRaw,
+          })
+        } catch (err) {
+          throw mapViewMutationError(err)
+        }
+        this.deleteCached(workspaceKey, clean, view.id)
+        return true
+      }
+      throw httpError(404, `unknown template: ${clean}`)
+    }
+
+    const current = await this.readOneCustomFromFallbackAsync(workspaceKey, clean)
     if (!current) {
-      throw httpError(404, `unknown record: /agent-templates/${clean}`)
+      throw httpError(404, `unknown template: ${clean}`)
     }
-    return this.deleteOneFromStorageAsync(workspaceId, clean)
+    return this.deleteOneFromFallbackAsync(workspaceKey, clean)
   }
 
   async duplicateAsync(
@@ -725,7 +1009,7 @@ export class AgentTemplatesStore {
   ): Promise<AgentTemplate> {
     const src = await this.getAsync(id, opts)
     if (!src) {
-      throw httpError(404, `unknown record: /agent-templates/${id}`)
+      throw httpError(404, `unknown template: ${id}`)
     }
     const title = opts?.title?.trim() || `${src.title} 副本`
     return this.createAsync(
@@ -746,15 +1030,19 @@ export class AgentTemplatesStore {
         acpConfigOptions: src.acpConfigOptions,
         systemPrompt: src.systemPrompt,
       },
-      opts,
+      {
+        ...opts,
+        viewId: opts?.viewId || src.viewId || DEFAULT_AGENT_TEMPLATES_VIEW_ID,
+      },
     )
   }
 
   async purgeWorkspaceAsync(workspaceId: string): Promise<void> {
     const ws = normalizeWorkspaceKey(workspaceId)
-    const prefix = storagePrefix(ws)
+    const prefix = legacyStoragePrefix(ws)
     this.cache.delete(ws)
-    this.hydratedWorkspaces.delete(ws)
+    this.qualifiedCache.delete(ws)
+    this.migratedWorkspaces.delete(ws)
     for (const key of [...this.memory.keys()]) {
       if (key.startsWith(prefix)) this.memory.delete(key)
     }
@@ -779,9 +1067,12 @@ export class AgentTemplatesStore {
     const owned = this.ownsDriver
     this.sqlDriver = null
     this.ownsDriver = false
+    this.viewBackend = null
     this.memory.clear()
     this.cache.clear()
-    this.hydratedWorkspaces.clear()
+    this.qualifiedCache.clear()
+    this.migratedWorkspaces.clear()
+    this.inflightMigrations.clear()
     if (prev && owned) {
       void prev.close().catch(() => undefined)
     }

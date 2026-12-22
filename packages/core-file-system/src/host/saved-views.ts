@@ -2,7 +2,7 @@ import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import type { TableRef } from '../catalog-views.ts'
 import type { SavedViewFieldPatch } from '../shared/saved-view.ts'
-import { VIEWS_COLLECTION_PATH } from '../paths.ts'
+import { VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { VIEWS_COLLECTION_BLURB, VIEWS_COLLECTION_SCHEMA } from './saved-views/collection-schema.ts'
 import {
   applyViewPatchOp,
@@ -53,6 +53,7 @@ export class SavedViewsStore {
   private inflightHydrations = new Map<string, Promise<void>>()
   private workspaceResolver?: () => string
   private policyGuard?: PolicyViewGuard
+  private preReadHooks = new Map<string, Set<(workspaceId: string) => Promise<void> | void>>()
 
   constructor(driver?: SqlDriverPort, opts?: { ownsDriver?: boolean }) {
     if (driver) this.setSqlDriver(driver, opts)
@@ -135,6 +136,31 @@ export class SavedViewsStore {
 
   setPolicyGuard(guard: PolicyViewGuard) {
     this.policyGuard = guard
+  }
+
+  /** 注册指定集合视图读取前的异步钩子（例如存量模板一次性幂等迁入 /agents 默认视图）。 */
+  registerPreReadHook(collectionPath: string, hook: (workspaceId: string) => Promise<void> | void): () => void {
+    const path = normalizeCollectionPath(collectionPath)
+    let hooks = this.preReadHooks.get(path)
+    if (!hooks) {
+      hooks = new Set()
+      this.preReadHooks.set(path, hooks)
+    }
+    hooks.add(hook)
+    return () => {
+      hooks?.delete(hook)
+      if (hooks?.size === 0) this.preReadHooks.delete(path)
+    }
+  }
+
+  async runPreReadHooksAsync(collectionPath: string, explicitWorkspaceId?: string): Promise<void> {
+    const path = normalizeCollectionPath(collectionPath)
+    const hooks = this.preReadHooks.get(path)
+    if (!hooks?.size) return
+    const ws = this.resolveWorkspaceId(explicitWorkspaceId)
+    for (const hook of [...hooks]) {
+      await hook(ws)
+    }
   }
 
   /**
@@ -305,8 +331,26 @@ export function viewsCollection(
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: VIEWS_COLLECTION_SCHEMA,
-    list: () => store.runWithWarmedPolicyAsync(accountId(), () => list()),
-    get: (id) => store.runWithWarmedPolicyAsync(accountId(), () => store.rowById(id, tables(), accountId())),
+    list: () =>
+      store.runWithWarmedPolicyAsync(accountId(), async () => {
+        const currentTables = tables()
+        for (const table of currentTables) {
+          store.ensureSeedViews(table.path, table)
+          await store.runPreReadHooksAsync(table.path)
+        }
+        return list()
+      }),
+    get: (id) =>
+      store.runWithWarmedPolicyAsync(accountId(), async () => {
+        const cut = String(id ?? '').indexOf('::')
+        if (cut > 0) {
+          const tablePath = normalizeCollectionPath(String(id).slice(0, cut))
+          const table = tables().find((item) => normalizeCollectionPath(item.path) === tablePath)
+          if (table) store.ensureSeedViews(tablePath, table)
+          await store.runPreReadHooksAsync(tablePath)
+        }
+        return store.rowById(id, tables(), accountId())
+      }),
     update: (id, patch) =>
       store.runWithWarmedPolicyAsync(accountId(), async () => {
         const row = store.write(id, patch, accountId(), tables())

@@ -21,7 +21,8 @@ import {
   HIDDEN_CONTENT_VIEW_ID,
   SOURCE_RECORD_PROP_VIEW_ID,
 } from '@biu/type-file-system/record-views'
-import { WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { AGENTS_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { FilterGroup, SortRule } from '../query-logic.ts'
 import { localizeSeededViewName } from '../shared/locales/index.ts'
 import { LocalText } from './controls.tsx'
@@ -923,6 +924,34 @@ export function ViewSettingsMenu({
                     </div>
                   </div>
                 </div>
+              </div>
+            ) : null}
+
+            {!sheet && activeView && normalizeCollectionPath(collectionPath) === AGENTS_COLLECTION_PATH ? (
+              <div className="fsdb-group-acc-row" data-testid="fsdb-vset-view-templates-row">
+                <button
+                  type="button"
+                  className="fsdb-group-acc-btn"
+                  data-testid="fsdb-vset-view-templates-btn"
+                  onClick={() => {
+                    emitAppEvent('biu:open-view-templates', {
+                      collectionPath: normalizeCollectionPath(collectionPath),
+                      viewId: activeView.id,
+                      viewName: activeView.name,
+                    })
+                    onClose()
+                  }}
+                >
+                  <span className="fsdb-group-panel-label">{t('view.settings.recordTemplates')}</span>
+                  <span className="fsdb-group-acc-val">
+                    <span className="fsdb-group-acc-val-text">
+                      {t('view.settings.recordTemplatesCount', {
+                        count: activeView.recordTemplates?.length ?? 0,
+                      })}
+                    </span>
+                    <ChevronRightIcon aria-hidden className="size-3.5 fsdb-col-menu-chev" />
+                  </span>
+                </button>
               </div>
             ) : null}
 

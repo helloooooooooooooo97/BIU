@@ -5,6 +5,7 @@ import {
   normalizePageSize,
   normalizeViewDetailLayouts,
   normalizeViewDetailSandboxes,
+  normalizeViewRecordTemplates,
   parseViewColumns,
   type ViewRole,
   type ViewShareScope,
@@ -66,6 +67,7 @@ export function asRecord(
     detailPropViews: view.detailPropViews ?? [],
     detailLayouts: view.detailLayouts ?? [],
     defaultDetailLayoutId: view.defaultDetailLayoutId ?? '',
+    recordTemplates: view.recordTemplates ?? [],
     rank: Number.isFinite(Number(view.rank)) ? Math.round(Number(view.rank)) : 0,
     filters: JSON.stringify(filters),
     sorts: JSON.stringify(sorts.map((item) => ({ field: item.field, dir: item.dir }))),
@@ -133,6 +135,7 @@ export function clientViewFromDbRow(row: Record<string, unknown> | undefined) {
     detailPropViews: normalizeViewDetailSandboxes(row.detailPropViews),
     detailLayouts: normalizeViewDetailLayouts(row.detailLayouts),
     defaultDetailLayoutId: normalizeDefaultDetailLayoutId(row.defaultDetailLayoutId),
+    recordTemplates: normalizeViewRecordTemplates(row.recordTemplates),
     rank: Number.isFinite(Number(row.rank)) ? Math.round(Number(row.rank)) : undefined,
     updatedAt: Number(row.updatedAt) || 0,
   }

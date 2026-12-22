@@ -405,5 +405,7 @@ export const viewsEnUS: Record<string, string> = {
     'Please help edit the {kindLabel} sandbox "{sandboxName}" of view "{viewName}" (path: `{ownerPath}`, file: `{file}`).\nYou can read the current source via db_read_asset(path="{ownerPath}", name="{file}") and update it with db_write_asset.\nWhat I want to change: ',
   'view.settings.pageSize': 'Page size',
   'view.settings.pageSizeOption': '{count} / page',
+  'view.settings.recordTemplates': 'View templates',
+  'view.settings.recordTemplatesCount': '{count} custom',
   'member.tabActivity': 'Activity',
 }

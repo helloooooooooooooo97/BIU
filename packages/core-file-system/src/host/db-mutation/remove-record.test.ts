@@ -267,37 +267,31 @@ describe('removeRecords single-record path support (AC-13)', () => {
     assert.equal(res.trash, true)
   })
 
-  test('rejects soft-delete and purge of built-in read-only /agent-templates and /skills records with 403', async () => {
-    const templates = makeCollectionSpec('/agent-templates', [
-      { id: 'minimal', title: 'Minimal', builtin: true },
-      { id: 'tpl_custom', title: 'Custom', builtin: false },
-    ])
+  test('rejects soft-delete and purge of built-in read-only /skills records with 403', async () => {
     const skills = makeCollectionSpec('/skills', [
       { id: 'biu-orchestrate', title: 'BIU Orchestrate', builtin: true },
+      { id: 'custom-skill', title: 'Custom Skill', builtin: false },
     ])
     const mock = createMockDeleteHost({
-      '/agent-templates': templates.spec,
       '/skills': skills.spec,
     })
 
-    for (const target of ['/agent-templates/minimal', '/skills/biu-orchestrate']) {
-      await assert.rejects(
-        () => removeRecords(mock.host, target),
-        (err: unknown) => {
-          assert.ok(err instanceof Error)
-          assert.equal((err as Error & { status?: number; code?: string }).status, 403)
-          assert.equal((err as Error & { code?: string }).code, 'BUILTIN_READONLY')
-          return true
-        },
-      )
-    }
+    await assert.rejects(
+      () => removeRecords(mock.host, '/skills/biu-orchestrate'),
+      (err: unknown) => {
+        assert.ok(err instanceof Error)
+        assert.equal((err as Error & { status?: number; code?: string }).status, 403)
+        assert.equal((err as Error & { code?: string }).code, 'BUILTIN_READONLY')
+        return true
+      },
+    )
     assert.equal(mock.deletedMarks.length, 0)
 
-    const deletedCustom = await removeRecords(mock.host, '/agent-templates/tpl_custom')
+    const deletedCustom = await removeRecords(mock.host, '/skills/custom-skill')
     assert.deepEqual(deletedCustom, {
       kind: 'deleted',
-      path: '/agent-templates',
-      ids: ['tpl_custom'],
+      path: '/skills',
+      ids: ['custom-skill'],
       trash: true,
     })
   })

@@ -403,5 +403,7 @@ export const viewsZhCN: Record<string, string> = {
     '请帮我编辑视图「{viewName}」的{kindLabel}沙箱「{sandboxName}」（资源路径：`{ownerPath}`，文件名：`{file}`）。\n你可以先用 db_read_asset(path="{ownerPath}", name="{file}") 读取当前代码，再按我的要求用 db_write_asset 修改。\n我想调整的效果：',
   'view.settings.pageSize': '每页大小',
   'view.settings.pageSizeOption': '{count}条',
+  'view.settings.recordTemplates': '视图模板',
+  'view.settings.recordTemplatesCount': '{count} 个自定义',
   'member.tabActivity': '活动',
 }
