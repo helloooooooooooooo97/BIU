@@ -1858,13 +1858,16 @@ describe('ACP CLI-first auth env injection, scrubbing, and MCP policy switch', (
     assert.match(bothZh, /优先使用 `biu` CLI/)
     assert.match(bothZh, /biu notify/)
     assert.match(bothZh, /biu` MCP/)
+    assert.match(bothZh, /\[标题\]\(\/pages\/<id>\)/)
 
     const bothEn = buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: true, biuCliAttached: true, locale: 'en-US' })
     assert.match(bothEn, /Prefer the `biu` CLI/)
     assert.match(bothEn, /--json/)
+    assert.match(bothEn, /\[Title\]\(\/pages\/<id>\)/)
 
     const cliOnlyEn = buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: false, biuCliAttached: true, locale: 'en-US' })
     assert.match(cliOnlyEn, /pre-authenticated `biu` CLI/)
+    assert.match(cliOnlyEn, /clickable chips/)
     assert.doesNotMatch(cliOnlyEn, /MCP server attached/)
   })
 

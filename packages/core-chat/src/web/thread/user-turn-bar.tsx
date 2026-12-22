@@ -4,9 +4,11 @@ import {
   ChevronRightIcon,
   ChevronUpIcon,
   ClockIcon,
+  StopCircleIcon,
   UserIcon,
   XCircleIcon,
 } from '@heroicons/react/16/solid'
+import { isCancelledTurnEndReason } from '@biu/types/session'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { resolveSessionMascot, StaticMascotMark } from '@biu/public-mascot'
 import { useLocale, useT } from '@biu/public-i18n/react'
@@ -168,14 +170,23 @@ export function UserTurnBar({
             </svg>
           </span>
         ) : reply ? (
-          reply.endReason &&
-          reply.endReason !== 'complete' &&
-          reply.endReason !== 'end_turn' &&
-          reply.endReason !== 'done' ? (
+          isCancelledTurnEndReason(reply.endReason) ? (
             <span
-              className="chat-reply-end-status tool-call-status is-fail"
+              className="chat-reply-end-status tool-call-status is-cancelled"
               title={t('thread.turnCancelled')}
               aria-label={t('thread.turnCancelled')}
+              data-testid="user-turn-end-status"
+            >
+              <StopCircleIcon className="size-3" aria-hidden />
+            </span>
+          ) : reply.endReason &&
+            reply.endReason !== 'complete' &&
+            reply.endReason !== 'end_turn' &&
+            reply.endReason !== 'done' ? (
+            <span
+              className="chat-reply-end-status tool-call-status is-fail"
+              title={t('thread.turnFailed')}
+              aria-label={t('thread.turnFailed')}
               data-testid="user-turn-end-status"
             >
               <XCircleIcon className="size-3" aria-hidden />

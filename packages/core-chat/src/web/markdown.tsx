@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './chat-thread.css'
+import { handleChatRefClick, hydrateChatRefTitles } from './chat-ref.ts'
 import { bindCodeCopyClicks, enhanceCodeCopy } from './code-copy.ts'
 import {
   ensureMarkdownHighlight,
@@ -18,9 +19,11 @@ import { reconcileLiveMarkdownDom, useSmoothedStreamText } from './stream-smooth
 const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
   html,
   hasPre,
+  hasNeedsTitle,
 }: {
   html: string
   hasPre: boolean
+  hasNeedsTitle: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
 
@@ -29,6 +32,13 @@ const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
     const el = ref.current
     if (el) enhanceCodeCopy(el)
   }, [html, hasPre])
+
+  useLayoutEffect(() => {
+    if (!hasNeedsTitle) return
+    const el = ref.current
+    if (!el) return
+    return hydrateChatRefTitles(el)
+  }, [html, hasNeedsTitle])
 
   return (
     <div
@@ -103,6 +113,8 @@ export const MarkdownBody = memo(function MarkdownBody({
 
   const frozenHasPre = frozenHtml.includes('<pre')
   const hasPre = frozenHasPre || liveHtml.includes('<pre')
+  const frozenHasNeedsTitle = frozenHtml.includes('data-needs-title="1"')
+  const hasRefChip = frozenHtml.includes('data-biu-ref=') || liveHtml.includes('data-biu-ref=')
 
   useEffect(() => {
     if (!hasPre || hlReady) return
@@ -125,8 +137,15 @@ export const MarkdownBody = memo(function MarkdownBody({
     <div
       ref={rootRef}
       className={`chat-md${streaming ? ' chat-md-stream' : ''} ${className}`.trim()}
+      onClick={hasRefChip ? handleChatRefClick : undefined}
     >
-      {frozenHtml ? <FrozenMarkdownHtml html={frozenHtml} hasPre={frozenHasPre} /> : null}
+      {frozenHtml ? (
+        <FrozenMarkdownHtml
+          html={frozenHtml}
+          hasPre={frozenHasPre}
+          hasNeedsTitle={frozenHasNeedsTitle}
+        />
+      ) : null}
       {liveHtml ? <LiveMarkdownHtml html={liveHtml} /> : null}
     </div>
   )
