@@ -1,6 +1,7 @@
-import { memo, useEffect, useState } from 'react'
+import { memo } from 'react'
 import type { ResolvedHomeBackdrop } from '../home-backdrop.ts'
 import { recentBannerSrcDoc } from './helpers.ts'
+import { useCachedImageUrl } from './image-cache.ts'
 import type { RecentCardBanner } from './types.ts'
 
 export const RecentCardCover = memo(function RecentCardCover({
@@ -10,11 +11,8 @@ export const RecentCardCover = memo(function RecentCardCover({
   kind: 'page' | 'record' | 'view' | 'session'
   banner?: RecentCardBanner
 }) {
-  const [imgBroken, setImgBroken] = useState(false)
-  const imageUrl = banner?.kind === 'image' ? banner.url : ''
-  useEffect(() => {
-    setImgBroken(false)
-  }, [imageUrl])
+  const imageUrl = banner?.kind === 'image' ? banner.url : undefined
+  const cached = useCachedImageUrl(imageUrl)
 
   if (!banner) {
     return <div className={`workbench-home-recent-cover is-${kind}`} aria-hidden />
@@ -26,16 +24,17 @@ export const RecentCardCover = memo(function RecentCardCover({
         style={banner.fallbackBg ? { background: banner.fallbackBg } : undefined}
         aria-hidden
       >
-        {!imgBroken ? (
+        {cached.src && !cached.failed ? (
           <img
             className="workbench-home-recent-cover-img"
-            src={banner.url}
+            src={cached.src}
             alt=""
             draggable={false}
-            loading="lazy"
+            loading={cached.isCached ? undefined : 'lazy'}
+            decoding="async"
             referrerPolicy="no-referrer"
             style={{ objectPosition: `50% ${banner.positionY}%` }}
-            onError={() => setImgBroken(true)}
+            onError={cached.handleError}
           />
         ) : null}
       </div>
@@ -60,11 +59,7 @@ export const HomeBackdropLayer = memo(function HomeBackdropLayer({
 }: {
   backdrop: ResolvedHomeBackdrop
 }) {
-  const [imgBroken, setImgBroken] = useState(false)
-  const imageUrl = backdrop.imageUrl ?? ''
-  useEffect(() => {
-    setImgBroken(false)
-  }, [imageUrl])
+  const cached = useCachedImageUrl(backdrop.isActive && backdrop.kind === 'image' ? backdrop.imageUrl : undefined)
 
   if (!backdrop.isActive) return null
 
@@ -83,15 +78,16 @@ export const HomeBackdropLayer = memo(function HomeBackdropLayer({
           className="workbench-home-backdrop-media"
           style={backdrop.fallbackBg ? { background: backdrop.fallbackBg } : undefined}
         >
-          {backdrop.imageUrl && !imgBroken ? (
+          {cached.src && !cached.failed ? (
             <img
               className="workbench-home-backdrop-img"
-              src={backdrop.imageUrl}
+              src={cached.src}
               alt=""
               draggable={false}
+              decoding="async"
               referrerPolicy="no-referrer"
               style={{ objectPosition: `50% ${backdrop.positionY}%` }}
-              onError={() => setImgBroken(true)}
+              onError={cached.handleError}
             />
           ) : null}
         </div>

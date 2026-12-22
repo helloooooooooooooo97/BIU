@@ -62,6 +62,7 @@ import {
   type HomeBackdropConfig,
 } from '../home-backdrop.ts'
 import type { SessionHint } from '../shell-search.tsx'
+import { preloadCachedImage } from './image-cache.ts'
 import { FavoritesWidget, RecentlyVisitedWidget } from './recent-and-favorites-widgets.tsx'
 import { slotEntryToHomeWidget, useOptionalHomeSlotEntries } from './slot-widgets.tsx'
 import {
@@ -385,9 +386,12 @@ export function useHomeWidgetBoard({
 
   useEffect(() => {
     const offWorkspace = onAppEvent('biu:workspace-switch', () => {
+      const nextBackdrop = loadHomeBackdrop()
+      const nextResolved = resolveHomeBackdrop(nextBackdrop)
+      if (nextResolved.imageUrl) void preloadCachedImage(nextResolved.imageUrl)
       startTransition(() => {
         setStoredLayout(loadHomeWidgetLayout(allWidgetDefsRef.current))
-        setBackdropConfig(loadHomeBackdrop())
+        setBackdropConfig(nextBackdrop)
       })
     })
     return () => offWorkspace()
@@ -395,6 +399,8 @@ export function useHomeWidgetBoard({
 
   const handleChangeBackdrop = useCallback((next: HomeBackdropConfig) => {
     saveHomeBackdrop(next)
+    const nextResolved = resolveHomeBackdrop(next)
+    if (nextResolved.imageUrl) void preloadCachedImage(nextResolved.imageUrl)
     startTransition(() => {
       setBackdropConfig(next)
     })
