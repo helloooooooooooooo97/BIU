@@ -16,6 +16,7 @@ export interface TrajectoryUsage {
 export interface TrajectoryRow {
   id: string
   seq: number
+  ts?: number
   turn: number | null
   step: number | null
   depth: 0 | 1 | 2
@@ -23,6 +24,7 @@ export interface TrajectoryRow {
   summary: string
   usage?: TrajectoryUsage
   callId?: string
+  ok?: boolean
 }
 
 function assistantSummary(event: Extract<SessionEvent, { type: 'assistant/message' }>): string {
@@ -52,9 +54,11 @@ export function projectTrajectoryRows(events: SessionEvent[]): TrajectoryRow[] {
       inStep = true
     }
 
+    const ts = typeof event.ts === 'number' && Number.isFinite(event.ts) ? event.ts : undefined
     let summary: string = event.type
     let callId: string | undefined
     let usage: TrajectoryUsage | undefined
+    let ok: boolean | undefined
     if (event.type === 'assistant/message') {
       summary = assistantSummary(event)
       usage = event.usage
@@ -67,10 +71,12 @@ export function projectTrajectoryRows(events: SessionEvent[]): TrajectoryRow[] {
       if (prev) {
         prev.summary = summary
         prev.seq = event.seq
+        if (prev.ts === undefined && ts !== undefined) prev.ts = ts
         continue
       }
     } else if (event.type === 'tool/result') {
       callId = event.id
+      ok = Boolean(event.ok)
       summary = `${event.name} → ${event.ok ? 'ok' : 'fail'}: ${event.detail.slice(0, 80)}`
     } else if (event.type === 'content/edits') {
       const add = event.files.reduce((n, file) => n + file.added, 0)
@@ -92,6 +98,7 @@ export function projectTrajectoryRows(events: SessionEvent[]): TrajectoryRow[] {
     rows.push({
       id: `tr-${event.seq}`,
       seq: event.seq,
+      ...(ts !== undefined ? { ts } : {}),
       turn,
       step: event.type === 'step/start' || event.type === 'step/end' || inStep ? step : null,
       depth,
@@ -99,6 +106,7 @@ export function projectTrajectoryRows(events: SessionEvent[]): TrajectoryRow[] {
       summary,
       usage,
       callId,
+      ...(ok !== undefined ? { ok } : {}),
     })
 
     if (event.type === 'step/end') {

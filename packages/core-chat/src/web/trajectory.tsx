@@ -17,8 +17,32 @@ import { UsageInline } from './usage-inline.tsx'
 import { pickDomAttrs, pickPreview } from '@biu/core-pick/web'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS, tChat } from './locales/index.ts'
+import {
+  buildRulerTicks,
+  buildTrajectoryWaterfall,
+  computeBarGeometry,
+  filterWaterfallTurns,
+  formatDurationMs,
+  groupRowsByTurn,
+  type WaterfallFilter,
+  type WaterfallSpan,
+  type WaterfallSpanStatus,
+  type WaterfallStepEnvelope,
+  type WaterfallTurnGroup,
+} from './trajectory-waterfall.ts'
 
 type TagTone = 'user' | 'assistant' | 'tool' | 'system' | 'turn' | 'step'
+type TrajectoryViewMode = 'waterfall' | 'raw'
+
+interface SelectedDetail {
+  activeSeq: number
+  title?: string
+  callSeq?: number
+  resultSeq?: number
+  status?: WaterfallSpanStatus
+  durationMs?: number
+  spanId?: string
+}
 
 async function loadEventDetail(agentId: string, seq: number): Promise<SessionEvent | null> {
   const res = await apiFetch(`/api/agents/${agentId}/events/${seq}`)
@@ -77,8 +101,70 @@ function FoldCaret({ open }: { open: boolean }) {
   )
 }
 
-const TRAJ_NEAR_BOTTOM_PX = 96
+function spanBarTone(span: WaterfallSpan): string {
+  if (span.status === 'error') return 'is-error'
+  if (span.status === 'pending') return 'is-pending'
+  if (span.kind === 'llm') return 'is-llm'
+  if (span.kind === 'tool') return 'is-tool'
+  if (span.kind === 'user' || span.kind === 'edits') return 'is-user'
+  return 'is-system'
+}
 
+function spanKindBadgeLabel(span: WaterfallSpan, t: ReturnType<typeof useT>): string {
+  if (span.kind === 'llm') return t('traj.spanLlm')
+  if (span.kind === 'user') return t('traj.spanUser')
+  if (span.kind === 'system') return t('traj.spanSystem')
+  if (span.kind === 'edits') return t('traj.spanEdits')
+  return span.title
+}
+
+function WaterfallBarCell({
+  offsetMs,
+  durationMs,
+  scaleMs,
+  toneClassName,
+  isPoint,
+  hasTiming,
+}: {
+  offsetMs: number | undefined
+  durationMs: number | undefined
+  scaleMs: number
+  toneClassName: string
+  isPoint?: boolean
+  hasTiming: boolean
+}) {
+  const geom = computeBarGeometry(offsetMs, durationMs, scaleMs)
+  const tooltip =
+    offsetMs !== undefined
+      ? durationMs !== undefined && !isPoint
+        ? `+${formatDurationMs(offsetMs)} · ${formatDurationMs(durationMs)}`
+        : `+${formatDurationMs(offsetMs)}`
+      : undefined
+  return (
+    <span className="traj-wf-col-bar" title={tooltip}>
+      <span className="traj-wf-track" aria-hidden>
+        <span className="traj-wf-grid-line" style={{ left: '25%' }} />
+        <span className="traj-wf-grid-line" style={{ left: '50%' }} />
+        <span className="traj-wf-grid-line" style={{ left: '75%' }} />
+        {geom ? (
+          <span
+            className={`traj-wf-bar ${toneClassName}${isPoint ? ' is-point' : ''}`}
+            style={{
+              left: `${geom.leftPct.toFixed(3)}%`,
+              width: `${geom.widthPct.toFixed(3)}%`,
+            }}
+          />
+        ) : hasTiming ? (
+          <span className="traj-wf-bar-missing" />
+        ) : (
+          <span className="traj-wf-bar-missing" />
+        )}
+      </span>
+    </span>
+  )
+}
+
+const TRAJ_NEAR_BOTTOM_PX = 96
 
 async function loadTrajectoryEventDetailBundle(
   sessionView: SessionViewService | undefined,
@@ -120,7 +206,10 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const trajectoryHasMore = useSessionViewValue(sessionSource, (state) => state.trajectoryHasMore)
   const trajectoryLoading = useSessionViewValue(sessionSource, (state) => state.trajectoryLoading)
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
+
+  const [viewMode, setViewMode] = useState<TrajectoryViewMode>('waterfall')
+  const [filter, setFilter] = useState<WaterfallFilter>('all')
+  const [selected, setSelected] = useState<SelectedDetail | null>(null)
   const [detailEvent, setDetailEvent] = useState<SessionEvent | null>(null)
   const [detailRequest, setDetailRequest] = useState<{ messages: DerivedMessage[]; toolsTokens: number } | null>(
     null,
@@ -129,11 +218,16 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const [detailError, setDetailError] = useState<string | undefined>()
   /** turn key → collapsed */
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({})
-  /** `${turn}:${step}` → collapsed */
+  /** step key → collapsed */
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({})
 
-  const groups = useMemo(() => groupByTurn(rows), [rows])
+  const waterfall = useMemo(() => buildTrajectoryWaterfall(rows), [rows])
+  const visibleTurns = useMemo(() => filterWaterfallTurns(waterfall.turns, filter), [waterfall.turns, filter])
+  const rulerTicks = useMemo(() => buildRulerTicks(waterfall.scaleMs), [waterfall.scaleMs])
+  const rawGroups = useMemo(() => groupRowsByTurn(rows), [rows])
   const cumulative = useMemo(() => sumTrajectoryRowUsage(rows), [rows])
+
+  const selectedSeq = selected?.activeSeq ?? null
 
   // 自动滚动到最新：当轨迹更新且用户靠近底部时，滚动到最新部分
   const listRef = useRef<HTMLDivElement>(null)
@@ -156,23 +250,42 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return () => {
       el.removeEventListener('scroll', onScroll)
     }
-  }, [agentId, rows.length > 0])
+  }, [agentId, rows.length > 0, viewMode])
 
-  const sticksKey = `${rows.length}:${groups.length}`
+  const sticksKey = `${rows.length}:${waterfall.turns.length}:${viewMode}`
 
   useLayoutEffect(() => {
     if (!stickToBottomRef.current || rows.length === 0) return
     const el = listRef.current
     if (!el) return
     el.scrollTop = el.scrollHeight
-  }, [sticksKey, rows.length, groups.length])
+  }, [sticksKey, rows.length, waterfall.turns.length])
 
   useEffect(() => {
     if (!focusCallId) return
-    const row = rows.find((item) => item.callId === focusCallId)
-    if (row) setSelectedSeq(row.seq)
+    for (const turn of waterfall.turns) {
+      const span = turn.allSpans.find((item) => item.callId === focusCallId)
+      if (span) {
+        setFilter('all')
+        setCollapsedTurns((prev) => (prev[turn.key] ? { ...prev, [turn.key]: false } : prev))
+        if (span.step != null) {
+          const stepKey = `${turn.key}:step:${span.step}`
+          setCollapsedSteps((prev) => (prev[stepKey] ? { ...prev, [stepKey]: false } : prev))
+        }
+        setSelected({
+          spanId: span.id,
+          title: span.title,
+          callSeq: span.callSeq,
+          resultSeq: span.resultSeq,
+          status: span.status,
+          durationMs: span.durationMs,
+          activeSeq: span.status === 'error' && span.resultSeq != null ? span.resultSeq : span.primarySeq,
+        })
+        break
+      }
+    }
     document.getElementById(`traj-call-${focusCallId}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }, [focusCallId, rows])
+  }, [focusCallId, waterfall.turns])
 
   const selectedRowKey = useMemo(() => {
     if (selectedSeq == null) return null
@@ -188,7 +301,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
       return
     }
     if (selectedRowKey == null) {
-      setSelectedSeq(null)
+      setSelected(null)
       return
     }
     let cancelled = false
@@ -216,6 +329,27 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     }
   }, [selectedSeq, selectedRowKey, agentId, sessionView])
 
+  const openSpanDetail = (span: WaterfallSpan) => {
+    const initialSeq =
+      span.status === 'error' && span.resultSeq != null ? span.resultSeq : span.primarySeq
+    setSelected({
+      spanId: span.id,
+      title: span.kind === 'tool' ? span.title : spanKindBadgeLabel(span, t),
+      callSeq: span.callSeq,
+      resultSeq: span.resultSeq,
+      status: span.status,
+      durationMs: span.durationMs,
+      activeSeq: initialSeq,
+    })
+  }
+
+  const openRawRowDetail = (row: TrajectoryRow) => {
+    setSelected({
+      activeSeq: row.seq,
+      title: row.type,
+    })
+  }
+
   if (!agentId) {
     return (
       <div className="traj-empty">
@@ -229,6 +363,114 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return (
       <div className="traj-empty">
         <p className="traj-empty-title">{t('traj.loadingLog')}</p>
+      </div>
+    )
+  }
+
+  const filterItems: Array<{ key: WaterfallFilter; label: string; count?: number; isDanger?: boolean }> = [
+    { key: 'all', label: t('traj.filter.all') },
+    { key: 'tools', label: t('traj.filter.tools'), count: waterfall.totalTools || undefined },
+    { key: 'llm', label: t('traj.filter.llm'), count: waterfall.totalLlm || undefined },
+    {
+      key: 'errors',
+      label: t('traj.filter.errors'),
+      count: waterfall.totalErrors || undefined,
+      isDanger: waterfall.totalErrors > 0,
+    },
+  ]
+
+  const renderSpanRow = (span: WaterfallSpan, indented: boolean) => {
+    const isFocused =
+      Boolean(focusCallId && span.callId === focusCallId) ||
+      (selected?.spanId ? selected.spanId === span.id : selectedSeq === span.primarySeq)
+    const badgeLabel = spanKindBadgeLabel(span, t)
+    const showSubtitle = Boolean(span.subtitle && span.subtitle !== badgeLabel)
+    return (
+      <button
+        key={span.id}
+        type="button"
+        id={span.callId ? `traj-call-${span.callId}` : undefined}
+        role="row"
+        data-testid={`traj-span-${span.id}`}
+        data-span-kind={span.kind}
+        data-span-status={span.status}
+        className={`traj-wf-row traj-wf-span${indented ? ' is-indented' : ''}${isFocused ? ' traj-row-focus' : ''}${
+          span.status === 'error' ? ' is-error' : ''
+        }${span.kind === 'llm' ? ' is-llm' : ''}`}
+        onClick={() => openSpanDetail(span)}
+        {...pickDomAttrs(
+          'event',
+          String(span.primarySeq),
+          pickPreview(`${span.title} ${span.subtitle}`) || span.title,
+        )}
+      >
+        <span className="traj-wf-col-name">
+          <span className={`traj-wf-dot ${spanBarTone(span)}`} aria-hidden />
+          <span className={`traj-wf-kind ${spanBarTone(span)}`} title={span.rawType}>
+            {badgeLabel}
+          </span>
+          {span.status === 'error' ? (
+            <span className="traj-wf-status-pill is-error">{t('traj.status.error')}</span>
+          ) : span.status === 'pending' ? (
+            <span className="traj-wf-status-pill is-pending">{t('traj.status.pending')}</span>
+          ) : null}
+          {showSubtitle ? (
+            <span className="traj-wf-subtitle" title={span.subtitle}>
+              {span.subtitle}
+            </span>
+          ) : null}
+        </span>
+        <span className="traj-wf-col-dur">{formatDurationMs(span.durationMs)}</span>
+        <span className="traj-wf-col-usage">
+          <UsageInline usage={span.usage} histPct={span.usage?.histPct} />
+        </span>
+        <WaterfallBarCell
+          offsetMs={span.offsetMs}
+          durationMs={span.durationMs}
+          scaleMs={waterfall.scaleMs}
+          toneClassName={spanBarTone(span)}
+          isPoint={span.isPoint}
+          hasTiming={waterfall.hasTiming}
+        />
+      </button>
+    )
+  }
+
+  const renderStepSection = (turn: WaterfallTurnGroup, step: WaterfallStepEnvelope) => {
+    const stepCollapsed = Boolean(collapsedSteps[step.key])
+    const stepSummaryParts: string[] = []
+    if (step.toolCount > 0) stepSummaryParts.push(`${step.toolCount} tool${step.toolCount > 1 ? 's' : ''}`)
+    if (step.llmCount > 0) stepSummaryParts.push(`${step.llmCount} LLM`)
+    if (step.errorCount > 0) stepSummaryParts.push(`${step.errorCount} err`)
+    return (
+      <div key={step.key} className={`traj-wf-step-group${stepCollapsed ? ' is-collapsed' : ''}`}>
+        <button
+          type="button"
+          className="traj-wf-row traj-wf-step-bar"
+          aria-expanded={!stepCollapsed}
+          data-testid={`traj-step-${turn.turn ?? 'meta'}-${step.step}`}
+          onClick={() => setCollapsedSteps((prev) => ({ ...prev, [step.key]: !prev[step.key] }))}
+        >
+          <span className="traj-wf-col-name">
+            <FoldCaret open={!stepCollapsed} />
+            <span className="traj-wf-step-label">Step {step.step}</span>
+            {stepSummaryParts.length > 0 ? (
+              <span className="traj-wf-step-meta">{stepSummaryParts.join(' · ')}</span>
+            ) : null}
+          </span>
+          <span className="traj-wf-col-dur">{formatDurationMs(step.durationMs)}</span>
+          <span className="traj-wf-col-usage">
+            <UsageInline usage={step.usage} />
+          </span>
+          <WaterfallBarCell
+            offsetMs={step.offsetMs}
+            durationMs={step.durationMs}
+            scaleMs={waterfall.scaleMs}
+            toneClassName={step.errorCount > 0 ? 'is-step-error' : 'is-step'}
+            hasTiming={waterfall.hasTiming}
+          />
+        </button>
+        {stepCollapsed ? null : step.spans.map((span) => renderSpanRow(span, true))}
       </div>
     )
   }
@@ -249,10 +491,42 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
               <ArrowUpIcon aria-hidden className="size-3" />
             </button>
           ) : null}
+
+          {viewMode === 'waterfall' ? (
+            <div className="traj-filters" role="group" aria-label="Filter trajectory spans">
+              {filterItems.map((item) => {
+                const active = filter === item.key
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`traj-filter-${item.key}`}
+                    aria-pressed={active}
+                    className={`traj-filter-btn${active ? ' is-active' : ''}${item.isDanger ? ' is-danger' : ''}`}
+                    onClick={() => setFilter(item.key)}
+                  >
+                    <span>{item.label}</span>
+                    {item.count ? <span className="traj-filter-count">{item.count}</span> : null}
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="traj-mode-toggle"
+            className={`traj-mode-btn${viewMode === 'raw' ? ' is-active' : ''}`}
+            aria-pressed={viewMode === 'raw'}
+            onClick={() => setViewMode((prev) => (prev === 'waterfall' ? 'raw' : 'waterfall'))}
+          >
+            {viewMode === 'waterfall' ? t('traj.mode.raw') : t('traj.mode.waterfall')}
+          </button>
+
           <span className="traj-meta-stat">
             {rows.length} events
             <span className="traj-meta-sep">·</span>
-            {groups.length} turns
+            {waterfall.turns.length} turns
           </span>
           <span className="traj-meta-usage" title={t('traj.usageTitle')}>
             <span className="traj-meta-usage-label">usage</span>
@@ -260,102 +534,231 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
           </span>
         </div>
 
-        <div className="traj-head" role="row">
-          <span className="traj-col-seq">#</span>
-          <span className="traj-col-type">type</span>
-          <span className="traj-col-summary">summary</span>
-          <span className="traj-col-usage">usage</span>
-        </div>
-
-        <div ref={listRef} className="traj-list" role="rowgroup">
-          {groups.map((group) => {
-            const turnKey = group.key
-            const turnCollapsed = Boolean(collapsedTurns[turnKey])
-            const visibleRows = turnCollapsed
-              ? []
-              : filterCollapsedSteps(group.rows, group.turn, collapsedSteps)
-            return (
-              <div key={group.key} className={`traj-group${turnCollapsed ? ' is-collapsed' : ''}`}>
-                <button
-                  type="button"
-                  className="traj-group-bar"
-                  aria-expanded={!turnCollapsed}
-                  onClick={() =>
-                    setCollapsedTurns((prev) => ({ ...prev, [turnKey]: !prev[turnKey] }))
-                  }
-                  {...pickDomAttrs('turn', group.turn == null ? 'meta' : String(group.turn), group.turn == null ? 'meta' : `Turn ${group.turn}`)}
-                >
-                  <span className="traj-group-bar-left">
-                    <FoldCaret open={!turnCollapsed} />
-                    <span>{group.turn == null ? 'meta' : `Turn ${group.turn}`}</span>
+        {viewMode === 'waterfall' ? (
+          <>
+            <div className="traj-wf-head" role="row">
+              <span className="traj-wf-col-name">{t('traj.col.name')}</span>
+              <span className="traj-wf-col-dur">{t('traj.col.duration')}</span>
+              <span className="traj-wf-col-usage">{t('traj.col.usage')}</span>
+              <span className="traj-wf-col-bar traj-wf-ruler" data-testid="traj-wf-ruler" aria-label={t('traj.col.waterfall')}>
+                {rulerTicks.map((tick) => (
+                  <span
+                    key={tick.pct}
+                    className={`traj-wf-tick${tick.pct === 0 ? ' is-start' : tick.pct === 100 ? ' is-end' : ''}`}
+                    style={{ left: `${tick.pct}%` }}
+                  >
+                    {tick.label}
                   </span>
-                  <span>{group.rows.length}</span>
-                </button>
-                {visibleRows.map((row) => {
-                  const focused = Boolean(focusCallId && row.callId === focusCallId) || selectedSeq === row.seq
-                  const tone = toneOf(row.type)
-                  const isStepStart = row.type === 'step/start'
-                  const stepKey =
-                    isStepStart && row.turn != null && row.step != null ? `${row.turn}:${row.step}` : null
-                  const stepCollapsed = stepKey ? Boolean(collapsedSteps[stepKey]) : false
-                  return (
-                    <div key={row.id} className="traj-row-wrap">
-                      {isStepStart && stepKey ? (
-                        <button
-                          type="button"
-                          className="traj-step-fold"
-                          aria-expanded={!stepCollapsed}
-                          aria-label={stepCollapsed ? 'Expand step' : 'Collapse step'}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setCollapsedSteps((prev) => ({ ...prev, [stepKey]: !prev[stepKey] }))
-                          }}
-                        >
-                          <FoldCaret open={!stepCollapsed} />
-                        </button>
-                      ) : (
-                        <span className="traj-step-fold-spacer" aria-hidden />
+                ))}
+              </span>
+            </div>
+
+            <div ref={listRef} className="traj-list" role="rowgroup" data-testid="traj-waterfall-list">
+              {visibleTurns.length === 0 && rows.length > 0 ? (
+                <div className="traj-filter-empty">{t('traj.emptyFilter')}</div>
+              ) : null}
+              {visibleTurns.map((turn) => {
+                const turnCollapsed = Boolean(collapsedTurns[turn.key])
+                const showSteps = turn.steps.length > 1 || (turn.steps.length === 1 && turn.steps[0]!.spans.length > 0)
+                return (
+                  <div key={turn.key} className={`traj-group${turnCollapsed ? ' is-collapsed' : ''}`}>
+                    <button
+                      type="button"
+                      className={`traj-wf-row traj-wf-turn-bar${turn.status === 'error' ? ' is-error' : ''}`}
+                      aria-expanded={!turnCollapsed}
+                      data-testid={`traj-turn-${turn.turn ?? 'meta'}`}
+                      onClick={() => setCollapsedTurns((prev) => ({ ...prev, [turn.key]: !prev[turn.key] }))}
+                      {...pickDomAttrs(
+                        'turn',
+                        turn.turn == null ? 'meta' : String(turn.turn),
+                        turn.turn == null ? 'meta' : `Turn ${turn.turn}`,
                       )}
-                      <button
-                        type="button"
-                        id={row.callId ? `traj-call-${row.callId}` : undefined}
-                        role="row"
-                        className={`traj-row traj-depth-${row.depth}${focused ? ' traj-row-focus' : ''}${
-                          row.type === 'assistant/message' ? ' traj-row-assistant' : ''
-                        }`}
-                        onClick={() => setSelectedSeq(row.seq)}
-                        {...pickDomAttrs('event', String(row.seq), pickPreview(`${row.type} ${row.summary}`) || row.type)}
-                      >
-                        <span className="traj-col-seq">{row.seq}</span>
-                        <span className="traj-col-type">
-                          <span className={toneClass[tone]} title={row.type}>
-                            {row.type}
-                          </span>
+                    >
+                      <span className="traj-wf-col-name">
+                        <FoldCaret open={!turnCollapsed} />
+                        <span className="traj-wf-turn-title">
+                          {turn.turn == null ? 'meta' : `Turn ${turn.turn}`}
                         </span>
-                        <span className="traj-col-summary" title={row.summary}>
-                          {row.summary}
-                        </span>
-                        <span className="traj-col-usage">
-                          <UsageInline usage={row.usage} histPct={row.usage?.histPct} />
-                        </span>
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            )
-          })}
-        </div>
+                        <span className="traj-wf-turn-count">{turn.allSpans.length}</span>
+                        {turn.reason && turn.reason !== 'complete' ? (
+                          <span className={`traj-wf-reason is-${turn.status}`}>{turn.reason}</span>
+                        ) : null}
+                      </span>
+                      <span className="traj-wf-col-dur">{formatDurationMs(turn.durationMs)}</span>
+                      <span className="traj-wf-col-usage">
+                        <UsageInline usage={turn.usage} />
+                      </span>
+                      <WaterfallBarCell
+                        offsetMs={turn.startTs !== undefined ? 0 : undefined}
+                        durationMs={turn.durationMs}
+                        scaleMs={waterfall.scaleMs}
+                        toneClassName={turn.status === 'error' ? 'is-turn-error' : 'is-turn'}
+                        hasTiming={waterfall.hasTiming}
+                      />
+                    </button>
+
+                    {turnCollapsed ? null : (
+                      <>
+                        {turn.looseSpans.map((span) => renderSpanRow(span, false))}
+                        {showSteps ? turn.steps.map((step) => renderStepSection(turn, step)) : null}
+                      </>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="traj-head" role="row">
+              <span className="traj-col-seq">#</span>
+              <span className="traj-col-type">type</span>
+              <span className="traj-col-summary">summary</span>
+              <span className="traj-col-usage">usage</span>
+            </div>
+
+            <div ref={listRef} className="traj-list" role="rowgroup" data-testid="traj-raw-list">
+              {rawGroups.map((group) => {
+                const turnKey = group.key
+                const turnCollapsed = Boolean(collapsedTurns[turnKey])
+                const visibleRows = turnCollapsed
+                  ? []
+                  : filterCollapsedSteps(group.rows, group.turn, collapsedSteps)
+                return (
+                  <div key={group.key} className={`traj-group${turnCollapsed ? ' is-collapsed' : ''}`}>
+                    <button
+                      type="button"
+                      className="traj-group-bar"
+                      aria-expanded={!turnCollapsed}
+                      onClick={() => setCollapsedTurns((prev) => ({ ...prev, [turnKey]: !prev[turnKey] }))}
+                      {...pickDomAttrs(
+                        'turn',
+                        group.turn == null ? 'meta' : String(group.turn),
+                        group.turn == null ? 'meta' : `Turn ${group.turn}`,
+                      )}
+                    >
+                      <span className="traj-group-bar-left">
+                        <FoldCaret open={!turnCollapsed} />
+                        <span>{group.turn == null ? 'meta' : `Turn ${group.turn}`}</span>
+                      </span>
+                      <span>{group.rows.length}</span>
+                    </button>
+                    {visibleRows.map((row) => {
+                      const focused =
+                        Boolean(focusCallId && row.callId === focusCallId) || selectedSeq === row.seq
+                      const tone = toneOf(row.type)
+                      const isStepStart = row.type === 'step/start'
+                      const stepKey =
+                        isStepStart && row.turn != null && row.step != null
+                          ? `raw:${row.turn}:${row.step}`
+                          : null
+                      const stepCollapsed = stepKey ? Boolean(collapsedSteps[stepKey]) : false
+                      return (
+                        <div key={row.id ?? `tr-${row.seq}`} className="traj-row-wrap">
+                          {isStepStart && stepKey ? (
+                            <button
+                              type="button"
+                              className="traj-step-fold"
+                              aria-expanded={!stepCollapsed}
+                              aria-label={stepCollapsed ? 'Expand step' : 'Collapse step'}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setCollapsedSteps((prev) => ({ ...prev, [stepKey]: !prev[stepKey] }))
+                              }}
+                            >
+                              <FoldCaret open={!stepCollapsed} />
+                            </button>
+                          ) : (
+                            <span className="traj-step-fold-spacer" aria-hidden />
+                          )}
+                          <button
+                            type="button"
+                            id={row.callId ? `traj-call-${row.callId}` : undefined}
+                            role="row"
+                            className={`traj-row traj-depth-${row.depth ?? 0}${focused ? ' traj-row-focus' : ''}${
+                              row.type === 'assistant/message' ? ' traj-row-assistant' : ''
+                            }`}
+                            onClick={() => openRawRowDetail(row)}
+                            {...pickDomAttrs(
+                              'event',
+                              String(row.seq),
+                              pickPreview(`${row.type} ${row.summary}`) || row.type,
+                            )}
+                          >
+                            <span className="traj-col-seq">{row.seq}</span>
+                            <span className="traj-col-type">
+                              <span className={toneClass[tone]} title={row.type}>
+                                {row.type}
+                              </span>
+                            </span>
+                            <span className="traj-col-summary" title={row.summary}>
+                              {row.summary}
+                            </span>
+                            <span className="traj-col-usage">
+                              <UsageInline usage={row.usage} histPct={row.usage?.histPct} />
+                            </span>
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        )}
       </div>
 
       {selectedSeq != null ? (
-        <aside className="traj-detail" aria-label="Event detail">
+        <aside className="traj-detail" aria-label="Event detail" data-testid="traj-detail-pane">
           <div className="traj-detail-head">
-            <div>
-              <div className="traj-detail-title">#{selectedSeq}</div>
+            <div className="traj-detail-head-main">
+              <div className="traj-detail-title-row">
+                <span className="traj-detail-title">
+                  {selected?.title ? `${selected.title} · #${selectedSeq}` : `#${selectedSeq}`}
+                </span>
+                {selected?.durationMs !== undefined ? (
+                  <span className="traj-detail-dur">{formatDurationMs(selected.durationMs)}</span>
+                ) : null}
+                {selected?.status === 'error' ? (
+                  <span className="traj-wf-status-pill is-error">{t('traj.status.error')}</span>
+                ) : selected?.status === 'pending' ? (
+                  <span className="traj-wf-status-pill is-pending">{t('traj.status.pending')}</span>
+                ) : null}
+              </div>
               <div className="traj-detail-type">{detailEvent?.type ?? (detailLoading ? 'loading…' : '—')}</div>
+              {selected?.callSeq != null && selected?.resultSeq != null ? (
+                <div className="traj-detail-switcher" role="tablist" aria-label="Tool span events">
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="traj-detail-tab-call"
+                    aria-selected={selected.activeSeq === selected.callSeq}
+                    className={`traj-detail-switch-btn${selected.activeSeq === selected.callSeq ? ' is-active' : ''}`}
+                    onClick={() =>
+                      setSelected((prev) => (prev && prev.callSeq != null ? { ...prev, activeSeq: prev.callSeq } : prev))
+                    }
+                  >
+                    {t('traj.detail.call')} #{selected.callSeq}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="traj-detail-tab-result"
+                    aria-selected={selected.activeSeq === selected.resultSeq}
+                    className={`traj-detail-switch-btn${selected.activeSeq === selected.resultSeq ? ' is-active' : ''}`}
+                    onClick={() =>
+                      setSelected((prev) =>
+                        prev && prev.resultSeq != null ? { ...prev, activeSeq: prev.resultSeq } : prev,
+                      )
+                    }
+                  >
+                    {t('traj.detail.result')} #{selected.resultSeq}
+                  </button>
+                </div>
+              ) : null}
             </div>
-            <button type="button" className="traj-detail-close" onClick={() => setSelectedSeq(null)}>
+            <button type="button" className="traj-detail-close" onClick={() => setSelected(null)}>
               {t('traj.close')}
             </button>
           </div>
@@ -370,7 +773,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   )
 })
 
-/** 折叠的 step：隐藏 step/start 之后到对应 step/end（含）之间的行，start 行本身保留。 */
+/** 折叠的 step（原始模式）：隐藏 step/start 之后到对应 step/end（含）之间的行，start 行本身保留。 */
 function filterCollapsedSteps(
   rows: TrajectoryRow[],
   turn: number | null,
@@ -380,14 +783,14 @@ function filterCollapsedSteps(
   let hiding: string | null = null
   for (const row of rows) {
     if (hiding) {
-      if (row.type === 'step/end' && turn != null && row.step != null && `${turn}:${row.step}` === hiding) {
+      if (row.type === 'step/end' && turn != null && row.step != null && `raw:${turn}:${row.step}` === hiding) {
         hiding = null
       }
       continue
     }
     out.push(row)
     if (row.type === 'step/start' && turn != null && row.step != null) {
-      const key = `${turn}:${row.step}`
+      const key = `raw:${turn}:${row.step}`
       if (collapsedSteps[key]) hiding = key
     }
   }
@@ -412,7 +815,7 @@ export function EventDetailBody({
         </div>
         <div>
           <dt>ts</dt>
-          <dd>{new Date(event.ts).toISOString()}</dd>
+          <dd>{typeof event.ts === 'number' && Number.isFinite(event.ts) ? new Date(event.ts).toISOString() : '—'}</dd>
         </div>
         {fields.map((field) => (
           <div key={field.label}>
@@ -469,7 +872,6 @@ function splitRequest(messages: DerivedMessage[], toolsTokens: number): SplitReq
 /** 单个 message 的内容块（含 role 标签与摘要）。 */
 function MessageEntry({ message, index }: { message: DerivedMessage; index: number }) {
   const t = useT(CHAT_I18N_NS)
-  const isTool = message.role === 'tool' || !!message.tool_call_id
   const preview = msgContent(message)
   const truncated = preview.length > 240 ? `${preview.slice(0, 240)}…` : preview
   const expanded = preview.length <= 240
@@ -531,13 +933,11 @@ const HISTORY_PAGE = 10
 function HistorySection({ history }: { history: DerivedMessage[] }) {
   const t = useT(CHAT_I18N_NS)
   const [shown, setShown] = useState(HISTORY_PAGE)
-  // 倒序：最近的在前
   const desc = useMemo(() => [...history].reverse(), [history])
   const visible = desc.slice(0, shown)
   const hasMore = shown < desc.length
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget
-    // 距底部较近时加载更多（更早的记录）
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 80 && hasMore) {
       setShown((p) => Math.min(desc.length, p + HISTORY_PAGE))
     }
@@ -655,21 +1055,4 @@ function detailFields(
     ]
   }
   return []
-}
-
-function groupByTurn(rows: TrajectoryRow[]) {
-  const groups: Array<{ key: string; turn: number | null; rows: TrajectoryRow[] }> = []
-  for (const row of rows) {
-    const last = groups.at(-1)
-    if (last && last.turn === row.turn) {
-      last.rows.push(row)
-      continue
-    }
-    groups.push({
-      key: `${row.turn ?? 'meta'}-${row.seq}`,
-      turn: row.turn,
-      rows: [row],
-    })
-  }
-  return groups
 }

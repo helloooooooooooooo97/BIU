@@ -100,7 +100,14 @@ export class SessionTrajectoryController {
       const prev = state.trajectory
       const sameRows =
         prev.length === trajectory.length &&
-        prev.every((row, index) => row.seq === trajectory[index]?.seq && row.type === trajectory[index]?.type)
+        prev.every(
+          (row, index) =>
+            row.seq === trajectory[index]?.seq &&
+            row.type === trajectory[index]?.type &&
+            row.ts === trajectory[index]?.ts &&
+            row.ok === trajectory[index]?.ok &&
+            row.summary === trajectory[index]?.summary,
+        )
       if (sameRows && state.trajectoryHasMore === trajectoryHasMore && state.totalTurns === totalTurns) return
       this.host.replace({ trajectory, trajectoryHasMore, totalTurns })
     } catch {

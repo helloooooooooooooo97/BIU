@@ -559,3 +559,46 @@ test('patchStreamingNodes and patchStreamingToolCall stamp activeStep onto live 
     assert.equal(toolReply.parts[0]?.step, 0)
   }
 })
+
+
+test('TrajectoryRow supports optional ts and ok fields while remaining backward compatible', () => {
+  const rows: import('./session-project.ts').TrajectoryRow[] = [
+    {
+      id: 'tr-1',
+      seq: 1,
+      ts: 1700000001000,
+      turn: 1,
+      step: 0,
+      depth: 2,
+      type: 'tool/call',
+      summary: 'bash({"cmd":"echo hi"})',
+      callId: 'c1',
+    },
+    {
+      id: 'tr-2',
+      seq: 2,
+      ts: 1700000001450,
+      turn: 1,
+      step: 0,
+      depth: 2,
+      type: 'tool/result',
+      summary: 'bash → fail: exit 1',
+      callId: 'c1',
+      ok: false,
+    },
+    {
+      id: 'tr-3',
+      seq: 3,
+      turn: 1,
+      step: null,
+      depth: 0,
+      type: 'assistant/message',
+      summary: 'done',
+      usage: { inputTokens: 100, outputTokens: 20 },
+    },
+  ]
+  assert.equal(rows[0]?.ts, 1700000001000)
+  assert.equal(rows[1]?.ok, false)
+  assert.equal(rows[2]?.ts, undefined)
+  assert.equal(rows[2]?.ok, undefined)
+})

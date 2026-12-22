@@ -5,7 +5,7 @@ import { CommandLineIcon, HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '
 import './locales/index.ts'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
-import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { SidebarMascot, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { chromeIcon } from './chrome-icon.ts'
 import {
@@ -102,6 +102,13 @@ import { orderOpenedTabsWithPinned } from './workbench-store.ts'
 import type { SplitLeafNode } from './workbench-split-tree.ts'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 
+export interface WorkbenchTabActiveAgent {
+  id: string
+  identity: ReturnType<typeof resolveSessionMascot> | null
+  status?: AgentActivityState
+  busy?: boolean
+}
+
 export interface WorkbenchTabBarProps {
   leaf: SplitLeafNode
   layoutStore: WorkbenchLayoutStore
@@ -112,6 +119,7 @@ export interface WorkbenchTabBarProps {
   pinnedSet: Set<string>
   splitActive: boolean
   headerTabById: Map<string, WorkbenchTabMeta>
+  activeAgent?: WorkbenchTabActiveAgent | null
   getTabHandlers: (id: string) => { onActivate: () => void; onClose: () => void }
   onCloseTab: (tabId: string) => void
   onAddCatalogTab: (leafId: string) => void
@@ -121,6 +129,22 @@ function resolveTabDropPosition(event: { clientX: number; currentTarget: HTMLEle
   const rect = event.currentTarget.getBoundingClientRect()
   if (rect.width > 0 && event.clientX < rect.left + rect.width / 2) return 'before'
   return 'after'
+}
+
+function sameActiveAgent(
+  a?: WorkbenchTabActiveAgent | null,
+  b?: WorkbenchTabActiveAgent | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.id !== b.id || a.status !== b.status || Boolean(a.busy) !== Boolean(b.busy)) return false
+  if (a.identity === b.identity) return true
+  if (!a.identity || !b.identity) return false
+  return (
+    a.identity.shape === b.identity.shape &&
+    a.identity.color === b.identity.color &&
+    a.identity.eye === b.identity.eye
+  )
 }
 
 export function areTabBarPropsEqual(
@@ -134,6 +158,7 @@ export function areTabBarPropsEqual(
     prev.tabsRef !== next.tabsRef ||
     prev.workbenchSwitchTick !== next.workbenchSwitchTick ||
     prev.splitActive !== next.splitActive ||
+    !sameActiveAgent(prev.activeAgent, next.activeAgent) ||
     prev.getTabHandlers !== next.getTabHandlers ||
     prev.onCloseTab !== next.onCloseTab ||
     prev.onAddCatalogTab !== next.onAddCatalogTab
@@ -177,6 +202,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   pinnedSet,
   splitActive,
   headerTabById,
+  activeAgent,
   getTabHandlers,
   onCloseTab,
   onAddCatalogTab,
@@ -406,7 +432,34 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                     >
                       {tabIconNode}
                     </span>
+                  ) : item.leadingMascot ? (
+                    <span
+                      className="inspector-tab-leading-icon"
+                      data-testid={`inspector-tab-icon-${item.id}`}
+                      aria-hidden
+                    >
+                      {tabIconNode}
+                    </span>
                   ) : null}
+                </>
+              ) : item.leadingMascot && activeAgent?.id && activeAgent.identity ? (
+                <>
+                  <SidebarMascot
+                    size={15}
+                    agentId={activeAgent.id}
+                    status={activeAgent.status}
+                    busy={activeAgent.busy}
+                    identity={activeAgent.identity}
+                    animate={false}
+                    title=""
+                  />
+                  <span
+                    className="inspector-tab-leading-icon"
+                    data-testid={`inspector-tab-icon-${item.id}`}
+                    aria-hidden
+                  >
+                    {tabIconNode}
+                  </span>
                 </>
               ) : itemCaption?.statusDot ? (
                 <span className="inspector-tab-icon-wrap">

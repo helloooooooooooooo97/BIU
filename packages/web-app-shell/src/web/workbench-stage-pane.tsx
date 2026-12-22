@@ -30,6 +30,7 @@ export interface WorkbenchTabMeta {
   label: string
   Icon: ComponentType<{ className?: string }> | undefined
   iconName: string
+  leadingMascot?: boolean
   description: string
   Tab: ComponentType<Record<string, unknown>> | undefined
   ensureTrajectory: boolean

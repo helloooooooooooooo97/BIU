@@ -280,6 +280,19 @@ export const Workbench = memo(function Workbench({
     [layoutStore],
   )
 
+  const activeTabAgent = useMemo(
+    () =>
+      agentId && sessionIdentity
+        ? {
+            id: agentId,
+            identity: sessionIdentity,
+            status: sessionStatus,
+            busy: sessionBusy,
+          }
+        : null,
+    [agentId, sessionBusy, sessionIdentity, sessionStatus],
+  )
+
   const activeCustomWorkbenchName = activeCustomWorkbench?.name
   const topLeftControls = useMemo(
     () => (
@@ -396,6 +409,7 @@ export const Workbench = memo(function Workbench({
                     pinnedSet,
                     splitActive,
                     headerTabById,
+                    activeAgent: activeTabAgent,
                     getTabHandlers,
                     onCloseTab: closeOpenedTab,
                     onAddCatalogTab: addCatalogTab,

@@ -637,6 +637,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
 export interface TrajectoryRow {
   id: string
   seq: number
+  ts?: number
   turn: number | null
   step: number | null
   /** 0=turn 级，1=step 边界，2=step 内事件 */
@@ -645,6 +646,7 @@ export interface TrajectoryRow {
   summary: string
   usage?: TrajectoryUsage
   callId?: string
+  ok?: boolean
 }
 
 /** token 友好缩写：<1k 原样，<1M 用 k(>10k 取整)，≥1M 用 M，例 1500→1.5k、345678→346k。 */

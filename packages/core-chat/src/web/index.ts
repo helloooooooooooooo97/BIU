@@ -1,6 +1,7 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react'
 import type { Context } from 'cordis'
-import { ArrowRightCircleIcon, ChatBubbleLeftRightIcon, MapIcon } from '@heroicons/react/16/solid'
+import { ArrowRightCircleIcon, ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'
+import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/web-slots'
@@ -72,7 +73,8 @@ export function apply(ctx: Context) {
       tabLabelKey: `${CHAT_I18N_NS}:traj.tabLabel`,
       tabDescription: tChat('traj.tabDescription'),
       tabDescriptionKey: `${CHAT_I18N_NS}:traj.tabDescription`,
-      tabIcon: MapIcon,
+      tabIcon: TimelineGanttIcon,
+      tabLeadingMascot: true,
       centerKinds: ['session'],
       requiresSession: true,
       ensureTrajectory: true,

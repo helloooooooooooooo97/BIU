@@ -43,6 +43,11 @@ test('one plugin fills thread, trajectory, composer and approvals dock', async (
   const trajWorkbenchProps = trajWorkbenchEntry.props?.() ?? {}
   assert.equal(trajWorkbenchProps.tabId, 'trajectory')
   assert.equal(trajWorkbenchProps.tabLabelKey, 'chat:traj.tabLabel')
+  assert.equal(trajWorkbenchProps.tabLeadingMascot, true)
+  assert.equal(typeof trajWorkbenchProps.tabIcon, 'function')
+  const iconRender = render(createElement(trajWorkbenchProps.tabIcon as React.ComponentType))
+  assert.equal(iconRender.container.querySelector('svg')?.getAttribute('data-icon'), 'trajectory-timeline')
+  iconRender.unmount()
   assert.equal(trajWorkbenchProps.requiresSession, true)
   assert.equal(trajWorkbenchProps.ensureTrajectory, true)
   assert.equal(trajWorkbenchProps.focusOnCall, true)
