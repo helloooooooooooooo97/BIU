@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import {
   resetWorkspaceEndpoint,
   setWorkspaceEndpoint,
@@ -119,5 +121,174 @@ describe('NodeView user image presentation', () => {
     expect(container.querySelector('[data-testid="composer-image-thumbs"] img')?.getAttribute('src')).toBe(
       `/api/agents/ag-1/artifacts/image-3.png?uid=acc_1&ws=ws_local_97&exp=${exp}&sig=sig_97`,
     )
+  })
+})
+
+function mockUserBubbleHeights(clientHeight: number, scrollHeight: number) {
+  const proto = HTMLElement.prototype
+  const clientDesc = Object.getOwnPropertyDescriptor(proto, 'clientHeight')
+  const scrollDesc = Object.getOwnPropertyDescriptor(proto, 'scrollHeight')
+  Object.defineProperty(proto, 'clientHeight', {
+    configurable: true,
+    get() {
+      return (this as HTMLElement).getAttribute?.('data-testid') === 'user-bubble' ? clientHeight : 0
+    },
+  })
+  Object.defineProperty(proto, 'scrollHeight', {
+    configurable: true,
+    get() {
+      return (this as HTMLElement).getAttribute?.('data-testid') === 'user-bubble' ? scrollHeight : 0
+    },
+  })
+  return () => {
+    if (clientDesc) Object.defineProperty(proto, 'clientHeight', clientDesc)
+    else delete (proto as { clientHeight?: unknown }).clientHeight
+    if (scrollDesc) Object.defineProperty(proto, 'scrollHeight', scrollDesc)
+    else delete (proto as { scrollHeight?: unknown }).scrollHeight
+  }
+}
+
+describe('NodeView user bubble collapse fade', () => {
+  it('renders a bottom fade expand button when collapsed and overflowing, then expands and hides it on click', async () => {
+    const restore = mockUserBubbleHeights(80, 180)
+    const onParentClick = vi.fn()
+    try {
+      const node: ChatNode = {
+        id: 'u-long-fade',
+        kind: 'user',
+        text: '很长的用户消息\n'.repeat(20),
+        ts: 5000,
+      }
+      const { container } = render(
+        <div onClick={onParentClick}>
+          <NodeViewMemo node={node} onInspect={noopInspect} onFork={noopFork} />
+        </div>,
+      )
+
+      const fade = await waitFor(() => {
+        const el = container.querySelector<HTMLButtonElement>('[data-testid="user-expand-fade"]')
+        expect(el).toBeTruthy()
+        return el!
+      })
+      const cardBody = container.querySelector('.chat-user-card-body')
+      const bubble = container.querySelector<HTMLElement>('[data-testid="user-bubble"]')
+      const turnBar = container.querySelector('[data-testid="user-turn-bar"]')
+      const toggle = container.querySelector<HTMLButtonElement>('[data-testid="user-expand-toggle"]')
+
+      expect(fade.tagName).toBe('BUTTON')
+      expect(fade.getAttribute('type')).toBe('button')
+      expect(fade.className).toContain('chat-user-card-fade')
+      expect(fade.getAttribute('aria-expanded')).toBe('false')
+      expect(fade.getAttribute('aria-label')).toBe('展开请求全文')
+      expect(cardBody?.contains(fade)).toBe(true)
+      expect(bubble?.contains(fade)).toBe(false)
+      expect(turnBar?.contains(fade)).toBe(false)
+      expect(bubble?.style.maxHeight).toBe('80px')
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+
+      fireEvent.click(fade)
+
+      expect(onParentClick).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+      expect(bubble?.style.maxHeight).toBe('')
+      expect(bubble?.className).toContain('overflow-visible')
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+
+      // Collapsing via the turn-bar button brings the fade overlay back in sync
+      fireEvent.click(toggle!)
+      await waitFor(() => {
+        expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeTruthy()
+      })
+      expect(bubble?.style.maxHeight).toBe('80px')
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      restore()
+    }
+  })
+
+  it('does not render the fade overlay for short non-overflowing messages', () => {
+    const restore = mockUserBubbleHeights(48, 48)
+    try {
+      const node: ChatNode = {
+        id: 'u-short-fade',
+        kind: 'user',
+        text: '短消息',
+        ts: 6000,
+      }
+      const { container } = render(
+        <NodeViewMemo node={node} onInspect={noopInspect} onFork={noopFork} />,
+      )
+      expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+      expect(container.querySelector('[data-testid="user-expand-toggle"]')).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps UserTurnBar details toggle independent from the fade expand interaction', async () => {
+    const restore = mockUserBubbleHeights(80, 200)
+    const onToggleDetails = vi.fn()
+    try {
+      const user: ChatNode = {
+        id: 'u-with-reply',
+        kind: 'user',
+        text: '带有回复详情的长消息\n'.repeat(16),
+        ts: 7000,
+      }
+      const reply: Extract<ChatNode, { kind: 'reply' }> = {
+        id: 'r-with-details',
+        kind: 'reply',
+        parts: [
+          { id: 't-1', kind: 'tool', callId: 'c-1', name: 'read_file', arguments: '{}', result: { ok: true, detail: 'ok' } },
+          { id: 'a-1', kind: 'assistant', text: '完成' },
+        ],
+        copyText: '完成',
+        finished: true,
+        turn: 1,
+        stepCount: 1,
+      }
+      const { container } = render(
+        <NodeViewMemo
+          node={user}
+          replyForUser={reply}
+          detailsOpen={false}
+          onToggleDetails={onToggleDetails}
+          onInspect={noopInspect}
+          onFork={noopFork}
+        />,
+      )
+
+      const fade = await waitFor(() => {
+        const el = container.querySelector<HTMLButtonElement>('[data-testid="user-expand-fade"]')
+        expect(el).toBeTruthy()
+        return el!
+      })
+      const detailsBtn = container.querySelector<HTMLButtonElement>('[data-testid="details-toggle"]')
+      expect(detailsBtn).toBeTruthy()
+
+      // Clicking details toggle does not expand user message or hide fade
+      fireEvent.click(detailsBtn!)
+      expect(onToggleDetails).toHaveBeenCalledTimes(1)
+      expect(onToggleDetails).toHaveBeenCalledWith('r-with-details')
+      expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeTruthy()
+      expect(container.querySelector<HTMLElement>('[data-testid="user-bubble"]')?.style.maxHeight).toBe('80px')
+
+      // Clicking fade expands user message without triggering details toggle
+      fireEvent.click(fade)
+      expect(onToggleDetails).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+      expect(container.querySelector<HTMLElement>('[data-testid="user-bubble"]')?.style.maxHeight).toBe('')
+    } finally {
+      restore()
+    }
+  })
+
+  it('styles the fade overlay with theme card background variable and pointer cursor', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../chat-thread.css'), 'utf8')
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*position:\s*relative;/s)
+    expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*bottom:\s*0;/s)
+    expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*height:\s*(?:4\d|5[0-6])px;/s)
+    expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*cursor:\s*pointer;/s)
+    expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*linear-gradient\(\s*to top,[^;]*var\(--biu-color-bg-subtle\)[^;]*transparent/s)
   })
 })

@@ -69,8 +69,35 @@
 }
 
 .chat-user-card-body {
+  position: relative;
   padding: var(--biu-chat-pad-y) var(--biu-chat-pad-x);
   font-weight: var(--biu-font-weight-regular);
+}
+
+.chat-user-card-fade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(
+    to top,
+    var(--biu-color-bg-subtle) 0%,
+    var(--biu-color-bg-subtle) var(--biu-chat-pad-y),
+    color-mix(in srgb, var(--biu-color-bg-subtle) 78%, transparent) 48%,
+    transparent 100%
+  );
+  cursor: pointer;
+}
+
+.chat-user-card-fade:focus-visible {
+  outline: 1.5px solid var(--biu-color-text-muted);
+  outline-offset: -2px;
 }
 
 .chat-reply-actions-row {

@@ -3,8 +3,10 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import type { SessionRuntime } from '@biu/types/session'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { parsePicks, pickDomAttrs, pickPreview, splitPickStream } from '@biu/core-pick/web'
+import { useT } from '@biu/public-i18n/react'
 import { ContentEditsTable } from '../content-edits-table.tsx'
 import { ImageThumbs, type ChatImage } from '../image-thumbs.tsx'
+import { CHAT_I18N_NS } from '../locales/index.ts'
 import { UserBubbleEditor } from '../user-bubble-editor.tsx'
 import { ReplyActions, ReplyParts } from './reply-parts.tsx'
 import { UserTurnBar } from './user-turn-bar.tsx'
@@ -112,6 +114,7 @@ function NodeView({
   agentId?: string
   runtime?: SessionRuntime
 }) {
+  const t = useT(CHAT_I18N_NS)
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
   const bubbleRef = useRef<HTMLDivElement>(null)
@@ -161,6 +164,7 @@ function NodeView({
     const hasBubbleText = Boolean(displayText || node.kindTag === 'inject' || !displayImages.length)
     const picked = parsePicks(displayText || node.text)
     const canExpand = overflows || expanded
+    const showExpandFade = hasBubbleText && !expanded && overflows
     return (
       <div
         className="chat-user-card"
@@ -180,6 +184,20 @@ function NodeView({
               ) : null}
               <UserBubbleEditor text={displayText} />
             </div>
+          ) : null}
+          {showExpandFade ? (
+            <button
+              type="button"
+              className="chat-user-card-fade"
+              aria-expanded={false}
+              aria-label={t('thread.expandPrompt')}
+              title={t('thread.expandPrompt')}
+              data-testid="user-expand-fade"
+              onClick={(event) => {
+                event.stopPropagation()
+                setExpanded(true)
+              }}
+            />
           ) : null}
         </div>
         <UserTurnBar
