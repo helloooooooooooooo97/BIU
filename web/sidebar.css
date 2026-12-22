@@ -870,20 +870,20 @@ html.dark .fsdb-views {
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .fsdb-view-preview .chat-session-row>.chat-session-row-main {
-  padding-left: 11px;
+  padding-left: 12px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-session-list .fsdb-view-preview .chat-session-row>.chat-session-row-main,
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .fsdb-view-preview .fsdb-view-preview-records .chat-session-row>.chat-session-row-main {
-  padding-left: 22px;
+  padding-left: 24px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-session-list .fsdb-view-preview .fsdb-view-preview-records .chat-session-row>.chat-session-row-main {
-  padding-left: 33px;
+  padding-left: 36px;
 }.sidebar-session-list .fsdb-view-preview-hint,
 .sidebar-session-list .fsdb-view-preview-more {
-  padding-left: 30px;
-}/* 不推整行背景，只给会话内容加约 2/3 图标宽的左内边距 */
+  padding-left: 36px;
+}/* 不推整行背景，统一使用严格的 12px 步进 */
 .sidebar-session-list {
   padding-left: 0;
 }.sidebar-fold {
@@ -906,14 +906,14 @@ html.dark .fsdb-views {
 }:is(.chat-sidebar-popover, .fsdb-views) .sidebar-session-list .chat-session-row>a,
 .sidebar-session-list .chat-session-row>.chat-session-row-main,
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-session-list .chat-session-row>.chat-session-row-main {
-  padding-left: 11px;
+  padding-left: 12px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
   .sidebar-session-list
   .sidebar-session-list
   .chat-session-row>.chat-session-row-main {
-  padding-left: 22px;
+  padding-left: 24px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
@@ -921,7 +921,7 @@ html.dark .fsdb-views {
   .sidebar-session-list
   .sidebar-session-list
   .chat-session-row>.chat-session-row-main {
-  padding-left: 33px;
+  padding-left: 36px;
 }
 
 .app-side-bar.is-narrow .sidebar-session-list .chat-session-row>a,
@@ -952,50 +952,50 @@ html.dark .fsdb-views {
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-session-list .sidebar-group-head>[role='button'] {
-  padding-left: 11px;
+  padding-left: 12px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
   .sidebar-session-list
   .sidebar-session-list
   .sidebar-group-head>[role='button'] {
-  padding-left: 22px;
+  padding-left: 24px;
 }
 
-/* 代理项目树（3 层 / 4 层按需共存）：收紧至每层 9px，防止 240px 侧栏第 4 层被挤爆；右侧计数与引擎图标严格保持原列对齐 */
+/* 代理项目树（3 层 / 4 层按需共存）：统一使用严格的 12px 倍数步进（不加竖引导线）；右侧计数与引擎图标严格保持原列对齐 */
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
-  padding-left: 9px;
+  padding-left: 12px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
-  padding-left: 18px;
+  padding-left: 24px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
-  padding-left: 27px;
+  padding-left: 36px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
-  padding-left: 27px;
+  padding-left: 36px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-4 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
-  padding-left: 36px;
+  padding-left: 48px;
 }
 
-/* 流水线子节点相较流水线折叠头多缩进一档，拉清 worktree → 流水线 → 节点 层次感（不加竖引导线） */
+/* 流水线子节点相较流水线折叠头统一多缩进 12px，保持严格 12px 倍数（不加竖引导线） */
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2 > .sidebar-fold-inner .sidebar-pipeline-steps .chat-session-row > .chat-session-row-main {
-  padding-left: 21px;
+  padding-left: 36px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .sidebar-pipeline-steps .chat-session-row > .chat-session-row-main {
-  padding-left: 30px;
+  padding-left: 48px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-4 > .sidebar-fold-inner .sidebar-pipeline-steps .chat-session-row > .chat-session-row-main {
-  padding-left: 36px;
+  padding-left: 60px;
 }
 
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
