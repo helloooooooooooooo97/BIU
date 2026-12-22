@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { primeCachedImageBlob } from './workbench-home/image-cache.ts'
 
 export const HOME_BACKDROP_STORAGE_KEY = 'biu:home-backdrop:v1'
 
@@ -297,7 +298,9 @@ export async function uploadHomeBackdropImage(file: File): Promise<string> {
     if (res.ok) {
       const data = (await res.json()) as { url?: unknown }
       if (typeof data.url === 'string' && isSafeBackdropUrl(data.url)) {
-        return data.url.trim()
+        const uploadedUrl = data.url.trim()
+        void primeCachedImageBlob(uploadedUrl, file)
+        return uploadedUrl
       }
     }
   } catch {
