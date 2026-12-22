@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useState } from 'react'
-import { XMarkIcon } from '@heroicons/react/16/solid'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { CheckIcon, ChevronDownIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useI18n } from '@biu/public-i18n/react'
 import {
   isPipelineNodeCompleted,
@@ -116,10 +116,12 @@ export const HandoffCreateDialogHost = memo(function HandoffCreateDialogHost(pro
   const [prompt, setPrompt] = useState('')
   const [handoffMode, setHandoffMode] = useState<PipelineHandoffMode>('manual')
   const [selectedModel, setSelectedModel] = useState('default')
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [startNow, setStartNow] = useState(false)
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const modelPickerRef = useRef<HTMLDivElement | null>(null)
 
   const sourceSession = useMemo(
     () => (sourceAgentId ? sessions.find((s) => s.id === sourceAgentId) : undefined),
@@ -146,6 +148,7 @@ export const HandoffCreateDialogHost = memo(function HandoffCreateDialogHost(pro
       setPrompt('')
       setHandoffMode('manual')
       setSelectedModel('default')
+      setModelMenuOpen(false)
       setError(null)
       const snap = getAgentStatusesSnapshot().get(srcId)
       const item = sessionView?.get().sessions.find((s) => s.id === srcId)
@@ -202,7 +205,35 @@ export const HandoffCreateDialogHost = memo(function HandoffCreateDialogHost(pro
     }
   }, [sourceAgentId, t])
 
+  useEffect(() => {
+    if (!modelMenuOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      const root = modelPickerRef.current
+      if (root && event.target instanceof Node && !root.contains(event.target)) {
+        setModelMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setModelMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [modelMenuOpen])
+
   if (!sourceAgentId) return null
+
+  const resolvedModelOptions: ModelOption[] = modelOptions.length
+    ? modelOptions
+    : [{ value: 'default', label: t('handoff.modelDefault'), kind: 'default' }]
+  const activeModelOption =
+    resolvedModelOptions.find((opt) => opt.value === selectedModel) ?? resolvedModelOptions[0]!
 
   const sourceTitle = sourceSession
     ? localizeSessionMascotTitle(sourceSession.title, sourceSession.mascot, locale) || sourceSession.title
@@ -210,6 +241,7 @@ export const HandoffCreateDialogHost = memo(function HandoffCreateDialogHost(pro
 
   const close = () => {
     if (submitting) return
+    setModelMenuOpen(false)
     setSourceAgentId(null)
   }
 
@@ -293,24 +325,58 @@ export const HandoffCreateDialogHost = memo(function HandoffCreateDialogHost(pro
             />
           </label>
 
-          <label className="handoff-field">
-            <span className="handoff-field-label">{t('handoff.modelLabel')}</span>
-            <select
-              className="handoff-select"
-              data-testid="handoff-model-select"
-              value={selectedModel}
-              onChange={(event) => setSelectedModel(event.target.value)}
-            >
-              {(modelOptions.length
-                ? modelOptions
-                : [{ value: 'default', label: t('handoff.modelDefault'), kind: 'default' as const }]
-              ).map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="handoff-field">
+            <span className="handoff-field-label" id="handoff-model-label">
+              {t('handoff.modelLabel')}
+            </span>
+            <div className="handoff-select-wrap" ref={modelPickerRef}>
+              <button
+                type="button"
+                role="combobox"
+                aria-labelledby="handoff-model-label"
+                aria-haspopup="listbox"
+                aria-expanded={modelMenuOpen}
+                className={`handoff-select-trigger${modelMenuOpen ? ' is-open' : ''}`}
+                data-testid="handoff-model-select"
+                onClick={() => setModelMenuOpen((open) => !open)}
+              >
+                <span className="handoff-select-value">{activeModelOption.label}</span>
+                <ChevronDownIcon
+                  className={`handoff-select-chevron${modelMenuOpen ? ' is-open' : ''}`}
+                  aria-hidden
+                />
+              </button>
+              {modelMenuOpen ? (
+                <div
+                  className="handoff-select-menu"
+                  role="listbox"
+                  aria-labelledby="handoff-model-label"
+                  data-testid="handoff-model-menu"
+                >
+                  {resolvedModelOptions.map((opt) => {
+                    const isSelected = opt.value === activeModelOption.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        className={`handoff-select-option${isSelected ? ' is-selected' : ''}`}
+                        data-testid={`handoff-model-option-${opt.value}`}
+                        onClick={() => {
+                          setSelectedModel(opt.value)
+                          setModelMenuOpen(false)
+                        }}
+                      >
+                        <span className="handoff-select-option-label">{opt.label}</span>
+                        {isSelected ? <CheckIcon className="handoff-select-check" aria-hidden /> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
+          </div>
 
           <label className="handoff-field">
             <span className="handoff-field-label">{t('handoff.promptLabel')}</span>

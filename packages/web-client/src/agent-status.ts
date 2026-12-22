@@ -601,9 +601,80 @@ export function setActiveAgentForReview(agentId: string | null): void {
 }
 
 /**
+ * When a snapshot arrives with the exact same `revision` and `state` as our cached snapshot
+ * (e.g. after a Host restart resets revision to 1 and an earlier stub lacked turn-end metadata),
+ * allow backfilling missing or strictly newer terminal turn metadata (`lastTurnEndReason`,
+ * `lastTurnEndedAt`, `lastCompletedRevision`) without overwriting state or engine.
+ */
+function mergeSameRevisionTerminalMeta(
+  prevHost: HostAgentStateSnapshot | undefined,
+  existing: AgentStatusSnapshot,
+  incoming: HostAgentStateSnapshot,
+): HostAgentStateSnapshot | null {
+  if (incoming.state !== existing.hostState) return null
+
+  const incomingReason = typeof incoming.lastTurnEndReason === 'string' ? incoming.lastTurnEndReason.trim() : ''
+  const existingReason = typeof existing.lastTurnEndReason === 'string' ? existing.lastTurnEndReason.trim() : ''
+  const incomingEndedAt =
+    typeof incoming.lastTurnEndedAt === 'number' &&
+    Number.isFinite(incoming.lastTurnEndedAt) &&
+    incoming.lastTurnEndedAt > 0
+      ? incoming.lastTurnEndedAt
+      : 0
+  const existingEndedAt =
+    typeof existing.lastTurnEndedAt === 'number' &&
+    Number.isFinite(existing.lastTurnEndedAt) &&
+    existing.lastTurnEndedAt > 0
+      ? existing.lastTurnEndedAt
+      : 0
+  const incomingCompletedRev =
+    typeof incoming.lastCompletedRevision === 'number' &&
+    Number.isFinite(incoming.lastCompletedRevision) &&
+    incoming.lastCompletedRevision > 0
+      ? incoming.lastCompletedRevision
+      : 0
+  const existingCompletedRev =
+    typeof existing.lastCompletedRevision === 'number' &&
+    Number.isFinite(existing.lastCompletedRevision) &&
+    existing.lastCompletedRevision > 0
+      ? existing.lastCompletedRevision
+      : 0
+
+  const shouldFillReason = Boolean(incomingReason) && (!existingReason || incomingEndedAt > existingEndedAt)
+  const shouldFillEndedAt = incomingEndedAt > existingEndedAt
+  const shouldFillCompletedRev = incomingCompletedRev > existingCompletedRev
+
+  if (!shouldFillReason && !shouldFillEndedAt && !shouldFillCompletedRev) {
+    return null
+  }
+
+  const baseHost: HostAgentStateSnapshot = prevHost ?? {
+    agentId: existing.agentId,
+    revision: existing.revision,
+    state: existing.hostState,
+    ...(typeof existing.step === 'number' ? { step: existing.step } : {}),
+    ...(typeof existing.waitingCount === 'number' ? { waitingCount: existing.waitingCount } : {}),
+    ...(existing.waitingSource ? { waitingSource: existing.waitingSource } : {}),
+    ...(existing.errorReason ? { errorReason: existing.errorReason } : {}),
+    ...(existingEndedAt ? { lastTurnEndedAt: existingEndedAt } : {}),
+    ...(existingReason ? { lastTurnEndReason: existingReason } : {}),
+    ...(existingCompletedRev ? { lastCompletedRevision: existingCompletedRev } : {}),
+    engine: existing.engine,
+    updatedAt: existing.updatedAt,
+  }
+
+  return {
+    ...baseHost,
+    ...(shouldFillReason ? { lastTurnEndReason: incomingReason } : {}),
+    ...(shouldFillEndedAt ? { lastTurnEndedAt: incomingEndedAt } : {}),
+    ...(shouldFillCompletedRev ? { lastCompletedRevision: incomingCompletedRev } : {}),
+  }
+}
+
+/**
  * Ingest a single Host-authoritative `HostAgentStateSnapshot`.
  * Drops updates with `snapshot.revision < existing.revision` (and never overwrites state/engine
- * when `snapshot.revision === existing.revision`, only allowing metadata refresh).
+ * when `snapshot.revision === existing.revision`, only allowing metadata & missing terminal turn backfill).
  */
 export function applyHostAgentState(
   snapshot: HostAgentStateSnapshot,
@@ -628,6 +699,22 @@ export function applyHostAgentState(
   if (!opts?.force && existing) {
     if (snapshot.revision < existing.revision) return false
     if (snapshot.revision === existing.revision) {
+      const mergedHost = mergeSameRevisionTerminalMeta(prevHost, existing, snapshot)
+      if (mergedHost) {
+        hostSnapshots.set(id, mergedHost)
+        const rebuilt = buildSnapshot(
+          mergedHost,
+          opts ? { title: opts.title, mascot: opts.mascot } : undefined,
+          existing,
+        )
+        if (sameSnapshot(existing, rebuilt)) {
+          return false
+        }
+        const nextMap = new Map(prevMap)
+        nextMap.set(id, rebuilt)
+        statusStore.set(nextMap)
+        return true
+      }
       const nextTitle = opts?.title !== undefined ? opts.title : existing.title
       const nextMascot = opts?.mascot !== undefined ? opts.mascot : existing.mascot
       if ((nextTitle ?? '') === (existing.title ?? '') && sameMascot(nextMascot, existing.mascot)) {
@@ -738,7 +825,15 @@ export function hydrateHostAgentStates(
           changed = true
         }
       } else if (existing && incoming.revision === existing.revision) {
-        if (reviewAdvanced && prevHost) {
+        const mergedHost = mergeSameRevisionTerminalMeta(prevHost, existing, incoming)
+        if (mergedHost) {
+          hostSnapshots.set(id, mergedHost)
+          const rebuilt = buildSnapshot(mergedHost, { title: item.title, mascot: item.mascot }, existing)
+          if (!sameSnapshot(existing, rebuilt)) {
+            nextMap.set(id, rebuilt)
+            changed = true
+          }
+        } else if (reviewAdvanced && prevHost) {
           const rebuilt = buildSnapshot(prevHost, { title: item.title, mascot: item.mascot }, existing)
           if (!sameSnapshot(existing, rebuilt)) {
             nextMap.set(id, rebuilt)

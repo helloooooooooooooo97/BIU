@@ -31,6 +31,23 @@ export const HANDOFF_PREVIEW_REPLY_MAX_CHARS = 800
 const GIT_COMMAND_TIMEOUT_MS = 3000
 const MAX_TRACKED_PIPELINE_AGENTS = 4096
 
+/**
+ * Matches known engine/ACP soft-error banners emitted as `assistant/message` text
+ * even when the CLI returned `stopReason: "end_turn"` (`turn/end reason="complete"`).
+ */
+const UPSTREAM_ENGINE_ERROR_REPLY_RE =
+  /^(?:⚠\ufe0f?\s*(?:failed to construct executor\b|acp\b|error\b|execution failed\b|failed to (?:start|run|execute|initialize)\b)|acp\s*执行失败\s*[：:])/i
+
+/**
+ * Returns true when an upstream session's last formal reply clearly starts with a runtime/ACP
+ * engine error prefix. Used to guard automatic handoff without blocking manual user override.
+ */
+export function isHandoffUpstreamErrorReply(reply: string): boolean {
+  const trimmed = typeof reply === 'string' ? reply.trim() : ''
+  if (!trimmed) return false
+  return UPSTREAM_ENGINE_ERROR_REPLY_RE.test(trimmed)
+}
+
 export class PipelineCycleError extends Error {
   readonly code = 'PIPELINE_CYCLE' as const
   readonly cycle: string[]
@@ -723,6 +740,34 @@ export function attachPipelineHandoffWatcher(
 
     const upstream = summaries.find((row) => row.id === upstreamId)
     if (!upstream) return
+
+    const replyCache = new Map<string, string>()
+    const readLastReply = async (id: string): Promise<string> => {
+      const cached = replyCache.get(id)
+      if (cached !== undefined) return cached
+      try {
+        const full = await ctx.sessions.get(id)
+        const reply = full?.events?.length ? extractLastAssistantReply(full.events) : ''
+        replyCache.set(id, reply)
+        return reply
+      } catch {
+        replyCache.set(id, '')
+        return ''
+      }
+    }
+
+    // Guard against ACP/runtime soft errors where an error banner was streamed as assistant text
+    // alongside `turn/end reason="complete"`. Leave manual handoff available for explicit user override.
+    const upstreamReply = await readLastReply(upstreamId)
+    if (disposed) return
+    if (isHandoffUpstreamErrorReply(upstreamReply)) {
+      console.warn(
+        '[pipeline-handoff] skipping automatic handoff because upstream last reply starts with an engine error',
+        { upstreamId },
+      )
+      return
+    }
+
     const worktreeKey = summaryWorktreeKey(upstream)
     const sameWorktree = summaries.filter((row) => summaryWorktreeKey(row) === worktreeKey)
     const sameWorktreeById = new Map(sameWorktree.map((row) => [row.id, row]))
@@ -743,19 +788,31 @@ export function attachPipelineHandoffWatcher(
       const edgeKey = `${upstreamId}->${candidate.id}`
       if (inflightEdges.has(edgeKey)) continue
 
-      // Check that ALL same-worktree prerequisites of `candidate` are complete.
-      const allPrereqsComplete = validDeps.every((depId) => {
-        if (depId === upstreamId) return true
+      // Check that ALL same-worktree prerequisites of `candidate` are cleanly complete.
+      let allPrereqsComplete = true
+      for (const depId of validDeps) {
+        if (depId === upstreamId) continue
         const dep = sameWorktreeById.get(depId)!
         const tracked = prevByAgent.get(depId)
         const snap = readPipelineNodeSnapshot(ctx, dep)
         const effectiveState = tracked?.state ?? snap.state
         const effectiveReason = tracked?.lastTurnEndReason ?? snap.lastTurnEndReason ?? dep.lastTurnEndReason
-        return isPipelineNodeCompleted({
-          state: effectiveState,
-          lastTurnEndReason: effectiveReason,
-        })
-      })
+        if (
+          !isPipelineNodeCompleted({
+            state: effectiveState,
+            lastTurnEndReason: effectiveReason,
+          })
+        ) {
+          allPrereqsComplete = false
+          break
+        }
+        const depReply = await readLastReply(depId)
+        if (disposed) return
+        if (isHandoffUpstreamErrorReply(depReply)) {
+          allPrereqsComplete = false
+          break
+        }
+      }
       if (!allPrereqsComplete) continue
 
       inflightEdges.add(edgeKey)

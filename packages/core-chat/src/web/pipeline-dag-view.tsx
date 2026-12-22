@@ -598,19 +598,37 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
             </div>
             <div className="pipeline-dag-drawer-actions">
               {selectedNode.dependsOn.length > 0 ? (
-                <select
+                <div
+                  className="pipeline-dag-segment"
+                  role="radiogroup"
                   aria-label={t('pipeline.handoffModeLabel')}
-                  className="handoff-select"
-                  style={{ width: 'auto', height: 26, padding: '0 8px', fontSize: 12 }}
-                  value={selectedNode.handoffMode}
-                  disabled={updatingModeId === selectedNode.id}
-                  onChange={(event) =>
-                    void handleToggleMode(selectedNode, event.target.value as PipelineHandoffMode)
-                  }
+                  data-testid="pipeline-drawer-mode-group"
                 >
-                  <option value="manual">{t('pipeline.mode.manual')}</option>
-                  <option value="auto">{t('pipeline.mode.auto')}</option>
-                </select>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedNode.handoffMode === 'manual'}
+                    className={`pipeline-dag-segment-btn${selectedNode.handoffMode === 'manual' ? ' is-active' : ''}`}
+                    data-testid="pipeline-drawer-mode-manual"
+                    title={t('pipeline.mode.manual')}
+                    disabled={updatingModeId === selectedNode.id}
+                    onClick={() => void handleToggleMode(selectedNode, 'manual')}
+                  >
+                    {t('pipeline.mode.manualShort')}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedNode.handoffMode === 'auto'}
+                    className={`pipeline-dag-segment-btn${selectedNode.handoffMode === 'auto' ? ' is-active' : ''}`}
+                    data-testid="pipeline-drawer-mode-auto"
+                    title={t('pipeline.mode.auto')}
+                    disabled={updatingModeId === selectedNode.id}
+                    onClick={() => void handleToggleMode(selectedNode, 'auto')}
+                  >
+                    {t('pipeline.mode.autoShort')}
+                  </button>
+                </div>
               ) : null}
               {selectedNode.dependsOn.length > 0 &&
               !selectedNode.blocked &&
