@@ -208,6 +208,16 @@
   font-size: var(--biu-chat-ui-font-size);
 }
 
+.tool-call + .tool-call {
+  margin-top: calc(2px - var(--biu-chat-gap));
+}
+
+.tool-call:has(.tool-call-head.is-open) + .tool-call,
+.tool-call:has(> .tool-call-body) + .tool-call,
+.tool-call + .tool-call:has(.tool-call-head.is-open) {
+  margin-top: calc(6px - var(--biu-chat-gap));
+}
+
 .tool-call-head {
   position: relative;
   display: flex;
@@ -216,7 +226,7 @@
   overflow: hidden;
   align-items: center;
   gap: 0;
-  min-height: 32px;
+  min-height: 24px;
   padding: 0;
 }
 
@@ -230,7 +240,7 @@
   margin: 0;
   border: 0;
   border-radius: 4px;
-  padding: 4px 0;
+  padding: 2px 0;
   background: transparent;
   color: var(--biu-color-text-muted);
   cursor: pointer;
