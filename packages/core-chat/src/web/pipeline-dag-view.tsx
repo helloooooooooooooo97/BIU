@@ -1140,25 +1140,25 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
 
       {enableDialogOpen ? (
         <div
-          className="modal-backdrop"
+          className="biu-float-overlay"
           role="presentation"
           onClick={() => {
             if (!enablingLoop) setEnableDialogOpen(false)
           }}
         >
           <div
-            className="modal-card handoff-dialog"
+            className="biu-float handoff-dialog"
             role="dialog"
             aria-modal="true"
             aria-label={t('pipeline.loop.enableTitle')}
             data-testid="pipeline-loop-enable-dialog"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="modal-head">
-              <span className="modal-title">{t('pipeline.loop.enableTitle')}</span>
+            <div className="biu-float-head">
+              <span className="biu-float-title">{t('pipeline.loop.enableTitle')}</span>
               <button
                 type="button"
-                className="modal-close"
+                className="biu-float-close"
                 aria-label={t('pipeline.loop.cancel')}
                 disabled={enablingLoop}
                 onClick={() => setEnableDialogOpen(false)}
