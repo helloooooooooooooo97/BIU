@@ -1150,17 +1150,39 @@ test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints
       ],
     )
 
+    // Pipeline group header uses a distinct workflow-box SVG (rects, not worktree circles)
+    const pipeHeadFaceSvg = pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"] .sidebar-group-fold-face svg')
+    assert.ok(pipeHeadFaceSvg)
+    assert.equal(pipeHeadFaceSvg.querySelectorAll('rect').length, 2)
+    assert.equal(pipeHeadFaceSvg.querySelectorAll('circle').length, 0)
+
     // Blocked fan-in step p-3 displays `待前置 (1/2)` and does NOT display error badge
     const p3Row = stepRows[3]!
     assert.equal(p3Row.getAttribute('data-agent-status'), 'idle')
     assert.equal(p3Row.querySelector('[data-testid="sidebar-pipeline-blocked"]')?.textContent, '待前置 (1/2)')
     assert.equal(p3Row.querySelector('[data-testid="sidebar-session-status-hint"]'), null)
 
-    // Completed steps render checkmark ✓; active/blocked steps render layer number
-    const badges = Array.from(pipeEl.querySelectorAll('[data-testid="sidebar-pipeline-step-badge"]')).map(
-      (el) => el.textContent,
-    )
-    assert.deepEqual(badges, ['✓', '✓', '2', '3'])
+    // Every pipeline child row restores the standard Mascot on the left (not replaced by ✓)
+    // and places the numeric layer pill immediately to the left of the right-side engine icon
+    const badges = stepRows.map((row) => {
+      const mainEl = row.querySelector('.chat-session-row-main')!
+      assert.ok(mainEl.querySelector('.sidebar-mascot'), 'pipeline step row must render Mascot on left')
+      assert.equal(
+        mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'),
+        null,
+        'step layer badge must not sit inside left main area',
+      )
+      const badge = row.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
+      assert.ok(badge)
+      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
+      assert.equal(
+        badge.nextElementSibling,
+        engineBtn,
+        'step layer badge must sit immediately to the left of the right-side engine icon',
+      )
+      return badge.textContent
+    })
+    assert.deepEqual(badges, ['1', '2', '2', '3'])
 
     // Clicking topology details button opens right workbench DAG tab without switching left main chat
     const dagBtn = pipeEl.querySelector('[data-testid="sidebar-pipeline-open-dag"]') as HTMLButtonElement

@@ -115,10 +115,9 @@ export function PipelineFlowGlyph({ className }: { className?: string }) {
       aria-hidden="true"
       className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
     >
-      <circle cx="3.25" cy="8" r="1.65" />
-      <circle cx="12.5" cy="4.25" r="1.65" />
-      <circle cx="12.5" cy="11.75" r="1.65" />
-      <path d="M4.9 7.35L10.85 4.9M4.9 8.65l5.95 2.45" />
+      <rect x="2" y="2" width="5" height="5" rx="1.25" />
+      <path d="M4.5 7v2.75A1.75 1.75 0 0 0 6.25 11.5H9" />
+      <rect x="9" y="9" width="5" height="5" rx="1.25" />
     </svg>
   )
 }
@@ -254,7 +253,17 @@ export const SessionRow = memo(function SessionRow({
       </span>
     ) : null
   const mascotSize = iconRail ? 18 : 16
-  const leadingGlyph =
+  const leadingGlyph = (
+    <SessionRowMascot
+      item={item}
+      displayTitle={displayTitle}
+      size={mascotSize}
+      status={resolvedStatus}
+      busy={isBlockedStep ? false : busy}
+      dancing={dancing}
+    />
+  )
+  const pipelineStepBadge =
     pipelineStep && !iconRail ? (
       <span
         className={`sidebar-pipeline-step-badge${
@@ -262,27 +271,15 @@ export const SessionRow = memo(function SessionRow({
             ? ' is-completed'
             : pipelineStep.blocked
               ? ' is-blocked'
-              : resolvedStatus !== 'idle'
-                ? ` is-${resolvedStatus}`
-                : ''
+              : ''
         }`}
         data-testid="sidebar-pipeline-step-badge"
         data-pipeline-layer={pipelineStep.layer}
-        aria-hidden
         title={t('sidebar.pipelineStepLayer', { layer: pipelineStep.layer })}
       >
-        {pipelineStep.completed ? '✓' : pipelineStep.layer}
+        {pipelineStep.layer}
       </span>
-    ) : (
-      <SessionRowMascot
-        item={item}
-        displayTitle={displayTitle}
-        size={mascotSize}
-        status={resolvedStatus}
-        busy={isBlockedStep ? false : busy}
-        dancing={dancing}
-      />
-    )
+    ) : null
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       {leadingGlyph}
@@ -338,7 +335,7 @@ export const SessionRow = memo(function SessionRow({
   }
   const runtimeLabel = acpBadge || 'BIU CLI'
   const runtimeTooltip = t('sidebar.openCliTerminal', { name: runtimeLabel })
-  const runtimeTrail = !iconRail ? (
+  const runtimeButton = !iconRail ? (
     acpBadge ? (
       <button
         type="button"
@@ -361,6 +358,16 @@ export const SessionRow = memo(function SessionRow({
       >
         <BiuOfficialAvatar size={14} className="shrink-0" />
       </button>
+    )
+  ) : null
+  const runtimeTrail = !iconRail ? (
+    pipelineStepBadge ? (
+      <>
+        {pipelineStepBadge}
+        {runtimeButton}
+      </>
+    ) : (
+      runtimeButton
     )
   ) : null
   const creatorTrail = creator ? (

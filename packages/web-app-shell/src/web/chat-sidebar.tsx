@@ -572,7 +572,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
         >
           {!pCollapsed ? (
-            <div className="min-w-0" data-testid="sidebar-pipeline-steps">
+            <div className="sidebar-pipeline-steps min-w-0" data-testid="sidebar-pipeline-steps">
               {pipeline.steps.map((step) => {
                 const st = progress.stepStatuses.get(step.session.id)
                 const effectiveStatus = st?.effectiveState ?? 'idle'
