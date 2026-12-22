@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
@@ -25,12 +25,14 @@ import {
   buildAcpHandoffPrefix,
   buildAcpProcessEnv,
   buildTerminalAgentHandoff,
+  detectAcpPresetAuth,
   findAcpRemoteSessionForCli,
   inferAcpPreset,
   listAcpPresetsWithAvailability,
   pickAcpPermissionOption,
   probeAcpAgent,
   resolveAcpBiuMcpMode,
+  resolveAcpPresetStatus,
 } from './index.ts'
 import { resetAcpPresetsCache } from './presets.ts'
 import { AgentLoopService } from '../loop/index.ts'
@@ -614,6 +616,203 @@ describe('ACP command parsing, presets & permission helpers', () => {
     } finally {
       resetAcpPresetsCache()
       await rm(binDir, { recursive: true, force: true })
+    }
+  })
+
+  it('detects three-state preset status (not_installed / unauthenticated / ready) safely without leaking secrets', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'biu-acp-auth-'))
+    const binDir = join(tempRoot, 'bin')
+    const homeDir = join(tempRoot, 'home')
+    const xdgData = join(homeDir, '.local', 'share')
+    const fakeSecret = 'sk-super-secret-do-not-leak-98765'
+    try {
+      await mkdir(binDir, { recursive: true })
+      await mkdir(join(homeDir, '.gemini'), { recursive: true })
+      await mkdir(join(homeDir, '.claude'), { recursive: true })
+      await mkdir(join(homeDir, '.codex'), { recursive: true })
+      await mkdir(join(homeDir, '.cursor'), { recursive: true })
+      await mkdir(join(xdgData, 'opencode'), { recursive: true })
+
+      // Install gemini, claude, codex, cursor-agent, agy (leave opencode missing)
+      for (const bin of ['gemini', 'claude', 'codex', 'cursor-agent', 'agy']) {
+        const binPath = join(binDir, bin)
+        await writeFile(binPath, '#!/bin/sh\nexit 0\n', 'utf8')
+        await chmod(binPath, 0o755)
+      }
+
+      // Gemini: explicitly set to gemini-api-key with no env key, active=null -> unauthenticated
+      await writeFile(
+        join(homeDir, '.gemini', 'settings.json'),
+        JSON.stringify({ security: { auth: { selectedType: 'gemini-api-key' } } }),
+      )
+      await writeFile(
+        join(homeDir, '.gemini', 'google_accounts.json'),
+        JSON.stringify({ active: null, old: ['old@example.com'] }),
+      )
+
+      // Claude: empty token in settings.json; fallback CLI returns loggedIn=false
+      await writeFile(
+        join(homeDir, '.claude', 'settings.json'),
+        JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: '' } }),
+      )
+
+      // Codex: valid auth.json tokens -> ready
+      await writeFile(
+        join(homeDir, '.codex', 'auth.json'),
+        JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: fakeSecret } }),
+      )
+
+      // Cursor: darwin keychain returns not_found -> unauthenticated even with stale cli-config authInfo
+      await writeFile(
+        join(homeDir, '.cursor', 'cli-config.json'),
+        JSON.stringify({ authInfo: { email: 'stale@example.com', authId: 'id-1' } }),
+      )
+
+      const runCalls: Array<{ cmd: string; args: readonly string[] }> = []
+      const list = await listAcpPresetsWithAvailability(
+        { PATH: binDir, HOME: homeDir, XDG_DATA_HOME: xdgData },
+        {
+          authProbeDeps: {
+            platform: 'darwin',
+            checkKeychain: async (service, account) => {
+              // agy uses ('gemini', 'antigravity') -> found
+              if (service === 'gemini' && account === 'antigravity') return 'found'
+              // gemini-cli-oauth and cursor-access-token -> not_found
+              return 'not_found'
+            },
+            runCommand: async (cmd, args) => {
+              runCalls.push({ cmd, args })
+              if (args.join(' ') === 'auth status') {
+                return { code: 0, stdout: JSON.stringify({ loggedIn: false }) }
+              }
+              return null
+            },
+          },
+        },
+      )
+
+      const byId = new Map(list.map((p) => [p.id, p]))
+      assert.equal(byId.get('gemini')?.status, 'unauthenticated')
+      assert.equal(byId.get('gemini')?.installed, true)
+      assert.equal(byId.get('gemini')?.authenticated, false)
+
+      assert.equal(byId.get('claude-code')?.status, 'unauthenticated')
+      assert.equal(byId.get('claude-code')?.authStatus, 'unauthenticated')
+
+      assert.equal(byId.get('codex')?.status, 'ready')
+      assert.equal(byId.get('codex')?.authenticated, true)
+
+      assert.equal(byId.get('cursor')?.status, 'unauthenticated')
+      assert.equal(byId.get('agy')?.status, 'ready')
+      assert.equal(byId.get('opencode')?.status, 'not_installed')
+      assert.equal(byId.get('opencode')?.installed, false)
+      assert.equal(byId.get('opencode')?.authenticated, false)
+
+      // Never invokes `agy login --status`
+      assert.equal(
+        runCalls.some((c) => c.args.includes('--status')),
+        false,
+      )
+      // Zero secret leakage in serialized preset list
+      assert.equal(JSON.stringify(list).includes(fakeSecret), false)
+
+      // Now verify positive auth paths for each preset + fault tolerance + unknown preset
+      const geminiEnvAuth = await detectAcpPresetAuth('gemini', {
+        env: { HOME: homeDir, GEMINI_API_KEY: fakeSecret },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(geminiEnvAuth.authenticated, true)
+      assert.equal(JSON.stringify(geminiEnvAuth).includes(fakeSecret), false)
+
+      await writeFile(join(homeDir, '.gemini', 'settings.json'), JSON.stringify({}))
+      await writeFile(join(homeDir, '.gemini', 'google_accounts.json'), JSON.stringify({ active: 'user@example.com' }))
+      const geminiOauth = await detectAcpPresetAuth('gemini', {
+        env: { HOME: homeDir },
+        deps: { platform: 'darwin', checkKeychain: async () => 'not_found' },
+      })
+      assert.equal(geminiOauth.authenticated, true)
+
+      const claudeCliReady = await detectAcpPresetAuth('claude-code', {
+        env: { HOME: homeDir },
+        nativePath: join(binDir, 'claude'),
+        deps: {
+          platform: 'darwin',
+          checkKeychain: async () => 'not_found',
+          runCommand: async () => ({ code: 0, stdout: JSON.stringify({ loggedIn: true }) }),
+        },
+      })
+      assert.equal(claudeCliReady.authenticated, true)
+
+      const claudeSettingsReady = await detectAcpPresetAuth('claude-code', {
+        env: { HOME: homeDir },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(claudeSettingsReady.authenticated, false)
+      await writeFile(
+        join(homeDir, '.claude', 'settings.json'),
+        JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: fakeSecret } }),
+      )
+      const claudeSettingsToken = await detectAcpPresetAuth('claude-code', {
+        env: { HOME: homeDir },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(claudeSettingsToken.authenticated, true)
+      assert.equal(JSON.stringify(claudeSettingsToken).includes(fakeSecret), false)
+
+      // Cursor fallback when keychain returns unknown on darwin or on linux
+      const cursorLinux = await detectAcpPresetAuth('cursor', {
+        env: { HOME: homeDir },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(cursorLinux.authenticated, true)
+
+      // OpenCode auth.json detection
+      const openCodeMissing = await detectAcpPresetAuth('opencode', {
+        env: { HOME: homeDir, XDG_DATA_HOME: xdgData },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(openCodeMissing.authenticated, false)
+      await writeFile(
+        join(xdgData, 'opencode', 'auth.json'),
+        JSON.stringify({ openai: { type: 'api', key: fakeSecret } }),
+      )
+      const openCodeReady = await detectAcpPresetAuth('opencode', {
+        env: { HOME: homeDir, XDG_DATA_HOME: xdgData },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(openCodeReady.authenticated, true)
+      assert.equal(JSON.stringify(openCodeReady).includes(fakeSecret), false)
+
+      // Unknown preset is conservatively treated as ready when installed
+      const unknown = await detectAcpPresetAuth('custom-unknown-cli', {
+        env: { HOME: homeDir },
+        deps: { platform: 'linux' },
+      })
+      assert.equal(unknown.authenticated, true)
+      assert.equal(unknown.reason, 'unknown_preset')
+      assert.equal(resolveAcpPresetStatus(false, true), 'not_installed')
+      assert.equal(resolveAcpPresetStatus(true, false), 'unauthenticated')
+      assert.equal(resolveAcpPresetStatus(true, true), 'ready')
+
+      // Fault tolerance: throwing keychain / rejecting runCommand never throw from listAcpPresetsWithAvailability
+      const resilient = await listAcpPresetsWithAvailability(
+        { PATH: binDir, HOME: homeDir, XDG_DATA_HOME: xdgData },
+        {
+          authProbeDeps: {
+            platform: 'darwin',
+            checkKeychain: async () => {
+              throw new Error('keychain unavailable')
+            },
+            runCommand: async () => {
+              throw new Error('timeout')
+            },
+          },
+        },
+      )
+      assert.equal(resilient.length, ACP_PRESETS.length)
+      assert.equal(resilient.find((p) => p.id === 'agy')?.status, 'unauthenticated')
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
     }
   })
 

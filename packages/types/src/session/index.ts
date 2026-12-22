@@ -340,6 +340,8 @@ export function isAgentStateActive(state: HostAgentState | AgentActivityState | 
   return state === 'working' || state === 'waiting'
 }
 
+export type AcpPresetAuthStatus = 'ready' | 'unauthenticated' | 'not_installed'
+
 export interface SessionAcpConfig {
   /** 预设 id（如 'agy' | 'claude-code' | 'codex' | 'opencode' | 'gemini' | 'custom'） */
   preset?: string

@@ -1,8 +1,13 @@
+import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
-import { formatAcpCommandLine, type SessionAcpConfig } from '@biu/types/session'
+import {
+  formatAcpCommandLine,
+  type AcpPresetAuthStatus,
+  type SessionAcpConfig,
+} from '@biu/types/session'
 
 export interface AcpPresetDef {
   id: string
@@ -29,10 +34,37 @@ export interface AcpPresetStatus {
   note: string
   commandLine: string
   available: boolean
+  installed: boolean
+  authenticated: boolean
+  status: AcpPresetAuthStatus
+  authStatus: AcpPresetAuthStatus
   installedNative: boolean
   viaNpx: boolean
   installCommand?: string
   resolvedPath?: string
+}
+
+export type KeychainLookupResult = 'found' | 'not_found' | 'unknown'
+
+export interface AcpAuthProbeDeps {
+  platform?: NodeJS.Platform
+  checkKeychain?: (service: string, account?: string) => Promise<KeychainLookupResult>
+  runCommand?: (
+    command: string,
+    args: readonly string[],
+    env: NodeJS.ProcessEnv,
+    timeoutMs: number,
+  ) => Promise<{ code: number | null; stdout: string } | null>
+}
+
+export interface AcpAuthProbeResult {
+  authenticated: boolean
+  /** 静态诊断标签（不含任何密钥/token/路径敏感内容） */
+  reason: string
+}
+
+export interface ListAcpPresetsOptions {
+  authProbeDeps?: AcpAuthProbeDeps
 }
 
 export const ACP_PRESETS: readonly AcpPresetDef[] = [
@@ -216,12 +248,380 @@ export async function resolveAcpBinaryPath(
   return undefined
 }
 
+const AUTH_COMMAND_TIMEOUT_MS = 2_000
+const AUTH_KEYCHAIN_TIMEOUT_MS = 1_500
+const AUTH_STDOUT_MAX_BYTES = 64 * 1024
+
+const AUTH_PRESENCE_CACHE_ENV_KEYS = [
+  'HOME',
+  'USERPROFILE',
+  'GEMINI_CLI_HOME',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
+] as const
+
+const AUTH_SECRET_CACHE_ENV_KEYS = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'OPENAI_API_KEY',
+  'CODEX_API_KEY',
+  'CURSOR_API_KEY',
+  'CURSOR_AUTH_TOKEN',
+  'AGY_API_KEY',
+  'ANTIGRAVITY_API_KEY',
+  'OPENCODE_API_KEY',
+] as const
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function hasAnyEnv(env: NodeJS.ProcessEnv, keys: readonly string[]): boolean {
+  return keys.some((key) => isNonEmptyString(env[key]))
+}
+
+function resolveEnvHome(env: NodeJS.ProcessEnv): string {
+  const fromEnv = env.HOME?.trim() || env.USERPROFILE?.trim()
+  return fromEnv || homedir()
+}
+
+async function readJsonObject(filePath: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+function runAuthCommandDefault(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<{ code: number | null; stdout: string } | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    let stdout = ''
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let child: ReturnType<typeof spawn> | null = null
+    const finish = (result: { code: number | null; stdout: string } | null) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(result)
+    }
+
+    try {
+      child = spawn(command, [...args], {
+        env,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      })
+    } catch {
+      finish(null)
+      return
+    }
+
+    timer = setTimeout(() => {
+      try {
+        child?.kill('SIGKILL')
+      } catch {
+        /* ignore kill errors */
+      }
+      finish(null)
+    }, timeoutMs)
+    timer.unref?.()
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (stdout.length >= AUTH_STDOUT_MAX_BYTES) return
+      stdout += chunk.toString('utf8').slice(0, AUTH_STDOUT_MAX_BYTES - stdout.length)
+    })
+    child.on('error', () => finish(null))
+    child.on('close', (code) => finish({ code, stdout }))
+  })
+}
+
+async function checkMacKeychainDefault(
+  service: string,
+  account?: string,
+  env: NodeJS.ProcessEnv = buildAcpProcessEnv(),
+): Promise<KeychainLookupResult> {
+  // Never pass `-w`: only check metadata existence so keychain secrets never enter process memory.
+  const args = ['find-generic-password', '-s', service, ...(account ? ['-a', account] : [])]
+  const res = await runAuthCommandDefault('security', args, env, AUTH_KEYCHAIN_TIMEOUT_MS)
+  if (!res) return 'unknown'
+  if (res.code === 0) return 'found'
+  if (res.code === 44) return 'not_found'
+  return 'unknown'
+}
+
+function hasObjectNonEmptyString(obj: Record<string, unknown> | null, keys: readonly string[]): boolean {
+  if (!obj) return false
+  return keys.some((key) => isNonEmptyString(obj[key]))
+}
+
+function hasOpenCodeAuthEntry(obj: Record<string, unknown> | null): boolean {
+  if (!obj) return false
+  for (const val of Object.values(obj)) {
+    if (isNonEmptyString(val)) return true
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      if (hasObjectNonEmptyString(val as Record<string, unknown>, ['key', 'access', 'refresh', 'token', 'apiKey', 'api_key'])) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function hasCursorAuthInfo(obj: Record<string, unknown> | null): boolean {
+  const authInfo = obj?.authInfo
+  if (!authInfo || typeof authInfo !== 'object' || Array.isArray(authInfo)) return false
+  const info = authInfo as Record<string, unknown>
+  return (
+    isNonEmptyString(info.authId) ||
+    isNonEmptyString(info.email) ||
+    (typeof info.userId === 'number' && Number.isFinite(info.userId) && info.userId > 0) ||
+    isNonEmptyString(info.userId)
+  )
+}
+
+export function resolveAcpPresetStatus(installed: boolean, authenticated: boolean): AcpPresetAuthStatus {
+  if (!installed) return 'not_installed'
+  return authenticated ? 'ready' : 'unauthenticated'
+}
+
+/**
+ * 探测已安装 CLI 的登录态（仅返回布尔结果与静态原因码，严禁读取或返回任何密钥/token 明文）。
+ * 未知 preset 采用保守策略返回 authenticated: true，避免将未知自定义命令误标为「未登录」。
+ */
+export async function detectAcpPresetAuth(
+  presetId: string,
+  opts: {
+    env?: NodeJS.ProcessEnv
+    nativePath?: string
+    deps?: AcpAuthProbeDeps
+  } = {},
+): Promise<AcpAuthProbeResult> {
+  const env = opts.env ?? buildAcpProcessEnv()
+  const platform = opts.deps?.platform ?? process.platform
+  const home = resolveEnvHome(env)
+  const checkKeychain =
+    opts.deps?.checkKeychain ??
+    ((service: string, account?: string) => checkMacKeychainDefault(service, account, env))
+  const runCommand = opts.deps?.runCommand ?? runAuthCommandDefault
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || join(home, '.config')
+  const xdgData = env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share')
+  const id = presetId.trim().toLowerCase()
+
+  try {
+    if (id === 'gemini') {
+      if (hasAnyEnv(env, ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS'])) {
+        return { authenticated: true, reason: 'env' }
+      }
+      const geminiDirs = [...new Set([
+        ...(env.GEMINI_CLI_HOME?.trim() ? [join(env.GEMINI_CLI_HOME.trim(), '.gemini')] : []),
+        join(home, '.gemini'),
+      ])]
+      for (const dir of geminiDirs) {
+        const settings = await readJsonObject(join(dir, 'settings.json'))
+        const security = settings?.security as Record<string, unknown> | undefined
+        const auth = security?.auth as Record<string, unknown> | undefined
+        if (auth?.selectedType === 'gemini-api-key') {
+          return { authenticated: false, reason: 'missing_api_key' }
+        }
+        const oauthCreds = await readJsonObject(join(dir, 'oauth_creds.json'))
+        if (hasObjectNonEmptyString(oauthCreds, ['access_token', 'refresh_token'])) {
+          return { authenticated: true, reason: 'oauth_creds' }
+        }
+        const accounts = await readJsonObject(join(dir, 'google_accounts.json'))
+        if (isNonEmptyString(accounts?.active)) {
+          return { authenticated: true, reason: 'google_account' }
+        }
+      }
+      if (platform === 'darwin') {
+        // NOTE: Keychain service "gemini" with account "antigravity" belongs to agy, NOT Gemini CLI.
+        const kc = await checkKeychain('gemini-cli-oauth')
+        if (kc === 'found') return { authenticated: true, reason: 'keychain' }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    if (id === 'claude-code') {
+      if (
+        hasAnyEnv(env, [
+          'ANTHROPIC_API_KEY',
+          'ANTHROPIC_AUTH_TOKEN',
+          'CLAUDE_CODE_OAUTH_TOKEN',
+          'CLAUDE_CODE_USE_BEDROCK',
+          'CLAUDE_CODE_USE_VERTEX',
+        ])
+      ) {
+        return { authenticated: true, reason: 'env' }
+      }
+      const claudeDir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude')
+      for (const credFile of [join(claudeDir, '.credentials.json'), join(claudeDir, 'credentials.json')]) {
+        const creds = await readJsonObject(credFile)
+        const oauth = creds?.claudeAiOauth as Record<string, unknown> | undefined
+        if (
+          hasObjectNonEmptyString(oauth ?? null, ['accessToken', 'refreshToken']) ||
+          hasObjectNonEmptyString(creds, ['accessToken', 'access_token', 'refreshToken', 'apiKey'])
+        ) {
+          return { authenticated: true, reason: 'credentials_file' }
+        }
+      }
+      const settings = await readJsonObject(join(claudeDir, 'settings.json'))
+      if (isNonEmptyString(settings?.apiKeyHelper)) {
+        return { authenticated: true, reason: 'api_key_helper' }
+      }
+      const settingsEnv = settings?.env
+      if (settingsEnv && typeof settingsEnv === 'object' && !Array.isArray(settingsEnv)) {
+        if (
+          hasObjectNonEmptyString(settingsEnv as Record<string, unknown>, [
+            'ANTHROPIC_API_KEY',
+            'ANTHROPIC_AUTH_TOKEN',
+            'CLAUDE_CODE_OAUTH_TOKEN',
+            'CLAUDE_CODE_USE_BEDROCK',
+            'CLAUDE_CODE_USE_VERTEX',
+          ])
+        ) {
+          return { authenticated: true, reason: 'settings_env' }
+        }
+      }
+      const claudeJson = await readJsonObject(join(home, '.claude.json'))
+      const oauthAccount = claudeJson?.oauthAccount
+      if (oauthAccount && typeof oauthAccount === 'object' && !Array.isArray(oauthAccount)) {
+        if (hasObjectNonEmptyString(oauthAccount as Record<string, unknown>, ['emailAddress', 'accountUuid', 'organizationUuid'])) {
+          return { authenticated: true, reason: 'oauth_account' }
+        }
+      }
+      if (platform === 'darwin') {
+        const kc = await checkKeychain('Claude Code-credentials')
+        if (kc === 'found') return { authenticated: true, reason: 'keychain' }
+      }
+      if (opts.nativePath) {
+        const res = await runCommand(opts.nativePath, ['auth', 'status'], env, AUTH_COMMAND_TIMEOUT_MS)
+        if (res?.stdout) {
+          try {
+            const parsed = JSON.parse(res.stdout) as { loggedIn?: unknown }
+            if (typeof parsed.loggedIn === 'boolean') {
+              return { authenticated: parsed.loggedIn, reason: 'cli_status' }
+            }
+          } catch {
+            /* ignore unparseable stdout */
+          }
+        }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    if (id === 'codex') {
+      if (hasAnyEnv(env, ['OPENAI_API_KEY', 'CODEX_API_KEY'])) {
+        return { authenticated: true, reason: 'env' }
+      }
+      const codexDir = env.CODEX_HOME?.trim() || join(home, '.codex')
+      const auth = await readJsonObject(join(codexDir, 'auth.json'))
+      if (isNonEmptyString(auth?.OPENAI_API_KEY)) {
+        return { authenticated: true, reason: 'auth_file_key' }
+      }
+      const tokens = auth?.tokens
+      if (tokens && typeof tokens === 'object' && !Array.isArray(tokens)) {
+        if (hasObjectNonEmptyString(tokens as Record<string, unknown>, ['access_token', 'refresh_token', 'id_token'])) {
+          return { authenticated: true, reason: 'auth_file_tokens' }
+        }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    if (id === 'cursor') {
+      if (hasAnyEnv(env, ['CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN'])) {
+        return { authenticated: true, reason: 'env' }
+      }
+      for (const authPath of [join(home, '.cursor', 'auth.json'), join(xdgConfig, 'cursor', 'auth.json')]) {
+        const auth = await readJsonObject(authPath)
+        if (hasObjectNonEmptyString(auth, ['accessToken', 'access_token', 'refreshToken', 'refresh_token', 'apiKey'])) {
+          return { authenticated: true, reason: 'auth_file' }
+        }
+      }
+      if (platform === 'darwin') {
+        const kc = await checkKeychain('cursor-access-token')
+        if (kc === 'found') return { authenticated: true, reason: 'keychain' }
+        if (kc === 'not_found') return { authenticated: false, reason: 'keychain_not_found' }
+      }
+      const cliConfig = await readJsonObject(join(home, '.cursor', 'cli-config.json'))
+      if (hasCursorAuthInfo(cliConfig)) {
+        return { authenticated: true, reason: 'cli_config' }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    if (id === 'agy') {
+      if (hasAnyEnv(env, ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY'])) {
+        return { authenticated: true, reason: 'env' }
+      }
+      for (const authPath of [
+        join(home, '.gemini', 'antigravity-cli', 'auth.json'),
+        join(home, '.gemini', 'antigravity-cli', 'credentials.json'),
+        join(home, '.gemini', 'antigravity', 'auth.json'),
+        join(home, '.gemini', 'antigravity', 'credentials.json'),
+      ]) {
+        const auth = await readJsonObject(authPath)
+        if (hasObjectNonEmptyString(auth, ['access_token', 'accessToken', 'refresh_token', 'refreshToken', 'api_key', 'apiKey', 'token'])) {
+          return { authenticated: true, reason: 'auth_file' }
+        }
+      }
+      if (platform === 'darwin') {
+        // NOTE: Do NOT invoke `agy login --status` because it may block/timeout on network checks.
+        const kc = await checkKeychain('gemini', 'antigravity')
+        if (kc === 'found') return { authenticated: true, reason: 'keychain' }
+        if (kc === 'not_found') return { authenticated: false, reason: 'keychain_not_found' }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    if (id === 'opencode') {
+      if (hasAnyEnv(env, ['OPENCODE_API_KEY'])) {
+        return { authenticated: true, reason: 'env' }
+      }
+      for (const authPath of [join(xdgData, 'opencode', 'auth.json'), join(xdgConfig, 'opencode', 'auth.json')]) {
+        const auth = await readJsonObject(authPath)
+        if (hasOpenCodeAuthEntry(auth)) {
+          return { authenticated: true, reason: 'auth_file' }
+        }
+      }
+      return { authenticated: false, reason: 'missing_credentials' }
+    }
+
+    // Unknown preset command: conservatively avoid falsely labeling it as unauthenticated.
+    return { authenticated: true, reason: 'unknown_preset' }
+  } catch {
+    return { authenticated: false, reason: 'probe_error' }
+  }
+}
+
 const PRESET_AVAILABILITY_CACHE_TTL_MS = 20_000
 const availabilityCache = new Map<string, { expiresAt: number; presets: AcpPresetStatus[] }>()
 const inflightAvailability = new Map<string, Promise<AcpPresetStatus[]>>()
 
 function clonePresetStatuses(list: readonly AcpPresetStatus[]): AcpPresetStatus[] {
   return list.map((item) => ({ ...item, args: [...item.args] }))
+}
+
+function buildAvailabilityCacheKey(env: NodeJS.ProcessEnv): string {
+  // Include only directory paths and secret presence bits (never raw secret values).
+  const dirParts = AUTH_PRESENCE_CACHE_ENV_KEYS.map((key) => String(env[key] ?? ''))
+  const presenceBits = AUTH_SECRET_CACHE_ENV_KEYS.map((key) => (isNonEmptyString(env[key]) ? '1' : '0')).join('')
+  return `${process.platform}\0${String(env.PATH ?? '')}\0${dirParts.join('\0')}\0${presenceBits}`
 }
 
 export function resetAcpPresetsCache(): void {
@@ -231,17 +631,21 @@ export function resetAcpPresetsCache(): void {
 
 export async function listAcpPresetsWithAvailability(
   baseEnv: NodeJS.ProcessEnv = process.env,
+  options?: ListAcpPresetsOptions,
 ): Promise<AcpPresetStatus[]> {
   const env = buildAcpProcessEnv(undefined, baseEnv)
-  const cacheKey = `${process.platform}\0${String(env.PATH ?? '')}`
-  const now = Date.now()
-  const cached = availabilityCache.get(cacheKey)
-  if (cached && cached.expiresAt > now) {
-    return clonePresetStatuses(cached.presets)
-  }
-  const inflight = inflightAvailability.get(cacheKey)
-  if (inflight) {
-    return clonePresetStatuses(await inflight)
+  const useCache = !options?.authProbeDeps
+  const cacheKey = buildAvailabilityCacheKey(env)
+  if (useCache) {
+    const now = Date.now()
+    const cached = availabilityCache.get(cacheKey)
+    if (cached && cached.expiresAt > now) {
+      return clonePresetStatuses(cached.presets)
+    }
+    const inflight = inflightAvailability.get(cacheKey)
+    if (inflight) {
+      return clonePresetStatuses(await inflight)
+    }
   }
 
   const scan = (async (): Promise<AcpPresetStatus[]> => {
@@ -292,7 +696,22 @@ export async function listAcpPresetsWithAvailability(
         }
 
         const installedNative = Boolean(nativePath)
+        const installed = installedNative
         const available = Boolean(resolvedPath)
+        let authenticated = false
+        if (installed) {
+          try {
+            const auth = await detectAcpPresetAuth(preset.id, {
+              env,
+              nativePath,
+              deps: options?.authProbeDeps,
+            })
+            authenticated = auth.authenticated
+          } catch {
+            authenticated = false
+          }
+        }
+        const status = resolveAcpPresetStatus(installed, authenticated)
         return {
           id: preset.id,
           label: preset.label,
@@ -302,6 +721,10 @@ export async function listAcpPresetsWithAvailability(
           note: preset.note,
           commandLine: formatAcpCommandLine({ command, args }),
           available,
+          installed,
+          authenticated,
+          status,
+          authStatus: status,
           installedNative,
           viaNpx,
           ...(preset.installCommand ? { installCommand: preset.installCommand } : {}),
@@ -309,17 +732,21 @@ export async function listAcpPresetsWithAvailability(
         }
       }),
     )
-    availabilityCache.set(cacheKey, {
-      expiresAt: Date.now() + PRESET_AVAILABILITY_CACHE_TTL_MS,
-      presets: list,
-    })
+    if (useCache) {
+      availabilityCache.set(cacheKey, {
+        expiresAt: Date.now() + PRESET_AVAILABILITY_CACHE_TTL_MS,
+        presets: list,
+      })
+    }
     return list
   })().finally(() => {
-    if (inflightAvailability.get(cacheKey) === scan) {
+    if (useCache && inflightAvailability.get(cacheKey) === scan) {
       inflightAvailability.delete(cacheKey)
     }
   })
 
-  inflightAvailability.set(cacheKey, scan)
+  if (useCache) {
+    inflightAvailability.set(cacheKey, scan)
+  }
   return clonePresetStatuses(await scan)
 }

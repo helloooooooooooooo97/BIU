@@ -71,6 +71,10 @@ interface AcpPresetOption {
   commandLine: string
   note: string
   available: boolean
+  installed?: boolean
+  authenticated?: boolean
+  status?: 'ready' | 'unauthenticated' | 'not_installed'
+  authStatus?: 'ready' | 'unauthenticated' | 'not_installed'
   installedNative?: boolean
   viaNpx?: boolean
   installCommand?: string
@@ -761,11 +765,13 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                     <span>{preset.label}</span>
                                     <span
                                       className={`inline-block size-1.5 rounded-full ${
-                                        preset.installedNative
-                                          ? 'bg-emerald-500'
-                                          : preset.available
-                                            ? 'bg-blue-500'
-                                            : 'bg-zinc-400'
+                                        (preset.status ?? preset.authStatus) === 'unauthenticated'
+                                          ? 'bg-amber-500'
+                                          : preset.installedNative
+                                            ? 'bg-emerald-500'
+                                            : preset.available
+                                              ? 'bg-blue-500'
+                                              : 'bg-zinc-400'
                                       }`}
                                     />
                                   </button>

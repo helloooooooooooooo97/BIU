@@ -183,6 +183,7 @@ export const enUS = {
   'modelMenu.acpSearchModel': 'Search CLI models',
   'modelMenu.acpDefaultHint': 'New agents inherit this CLI & model',
   'modelMenu.acpReady': 'Ready',
+  'modelMenu.acpUnauthenticated': 'Not signed in',
   'modelMenu.acpNotInstalled': 'Not installed',
   'modelMenu.acpInstallTitle': 'Install {name} in terminal first',
   'modelMenu.acpInstallInTerminal': 'Install in Terminal',

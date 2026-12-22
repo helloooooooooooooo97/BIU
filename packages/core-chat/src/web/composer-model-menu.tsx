@@ -23,7 +23,7 @@ import {
   type ModelModeValues,
 } from '../shared/model-catalog.ts'
 import { useLocale, useT } from '@biu/public-i18n/react'
-import type { SessionAcpConfig } from '@biu/types/session'
+import type { AcpPresetAuthStatus, SessionAcpConfig } from '@biu/types/session'
 import type { ApprovalMode } from '@biu/web-session-view'
 import { copyText } from './copy-text.ts'
 import { choiceKnob, knobValue, modelKnobs, modelModeSuffix, patchKnob } from './model-mode.tsx'
@@ -81,15 +81,34 @@ export function biuCliCommand(agentId?: string | null): string {
 }
 
 function isPresetInstalled(preset: ComposerAcpPreset): boolean {
+  if (typeof preset.installed === 'boolean') return preset.installed
   return preset.installedNative ?? (preset.available && !preset.viaNpx)
 }
 
-function canRunViaNpx(preset: ComposerAcpPreset): boolean {
-  return !isPresetInstalled(preset) && Boolean(preset.available && preset.viaNpx)
+export function resolvePresetAuthStatus(preset: ComposerAcpPreset): AcpPresetAuthStatus {
+  const explicit = preset.status ?? preset.authStatus
+  if (explicit === 'ready' || explicit === 'unauthenticated' || explicit === 'not_installed') {
+    return explicit
+  }
+  if (!isPresetInstalled(preset)) return 'not_installed'
+  if (preset.authenticated === false) return 'unauthenticated'
+  return 'ready'
 }
 
-function acpDotClass(preset: ComposerAcpPreset): string {
-  return isPresetInstalled(preset) ? 'is-ready' : 'is-missing'
+function canRunViaNpx(preset: ComposerAcpPreset): boolean {
+  return resolvePresetAuthStatus(preset) === 'not_installed' && Boolean(preset.available && preset.viaNpx)
+}
+
+function acpDotClass(status: AcpPresetAuthStatus): string {
+  if (status === 'ready') return 'is-ready'
+  if (status === 'unauthenticated') return 'is-unauthenticated'
+  return 'is-missing'
+}
+
+function acpStatusSortRank(status: AcpPresetAuthStatus): number {
+  if (status === 'ready') return 2
+  if (status === 'unauthenticated') return 1
+  return 0
 }
 
 export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelOption>(props: {
@@ -240,7 +259,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
 
   const sortedAcpPresets = useMemo(() => {
     if (acpPresets.length <= 1) return acpPresets
-    return [...acpPresets].sort((a, b) => Number(isPresetInstalled(b)) - Number(isPresetInstalled(a)))
+    return [...acpPresets].sort(
+      (a, b) => acpStatusSortRank(resolvePresetAuthStatus(b)) - acpStatusSortRank(resolvePresetAuthStatus(a)),
+    )
   }, [acpPresets])
 
   const grouped = useMemo(() => {
@@ -304,7 +325,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
 
   function handlePresetClick(preset: ComposerAcpPreset) {
     if (!onSelectAcp) return
-    if (!isPresetInstalled(preset) && preset.installCommand) {
+    if (resolvePresetAuthStatus(preset) === 'not_installed' && preset.installCommand) {
       setInstallHint((prev) => (prev?.id === preset.id ? null : preset))
       return
     }
@@ -371,13 +392,20 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ? activeAcp.preset === preset.id
         : activeAcp?.command === preset.command &&
           JSON.stringify(activeAcp?.args ?? []) === JSON.stringify(preset.args ?? []))
-    const installed = isPresetInstalled(preset)
+    const status = resolvePresetAuthStatus(preset)
+    const installed = status !== 'not_installed'
     const hintOpen = installHint?.id === preset.id
-    const statusText = installed ? t('modelMenu.acpReady') : t('modelMenu.acpNotInstalled')
+    const statusText =
+      status === 'ready'
+        ? t('modelMenu.acpReady')
+        : status === 'unauthenticated'
+          ? t('modelMenu.acpUnauthenticated')
+          : t('modelMenu.acpNotInstalled')
     const itemClass = [
       'composer-model-item',
       active ? 'is-active' : '',
       !installed && !active ? 'is-uninstalled' : '',
+      status === 'unauthenticated' ? 'is-unauthenticated' : '',
       hintOpen ? 'is-hint-open' : '',
     ]
       .filter(Boolean)
@@ -391,14 +419,15 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         disabled={disabled}
         title={preset.note}
         data-testid={`${testIdPrefix}-${preset.id}`}
+        data-status={status}
         className={itemClass}
         onClick={() => handlePresetClick(preset)}
       >
         <AcpCliIcon preset={preset.id} command={preset.command} size={15} />
         <span className="composer-model-item-main">
           <span className="composer-model-item-label">{preset.label}</span>
-          <span className="composer-model-item-tag inline-flex items-center gap-1">
-            <span className={`composer-acp-dot ${acpDotClass(preset)}`} aria-hidden />
+          <span className={`composer-model-item-tag inline-flex items-center gap-1${status === 'unauthenticated' ? ' is-unauthenticated' : ''}`}>
+            <span className={`composer-acp-dot ${acpDotClass(status)}`} aria-hidden />
             <span>{statusText}</span>
           </span>
         </span>

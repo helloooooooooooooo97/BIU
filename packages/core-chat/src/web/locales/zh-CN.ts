@@ -183,6 +183,7 @@ export const zhCN = {
   'modelMenu.acpSearchModel': '搜索子模型',
   'modelMenu.acpDefaultHint': '新代理默认沿用当前 CLI 和模型',
   'modelMenu.acpReady': '已就绪',
+  'modelMenu.acpUnauthenticated': '未登录',
   'modelMenu.acpNotInstalled': '未安装',
   'modelMenu.acpInstallTitle': '先在终端安装 {name}',
   'modelMenu.acpInstallInTerminal': '在终端中安装',
