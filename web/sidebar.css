@@ -789,31 +789,7 @@ html.dark .fsdb-views {
   padding-left: 22px;
 }
 
-/* 代理项目树（3 层 / 4 层按需共存）：收紧至每层 9px，配合淡灰极细左侧引导竖线，防止 240px 侧栏第 4 层被挤爆；右侧计数与引擎图标严格保持原列对齐 */
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner {
-  position: relative;
-}
-
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-open > .sidebar-fold-inner::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  bottom: 4px;
-  left: 15px;
-  width: 1px;
-  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
-  pointer-events: none;
-  z-index: 2;
-}
-
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-2.is-open > .sidebar-fold-inner::before {
-  left: 24px;
-}
-
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3.is-open > .sidebar-fold-inner::before {
-  left: 33px;
-}
-
+/* 代理项目树（3 层 / 4 层按需共存）：收紧至每层 9px，防止 240px 侧栏第 4 层被挤爆；右侧计数与引擎图标严格保持原列对齐 */
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-1 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
   padding-left: 9px;
@@ -826,10 +802,6 @@ html.dark .fsdb-views {
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
   padding-left: 27px;
-}
-
-.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner::before {
-  display: none;
 }
 
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
