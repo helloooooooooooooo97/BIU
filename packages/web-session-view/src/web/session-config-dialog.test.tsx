@@ -323,4 +323,73 @@ describe('SessionConfigDialog polling visibility', () => {
       globalThis.fetch = prevFetch
     }
   })
+
+  it('targets the explicit agentId prop instead of the active session when configured from another row', async () => {
+    const prevFetch = globalThis.fetch
+    const requestedUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url === '/api/agents/s-other/inspector') {
+        return new Response(
+          JSON.stringify({
+            agentId: 's-other',
+            title: 'Other Agent',
+            config: { title: 'Other Agent' },
+            agentMode: 'standard',
+            extraTools: [],
+            tools: [],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/agents/s-active/inspector') {
+        return new Response(
+          JSON.stringify({
+            agentId: 's-active',
+            title: 'Active Agent',
+            config: { title: 'Active Agent' },
+            agentMode: 'standard',
+            extraTools: [],
+            tools: [],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/db/tags') {
+        return new Response(JSON.stringify({ tags: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    const ctx = new Context()
+    const fiber = await ctx.plugin(sessionView)
+    const view = ctx.sessionView as SessionViewService
+    view.ingest('s-active', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+    const useSessionView = bindSessionView(view)
+
+    try {
+      await act(async () => {
+        render(
+          <SessionConfigDialog
+            open
+            agentId="s-other"
+            onClose={() => undefined}
+            useSessionView={useSessionView}
+            sessionView={view}
+          />,
+        )
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      assert.equal(requestedUrls.includes('/api/agents/s-other/inspector'), true)
+      assert.equal(requestedUrls.includes('/api/agents/s-active/inspector'), false)
+      assert.equal((screen.getByTestId('config-session-title') as HTMLInputElement).value, 'Other Agent')
+      assert.equal(view.get().agentId, 's-active')
+    } finally {
+      await fiber.dispose()
+      globalThis.fetch = prevFetch
+    }
+  })
 })

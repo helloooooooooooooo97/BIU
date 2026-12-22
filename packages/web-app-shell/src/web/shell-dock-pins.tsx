@@ -294,6 +294,7 @@ export const ShellSessionConfigModal = memo(function ShellSessionConfigModal({
       onClose={onClose}
       useSessionView={useSessionView}
       sessionView={sessionView}
+      agentId={agentId}
       capabilitiesSection={
         agentId ? (
           <AgentCapabilitiesPanel
