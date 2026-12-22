@@ -11,6 +11,7 @@ import {
   formatAgentActivitySummary,
   getAgentStatus,
   getAgentStatusesSnapshot,
+  isCancelledTurnEndReason,
   isErrorTurnEndReason,
   readAgentReviewedAt,
   writeAgentReviewedAt,
@@ -41,27 +42,50 @@ function hostSnap(
   }
 }
 
-test('isErrorTurnEndReason distinguishes error/cancelled endings from normal completions', () => {
+test('isErrorTurnEndReason distinguishes real errors from normal completions and user cancellations', () => {
   for (const reason of [
     'error',
     'ERROR',
     'llm-error',
     'failed',
-    'cancelled',
-    'canceled',
-    'aborted',
     'rate_limit',
     'rate-limit',
     'interrupted',
+    'timeout',
     'max-steps',
+    'max_steps',
     'tool-loop-detected',
     'host-restart',
   ]) {
     assert.equal(isErrorTurnEndReason(reason), true, `expected ${reason} to be treated as error`)
+    assert.equal(isCancelledTurnEndReason(reason), false, `expected ${reason} to NOT be treated as cancelled`)
+  }
+
+  for (const reason of ['cancelled', 'CANCELLED', 'canceled', 'aborted', 'user_cancelled', 'user-cancelled']) {
+    assert.equal(isCancelledTurnEndReason(reason), true, `expected ${reason} to be treated as cancelled`)
+    assert.equal(isErrorTurnEndReason(reason), false, `expected ${reason} to NOT be treated as error`)
   }
 
   for (const reason of ['complete', 'COMPLETE', 'end_turn', 'done', 'empty', 'stop', '', undefined, null]) {
     assert.equal(isErrorTurnEndReason(reason), false, `expected ${String(reason)} to NOT be treated as error`)
+    assert.equal(isCancelledTurnEndReason(reason), false, `expected ${String(reason)} to NOT be treated as cancelled`)
+  }
+})
+
+test('cancelled/aborted idle snapshots stay calm idle instead of error red or review green', () => {
+  for (const reason of ['cancelled', 'aborted', 'user_cancelled']) {
+    const id = `a-cancel-${reason}`
+    applyHostAgentState(
+      hostSnap(id, {
+        revision: 2,
+        state: 'idle',
+        lastCompletedRevision: 2,
+        lastTurnEndedAt: 123456,
+        lastTurnEndReason: reason,
+      }),
+    )
+    assert.equal(getAgentStatus(id)?.state, 'idle', `expected ${reason} to stay idle`)
+    assert.equal(getAgentStatus(id)?.summary, undefined)
   }
 })
 

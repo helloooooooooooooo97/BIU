@@ -12,6 +12,7 @@
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import {
   isAgentStateActive,
+  isCancelledTurnEndReason,
   isErrorTurnEndReason,
   type AgentActivityState,
   type AgentEngineSpec,
@@ -31,6 +32,7 @@ import { callApiResult } from './typed-api.ts'
 
 export {
   isAgentStateActive,
+  isCancelledTurnEndReason,
   isErrorTurnEndReason,
   type AgentActivityState,
   type AgentEngineSpec,
@@ -391,7 +393,7 @@ function isHostErrorReviewed(host: HostAgentStateSnapshot, reviewed: ReviewedWat
 
 function hasHostUnreadReview(host: HostAgentStateSnapshot, reviewed: ReviewedWatermark | undefined): boolean {
   if (host.state !== 'idle') return false
-  if (isErrorTurnEndReason(host.lastTurnEndReason)) return false
+  if (isErrorTurnEndReason(host.lastTurnEndReason) || isCancelledTurnEndReason(host.lastTurnEndReason)) return false
   const completedRev =
     typeof host.lastCompletedRevision === 'number' && host.lastCompletedRevision > 0
       ? host.lastCompletedRevision
@@ -539,7 +541,13 @@ function maybeAutoSuppressFocusedReview(
   visible: boolean,
 ): void {
   if (!visible || !activeAgentId || host.agentId !== activeAgentId) return
-  if (host.state !== 'idle' || isErrorTurnEndReason(host.lastTurnEndReason)) return
+  if (
+    host.state !== 'idle' ||
+    isErrorTurnEndReason(host.lastTurnEndReason) ||
+    isCancelledTurnEndReason(host.lastTurnEndReason)
+  ) {
+    return
+  }
   const completedRev = host.lastCompletedRevision ?? 0
   const endedAt = host.lastTurnEndedAt ?? 0
   if (!completedRev && !endedAt) return

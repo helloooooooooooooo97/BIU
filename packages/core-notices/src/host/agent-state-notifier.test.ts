@@ -339,3 +339,81 @@ test('cleans up tracked agent on session/deleted and stops notifying after dispo
     await h.close()
   }
 })
+
+test('suppresses notices and toasts when a turn ends due to user cancellation or abort', async () => {
+  const h = createHarness()
+  h.titles.set('agent-cancel', '取消测试代理')
+  try {
+    const svc = await h.start()
+
+    await runWithAccount('acct-alice', () =>
+      runWithRequestWorkspace('ws-1', async () => {
+        // 1. working -> idle with cancelled after >=10s must NOT emit complete notice/toast
+        h.emitState({ agentId: 'agent-cancel', revision: 2, state: 'working', updatedAt: 1_000 })
+        h.emitState({
+          agentId: 'agent-cancel',
+          revision: 3,
+          state: 'idle',
+          lastTurnEndedAt: 25_000,
+          lastTurnEndReason: 'cancelled',
+          lastCompletedRevision: 3,
+          updatedAt: 25_000,
+        })
+        await flushAsync()
+
+        // 2. working -> idle with aborted after >=10s must NOT emit complete notice/toast
+        h.emitState({ agentId: 'agent-cancel', revision: 4, state: 'working', updatedAt: 30_000 })
+        h.emitState({
+          agentId: 'agent-cancel',
+          revision: 5,
+          state: 'idle',
+          lastTurnEndedAt: 50_000,
+          lastTurnEndReason: 'aborted',
+          lastCompletedRevision: 5,
+          updatedAt: 50_000,
+        })
+        await flushAsync()
+
+        // 3. defensive: working -> error carrying cancelled errorReason must NOT emit error notice/toast
+        h.emitState({ agentId: 'agent-cancel', revision: 6, state: 'working', updatedAt: 60_000 })
+        h.emitState({
+          agentId: 'agent-cancel',
+          revision: 7,
+          state: 'error',
+          errorReason: 'cancelled',
+          lastTurnEndReason: 'cancelled',
+          lastCompletedRevision: 7,
+          updatedAt: 62_000,
+        })
+        await flushAsync()
+
+        assert.equal((await svc.store.listAsync()).length, 0)
+        assert.equal(h.accountEvents.filter((e) => e.type === 'ui/toast').length, 0)
+
+        // 4. Real error reasons (timeout / failed / error / rate_limit) still emit error notice + toast
+        h.emitState({ agentId: 'agent-cancel', revision: 8, state: 'working', updatedAt: 70_000 })
+        h.emitState({
+          agentId: 'agent-cancel',
+          revision: 9,
+          state: 'error',
+          errorReason: 'timeout',
+          lastTurnEndReason: 'timeout',
+          lastCompletedRevision: 9,
+          updatedAt: 72_000,
+        })
+        await flushAsync()
+
+        const rows = await svc.store.listAsync()
+        assert.equal(rows.length, 1)
+        assert.equal(rows[0]?.title, '取消测试代理 执行出错')
+        assert.equal(rows[0]?.body, 'timeout')
+        assert.equal(rows[0]?.level, 'error')
+        const toasts = h.accountEvents.filter((e) => e.type === 'ui/toast')
+        assert.equal(toasts.length, 1)
+        assert.equal(toasts[0]?.payload.level, 'error')
+      }),
+    )
+  } finally {
+    await h.close()
+  }
+})

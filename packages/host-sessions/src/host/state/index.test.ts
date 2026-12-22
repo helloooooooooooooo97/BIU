@@ -68,6 +68,14 @@ describe('AgentStateService', () => {
       assert.equal(s6.lastTurnEndReason, 'complete')
       assert.equal(s6.lastCompletedRevision, s6.revision)
 
+      // User cancel -> calm idle without errorReason or error state
+      ctx.agentState.reportWorking(rec.id, true, { step: 0 })
+      await ctx.sessions.append(rec.id, { type: 'turn/end', turn: 3, reason: 'cancelled' })
+      const s7 = ctx.agentState.reportWorking(rec.id, false)
+      assert.equal(s7.state, 'idle')
+      assert.equal(s7.errorReason, undefined)
+      assert.equal(s7.lastTurnEndReason, 'cancelled')
+
       // Revisions emitted are strictly monotonically increasing
       for (let i = 1; i < emitted.length; i += 1) {
         assert.ok(emitted[i]!.revision > emitted[i - 1]!.revision)
