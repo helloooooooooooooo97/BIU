@@ -119,7 +119,12 @@ function renderReplyPartList({
         >
           <div className="mb-1 text-[length:var(--biu-font-size-2)] font-medium tracking-wide">{t('thread.thinking')}</div>
           {part.text ? (
-            <StreamingPlainText text={part.text} streaming={partStreaming} className="whitespace-pre-wrap" />
+            <StreamingPlainText
+              text={part.text}
+              streaming={partStreaming}
+              className="whitespace-pre-wrap"
+              paragraphClassName="chat-think-para"
+            />
           ) : partStreaming ? (
             <span className="chat-stream-pending-dot" aria-hidden="true" />
           ) : null}

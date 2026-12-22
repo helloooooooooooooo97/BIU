@@ -624,14 +624,20 @@
   padding: 0;
 }
 
+.chat-think-para {
+  margin: 0;
+}
+
 .chat-md p,
-.chat-md ul,
-.chat-md ol,
+.chat-md li>p {
+  margin: 0;
+}
+
 .chat-md pre,
 .chat-md blockquote,
 .chat-md table,
 .chat-md .chat-code {
-  margin: var(--biu-chat-gap) 0;
+  margin: 8px 0;
 }
 
 .chat-md .chat-code {
@@ -647,7 +653,7 @@
 .chat-md h2,
 .chat-md h3,
 .chat-md h4 {
-  margin: 0.8em 0 0.35em;
+  margin: 0.65em 0 0.25em;
   font-weight: var(--biu-font-weight-semibold);
   line-height: 1.35;
 }
@@ -666,11 +672,12 @@
 
 .chat-md ul,
 .chat-md ol {
+  margin: 0;
   padding-left: 1.35em;
 }
 
 .chat-md li+li {
-  margin-top: 0.2em;
+  margin-top: 0.1em;
 }
 
 .chat-md a {

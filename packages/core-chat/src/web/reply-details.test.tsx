@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BugAntIcon, MapIcon } from '@heroicons/react/16/solid'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ChatNodeList, splitReplyForDisplay } from './thread.tsx'
+import { splitPlainParagraphs, StreamingPlainText } from './stream-smooth.tsx'
 import type { ChatNode } from '@biu/web-session-view'
 import { resetMarkdownRenderForTests } from './markdown-render.ts'
 
@@ -199,5 +200,99 @@ describe('UserTurnBar running spinner status', () => {
     expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
     expect(screen.queryByTestId('user-turn-running-status')).toBeNull()
     expect(screen.getByTestId('user-turn-end-status').className).toMatch(/is-ok/)
+  })
+})
+
+describe('Chat paragraph spacing and thinking blank-line collapse', () => {
+  it('sets paragraph and list-paragraph vertical margins to 0 while keeping block separation', () => {
+    const css = readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+    expect(css).toMatch(/\.chat-think-para\s*\{[^}]*margin:\s*0;/s)
+    expect(css).toMatch(/\.chat-md p,\s*\.chat-md li>p\s*\{[^}]*margin:\s*0;/s)
+    expect(css).toMatch(/\.chat-md ul,\s*\.chat-md ol\s*\{[^}]*margin:\s*0;/s)
+    expect(css).toMatch(/\.chat-md pre,\s*\.chat-md blockquote,\s*\.chat-md table,\s*\.chat-md \.chat-code\s*\{[^}]*margin:\s*8px 0;/s)
+  })
+
+  it('splits consecutive blank lines into adjacent chat-think-para blocks while preserving single newlines and text', () => {
+    expect(splitPlainParagraphs('Para 1\n\nPara 2\nLine 2b\n  \n\t\nPara 3\r\n\r\nPara 4')).toEqual([
+      'Para 1',
+      'Para 2\nLine 2b',
+      'Para 3',
+      'Para 4',
+    ])
+
+    const { container, rerender } = render(
+      <StreamingPlainText
+        text={'第一段\n\n第二段第一行\n第二段第二行\n\n\n第三段'}
+        streaming={false}
+        className="whitespace-pre-wrap"
+        paragraphClassName="chat-think-para"
+      />,
+    )
+    const paras = [...container.querySelectorAll('p.chat-think-para')]
+    expect(paras.map((p) => p.textContent)).toEqual([
+      '第一段',
+      '第二段第一行\n第二段第二行',
+      '第三段',
+    ])
+
+    // Streaming updates across blank-line boundaries preserve full text and clear spans when done
+    const queued: FrameRequestCallback[] = []
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queued.push(cb)
+      return queued.length
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = (() => undefined) as typeof cancelAnimationFrame
+
+    try {
+      rerender(
+        <StreamingPlainText
+          text={'思考一'}
+          streaming
+          className="whitespace-pre-wrap"
+          paragraphClassName="chat-think-para"
+        />,
+      )
+      rerender(
+        <StreamingPlainText
+          text={'思考一\n\n思考二'}
+          streaming
+          className="whitespace-pre-wrap"
+          paragraphClassName="chat-think-para"
+        />,
+      )
+      act(() => {
+        let safety = 0
+        let ts = 16
+        while (queued.length > 0 && safety < 40) {
+          const cb = queued.shift()!
+          ts += 16
+          cb(ts)
+          safety += 1
+        }
+      })
+      expect([...container.querySelectorAll('p.chat-think-para')].map((p) => p.textContent)).toEqual([
+        '思考一',
+        '思考二',
+      ])
+
+      rerender(
+        <StreamingPlainText
+          text={'思考一\n\n思考二'}
+          streaming={false}
+          className="whitespace-pre-wrap"
+          paragraphClassName="chat-think-para"
+        />,
+      )
+      expect([...container.querySelectorAll('p.chat-think-para')].map((p) => p.textContent)).toEqual([
+        '思考一',
+        '思考二',
+      ])
+      expect(container.querySelectorAll('span').length).toBe(0)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+    }
   })
 })
