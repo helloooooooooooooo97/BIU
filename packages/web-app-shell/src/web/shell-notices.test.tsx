@@ -11,6 +11,7 @@ import {
   isNoticeBodyExpandable,
   parseNoticeBody,
   ShellSidePlaces,
+  shouldSilenceToast,
 } from './shell-notices.tsx'
 
 const LONG_PR_BODY =
@@ -40,6 +41,29 @@ describe('shell-notices formatting helpers', () => {
     assert.deepEqual(parsed.files, [{ name: 'report.pdf', href: '/api/blob/report.pdf' }])
     assert.equal(isNoticeBodyExpandable(parseNoticeBody(LONG_PR_BODY)), true)
     assert.equal(isNoticeBodyExpandable(parseNoticeBody('简短提醒')), false)
+  })
+
+  it('silences toast only when silentIfFocused, page is visible, and viewing the same agent', () => {
+    assert.equal(
+      shouldSilenceToast({ agentId: 'a1', href: '/agents/a1', silentIfFocused: true }, '/agents/a1', 'visible'),
+      true,
+    )
+    assert.equal(
+      shouldSilenceToast({ href: '/agents/a1', silentIfFocused: true }, '/agents/a1', 'visible'),
+      true,
+    )
+    assert.equal(
+      shouldSilenceToast({ agentId: 'a1', href: '/agents/a1', silentIfFocused: true }, '/agents/a2', 'visible'),
+      false,
+    )
+    assert.equal(
+      shouldSilenceToast({ agentId: 'a1', href: '/agents/a1', silentIfFocused: true }, '/agents/a1', 'hidden'),
+      false,
+    )
+    assert.equal(
+      shouldSilenceToast({ agentId: 'a1', href: '/agents/a1', silentIfFocused: false }, '/agents/a1', 'visible'),
+      false,
+    )
   })
 })
 
@@ -204,5 +228,53 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
     assert.match(css, /\.shell-toast-body[\s\S]*-webkit-line-clamp:\s*3;/)
     assert.match(css, /box-sizing:\s*border-box;/)
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'shell-notices.css should use --biu-* tokens without hardcoded hex colors')
+  })
+
+  it('skips rendering toast when silentIfFocused matches the active visible agent route', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ) as typeof fetch
+
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/a1']}>
+          <ShellSidePlaces onSettings={() => {}} />
+        </MemoryRouter>,
+      )
+
+      act(() => {
+        emitAppEvent('biu:toast', {
+          id: 't-silent',
+          title: '研发助手 已完成',
+          level: 'success',
+          href: '/agents/a1',
+          agentId: 'a1',
+          silentIfFocused: true,
+        })
+      })
+      assert.equal(view.queryByTestId('shell-toast-item'), null)
+
+      act(() => {
+        emitAppEvent('biu:toast', {
+          id: 't-other',
+          title: '其他代理 已完成',
+          level: 'success',
+          href: '/agents/a2',
+          agentId: 'a2',
+          silentIfFocused: true,
+        })
+      })
+      const toast = await waitFor(() => view.getByTestId('shell-toast-item'))
+      assert.ok(toast.textContent?.includes('其他代理 已完成'))
+    } finally {
+      if (origVisibility) {
+        Object.defineProperty(document, 'visibilityState', origVisibility)
+      }
+    }
   })
 })

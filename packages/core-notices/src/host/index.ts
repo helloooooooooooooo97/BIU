@@ -17,6 +17,12 @@ export {
   type NoticeToastPayload,
 } from './notices-service.ts'
 export {
+  MIN_IDLE_NOTIFY_TURN_MS,
+  attachAgentStateNotifier,
+  type AgentStateNotifierOptions,
+  type AgentStateNotifySnapshot,
+} from './agent-state-notifier.ts'
+export {
   NOTICE_CHANNELS,
   NOTICE_TOAST_LEVELS,
   registerNoticeTools,

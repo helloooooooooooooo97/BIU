@@ -604,6 +604,8 @@ export function apply(ctx: Context) {
         ...(typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) ? { durationMs: rec.durationMs } : {}),
         ...(typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? { createdAt: rec.createdAt } : {}),
         ...(typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? { workspaceId: rec.workspaceId.trim() } : {}),
+        ...(typeof rec.agentId === 'string' && rec.agentId.trim() ? { agentId: rec.agentId.trim() } : {}),
+        ...(rec.silentIfFocused === true ? { silentIfFocused: true } : {}),
       })
     })
     const off = snapshot.onMessage(DATABASE_CHANNEL, (payload) => {

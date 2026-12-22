@@ -556,9 +556,27 @@ type ActiveToast = UiToastEventDetail & {
 const MAX_ACTIVE_TOASTS = 4
 const DEFAULT_TOAST_DURATION_MS = 4500
 
+export function shouldSilenceToast(
+  detail: Pick<UiToastEventDetail, 'agentId' | 'href' | 'silentIfFocused'>,
+  pathname: string,
+  visibilityState: string = typeof document !== 'undefined' ? document.visibilityState : 'hidden',
+): boolean {
+  if (!detail.silentIfFocused) return false
+  if (visibilityState !== 'visible') return false
+  const activeAgentId = agentIdFromPath(pathname)
+  if (!activeAgentId) return false
+  const targetAgentId = detail.agentId?.trim() || agentIdFromPath(detail.href?.trim() ?? '')
+  return Boolean(targetAgentId && targetAgentId === activeAgentId)
+}
+
 function ShellToastViewport() {
   const t = useT('shell')
   const navigate = useNavigate()
+  const location = useLocation()
+  const pathnameRef = useRef(location.pathname)
+  useEffect(() => {
+    pathnameRef.current = location.pathname
+  }, [location.pathname])
   const [toasts, setToasts] = useState<ActiveToast[]>([])
   const timersRef = useRef<Map<string, number>>(new Map())
 
@@ -587,6 +605,7 @@ function ShellToastViewport() {
   useEffect(() => {
     const off = onAppEvent('biu:toast', (detail) => {
       if (!detail?.title?.trim()) return
+      if (shouldSilenceToast(detail, pathnameRef.current)) return
       const id = detail.id?.trim() || `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       const durationMs =
         typeof detail.durationMs === 'number' && Number.isFinite(detail.durationMs)
