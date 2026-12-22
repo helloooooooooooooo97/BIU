@@ -70,6 +70,12 @@ export const zhCN = {
   // TagChip
   'tagChip.removeAria': '移除 {label}',
 
+  // TimeFormat (compact relative timestamps)
+  'time.compact.justNow': '刚刚',
+  'time.compact.minutes': '{count}分钟',
+  'time.compact.hours': '{count}小时',
+  'time.compact.days': '{count}天',
+
   // ActivationScopeCell
   'activation.membersCount': '{count} 位成员',
   'activation.agentsCount': '{count} 个代理',

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getLocale, t } from '@biu/public-i18n'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
@@ -99,7 +99,67 @@ export function useCloudSessionCreators(isCloud: boolean) {
   return { myAccountId, membersById }
 }
 
-export { formatRelativeTime as formatSessionTime } from '@biu/biu-ui/time-format'
+export {
+  formatCompactRelativeTime as formatSessionTime,
+  formatFullDateTime as formatSessionFullTime,
+} from '@biu/biu-ui/time-format'
+
+const MINUTE_TICK_MS = 60_000
+const minuteTickListeners = new Set<() => void>()
+let minuteTickNow = Date.now()
+let minuteTickTimer: ReturnType<typeof setInterval> | null = null
+let minuteTickVisibilityBound = false
+
+function emitMinuteTick() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  minuteTickNow = Date.now()
+  for (const listener of minuteTickListeners) listener()
+}
+
+function startMinuteTicker() {
+  if (minuteTickTimer !== null) return
+  minuteTickNow = Date.now()
+  minuteTickTimer = setInterval(emitMinuteTick, MINUTE_TICK_MS)
+  if (typeof document !== 'undefined' && !minuteTickVisibilityBound) {
+    minuteTickVisibilityBound = true
+    document.addEventListener('visibilitychange', emitMinuteTick)
+  }
+}
+
+function stopMinuteTicker() {
+  if (minuteTickTimer !== null) {
+    clearInterval(minuteTickTimer)
+    minuteTickTimer = null
+  }
+  if (typeof document !== 'undefined' && minuteTickVisibilityBound) {
+    minuteTickVisibilityBound = false
+    document.removeEventListener('visibilitychange', emitMinuteTick)
+  }
+}
+
+function subscribeMinuteTick(listener: () => void): () => void {
+  minuteTickListeners.add(listener)
+  startMinuteTicker()
+  return () => {
+    minuteTickListeners.delete(listener)
+    if (minuteTickListeners.size === 0) stopMinuteTicker()
+  }
+}
+
+function getMinuteTickSnapshot(): number {
+  return minuteTickListeners.size > 0 ? minuteTickNow : Date.now()
+}
+
+const noopMinuteTickSubscribe = () => () => {}
+
+/** 共享分钟级 ticker：仅在存在挂载订阅者且页面可见时触发更新，避免高频重渲染。 */
+export function useMinuteTick(enabled = true): number {
+  return useSyncExternalStore(
+    enabled ? subscribeMinuteTick : noopMinuteTickSubscribe,
+    enabled ? getMinuteTickSnapshot : () => 0,
+    () => 0,
+  )
+}
 
 export function filterSessionsByPrefs(
   sessions: SessionListItem[],

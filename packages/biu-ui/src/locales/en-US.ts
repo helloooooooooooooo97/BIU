@@ -70,6 +70,12 @@ export const enUS = {
   // TagChip
   'tagChip.removeAria': 'Remove {label}',
 
+  // TimeFormat (compact relative timestamps)
+  'time.compact.justNow': 'now',
+  'time.compact.minutes': '{count}m',
+  'time.compact.hours': '{count}h',
+  'time.compact.days': '{count}d',
+
   // ActivationScopeCell
   'activation.membersCount': '{count} members',
   'activation.agentsCount': '{count} agents',
