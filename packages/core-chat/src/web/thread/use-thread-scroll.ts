@@ -40,6 +40,7 @@ import {
   registerChatScrollToBottom,
   scrollElementToBottom,
   setChatScrollAway,
+  setChatScrollUnread,
 } from './scroll-bottom-store.ts'
 
 export function useThreadScroll({
@@ -466,6 +467,30 @@ export function useThreadScroll({
   }, [virtualize, revealStart, totalTurns, agentId, scrollEpoch, setRevealStart])
 
   const lastNode = mountedTurns.at(-1)?.at(-1)
+  const bottomContentKey = lastNode
+    ? lastNode.kind === 'reply'
+      ? `${lastNode.id}:${lastNode.parts.length}:${lastNode.streaming ? Math.floor(streamingTailLength(lastNode) / 96) : 0}:${lastNode.streaming ? 1 : 0}`
+      : lastNode.id
+    : ''
+  const prevBottomRef = useRef<{ agentId: string | null; key: string; pending: boolean }>({
+    agentId,
+    key: bottomContentKey,
+    pending,
+  })
+  useLayoutEffect(() => {
+    const prev = prevBottomRef.current
+    prevBottomRef.current = { agentId, key: bottomContentKey, pending }
+    if (prev.agentId !== agentId) {
+      setChatScrollUnread(false)
+      return
+    }
+    const contentChanged = prev.key !== '' && prev.key !== bottomContentKey
+    const finishedWhileAway = prev.pending && !pending
+    if (awayFromBottomRef.current && (contentChanged || finishedWhileAway || pending)) {
+      setChatScrollUnread(true)
+    }
+  }, [agentId, bottomContentKey, pending])
+
   const stickKey =
     lastNode?.kind === 'reply' && lastNode.streaming
       ? `${lastNode.id}:${lastNode.parts.length}:${Math.floor(streamingTailLength(lastNode) / 96)}:1`

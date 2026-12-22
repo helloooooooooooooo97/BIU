@@ -12,11 +12,13 @@ import {
   CHAT_SCROLL_BOTTOM_HIDE_PX,
   CHAT_SCROLL_BOTTOM_SHOW_PX,
   getChatScrollAway,
+  getChatScrollUnread,
   nextAwayFromBottom,
   registerChatScrollToBottom,
   requestChatScrollToBottom,
   resetChatScrollBottomForTests,
   setChatScrollAway,
+  setChatScrollUnread,
 } from './thread/scroll-bottom-store.ts'
 import { useThreadScroll } from './thread/use-thread-scroll.ts'
 import { zhCN } from './locales/zh-CN.ts'
@@ -346,6 +348,90 @@ describe('useThreadScroll integration', () => {
       setScrollMetrics(scroller, { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 })
       rerender({ agentId: 's-2' })
       expect(getChatScrollAway()).toBe(false)
+      expect(getChatScrollUnread()).toBe(false)
+    } finally {
+      unmount()
+      scroller.remove()
+    }
+  })
+
+  it('latches unread when new bottom content arrives while away, ignores older prepends, and clears on return', () => {
+    const sessionView = makeSessionView()
+    const initial = makeTurns(4)
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    const root = document.createElement('div')
+    scroller.appendChild(root)
+    document.body.appendChild(scroller)
+    setScrollMetrics(scroller, { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 })
+
+    const { result, rerender, unmount } = renderHook(
+      ({ nodes, turns, mountedTurns, pending }) => {
+        const [revealStart, setRevealStart] = useState(0)
+        const [, setHasMeasuredViewport] = useState(true)
+        const hook = useThreadScroll({
+          agentId: 's-unread',
+          nodes,
+          turns,
+          mountedTurns,
+          totalTurns: turns.length,
+          revealStart,
+          setRevealStart,
+          virtualize: false,
+          forceVirtualize: false,
+          setHasMeasuredViewport,
+          pending,
+          error: null,
+          hasMoreOlder: false,
+          loadingOlder: false,
+          sessionView,
+        })
+        if (!hook.scrollRef.current) hook.scrollRef.current = scroller
+        if (!hook.rootRef.current) hook.rootRef.current = root
+        return hook
+      },
+      {
+        initialProps: {
+          nodes: initial.nodes,
+          turns: initial.turns,
+          mountedTurns: initial.turns.slice(1),
+          pending: false,
+        },
+      },
+    )
+
+    try {
+      // User scrolls up to browse history (idle, no new content)
+      setScrollMetrics(scroller, { scrollTop: 600, scrollHeight: 2000, clientHeight: 600 })
+      fireEvent.scroll(scroller)
+      expect(getChatScrollAway()).toBe(true)
+      expect(getChatScrollUnread()).toBe(false)
+
+      // Prepending older turn at top does NOT mark unread
+      rerender({
+        nodes: initial.nodes,
+        turns: initial.turns,
+        mountedTurns: initial.turns,
+        pending: false,
+      })
+      expect(getChatScrollUnread()).toBe(false)
+
+      // Appending a new turn while away marks unread
+      const grown = makeTurns(5)
+      rerender({
+        nodes: grown.nodes,
+        turns: grown.turns,
+        mountedTurns: grown.turns,
+        pending: false,
+      })
+      expect(getChatScrollUnread()).toBe(true)
+
+      // Clicking scroll-to-bottom clears both away and unread
+      act(() => {
+        result.current.scrollToBottom()
+      })
+      expect(getChatScrollAway()).toBe(false)
+      expect(getChatScrollUnread()).toBe(false)
     } finally {
       unmount()
       scroller.remove()
@@ -396,7 +482,7 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
     expect(btn.getAttribute('aria-hidden')).toBe('false')
     expect(btn.getAttribute('tabindex')).toBe('0')
 
-    // Agent becomes active while away: arrow switches to accent color (no dot DOM)
+    // Agent becomes active while away: arrow switches to emphasis color (no dot DOM)
     act(() => {
       applyHostAgentState({
         agentId: 's-1',
@@ -407,21 +493,57 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
       })
     })
     expect(btn.classList.contains('is-streaming')).toBe(true)
+    expect(getChatScrollUnread()).toBe(true)
     expect(screen.queryByTestId('chat-scroll-bottom-dot')).toBeNull()
+
+    // Agent finishes and returns to idle while user is STILL scrolled away: arrow stays lit
+    act(() => {
+      applyHostAgentState({
+        agentId: 's-1',
+        revision: 2,
+        state: 'idle',
+        engine: { kind: 'native' },
+        updatedAt: Date.now(),
+      })
+    })
+    expect(btn.classList.contains('is-visible')).toBe(true)
+    expect(btn.classList.contains('is-streaming')).toBe(true)
 
     // Clicking calls the registered scroll-to-bottom handler
     fireEvent.click(btn)
     expect(handler).toHaveBeenCalledTimes(1)
 
-    // Back at bottom: streaming accent & button hide
+    // Back at bottom: unread, emphasis accent, and button all clear
     act(() => {
       setChatScrollAway(false)
     })
     expect(btn.classList.contains('is-visible')).toBe(false)
     expect(btn.classList.contains('is-streaming')).toBe(false)
+    expect(getChatScrollUnread()).toBe(false)
+
+    // Scrolling back up while idle with no new content stays default gray
+    act(() => {
+      setChatScrollAway(true)
+    })
+    expect(btn.classList.contains('is-visible')).toBe(true)
+    expect(btn.classList.contains('is-streaming')).toBe(false)
+
+    // Review state (completed, unreviewed) while away lights the arrow
+    act(() => {
+      setChatScrollUnread(false)
+      applyHostAgentState({
+        agentId: 's-1',
+        revision: 3,
+        state: 'idle',
+        lastCompletedRevision: 3,
+        engine: { kind: 'native' },
+        updatedAt: Date.now(),
+      })
+    })
+    expect(btn.classList.contains('is-streaming')).toBe(true)
   })
 
-  it('defines non-layout-shifting transition, accent arrow, and reduced-motion rules in chat-dock.css', () => {
+  it('defines non-layout-shifting transition, emphasis arrow, and reduced-motion rules in chat-dock.css', () => {
     const css = readFileSync(resolve(import.meta.dirname, './chat-dock.css'), 'utf8')
     expect(css).toMatch(/\.dock-scroll-bottom-btn\s*\{[^}]*opacity:\s*0/s)
     expect(css).toMatch(/\.dock-scroll-bottom-btn\s*\{[^}]*visibility:\s*hidden/s)
@@ -430,7 +552,7 @@ describe('ApprovalsRail scroll-to-bottom button', () => {
     expect(css).toMatch(/\.dock-scroll-bottom-btn\.is-visible\s*\{[^}]*pointer-events:\s*auto/s)
     expect(css).not.toMatch(/\.dock-scroll-bottom-dot/)
     expect(css).toMatch(
-      /\.dock-scroll-bottom-btn\.is-streaming,\s*\.dock-scroll-bottom-btn\.is-streaming:hover:not\(:disabled\)\s*\{[^}]*color:\s*var\(--biu-color-accent,\s*var\(--biu-color-emphasis\)\)/s,
+      /\.dock-scroll-bottom-btn\.is-streaming,\s*\.dock-scroll-bottom-btn\.is-streaming:hover:not\(:disabled\)\s*\{[^}]*color:\s*var\(--biu-color-emphasis\);/s,
     )
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.dock-scroll-bottom-btn\s*\{\s*transition:\s*none/s)
   })
