@@ -199,7 +199,7 @@ test('slash suggestion uses a fixed high stacking context', async () => {
   assert.match(css, /html:not\(\.dark\) \.page-slash-icon[\s\S]*color:var\(--biu-color-icon\)/)
   assert.match(src, /SUGGESTION_MENU_MAX_HEIGHT = 280|Math\.min\(280/)
   assert.match(css, /\.page-editor\{[^}]*font-family:var\(--font-sans\)/)
-  assert.match(css, /\.page-editor\{[^}]*font-size:var\(--fsdb-body-size,15px\)/)
+  assert.match(css, /\.page-editor\{[^}]*font-size:var\(--fsdb-body-size,14px\)/)
   assert.match(css, /\.page-editor \.react-renderer\.node-editorBlock\{[^}]*overflow:hidden/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block\]\{[^}]*isolation:isolate/)
   assert.match(css, /\.page-editor \.page-block\[data-page-block=sandbox\]\{margin:0\}/)
