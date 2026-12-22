@@ -410,15 +410,25 @@ export function reconcileLiveMarkdownDom(
   reconcileChildren(container, tpl.content, false, animateNew)
 }
 
+const BLANK_LINE_SPLIT_RE = /\r?\n(?:[ \t]*\r?\n)+/
+
+/** 将纯文本按连续空行拆成段落，避免渲染一整行真·空行；保留段内单换行。 */
+export function splitPlainParagraphs(text: string): string[] {
+  return text.split(BLANK_LINE_SPLIT_RE).filter((para) => para.trim().length > 0)
+}
+
 /** 思考区等纯文本流式视图：复用同套自适应平滑与增量淡入，流式结束后回归纯文本零残留 span。 */
 export const StreamingPlainText = memo(function StreamingPlainText({
   text,
   streaming,
   className = '',
+  paragraphClassName,
 }: {
   text: string
   streaming: boolean
   className?: string
+  /** 若提供，则将连续空行拆分为紧挨的 `<p className={paragraphClassName}>` 段落，消除空白整行。 */
+  paragraphClassName?: string
 }) {
   const smoothed = useSmoothedStreamText(text, streaming)
   const ref = useRef<HTMLDivElement>(null)
@@ -428,6 +438,39 @@ export const StreamingPlainText = memo(function StreamingPlainText({
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
+    const doc = el.ownerDocument
+
+    if (paragraphClassName) {
+      const animateNew = streaming && mountedRef.current
+      if (!streaming) {
+        mountedRef.current = false
+        prevTextRef.current = smoothed
+        const frag = doc.createDocumentFragment()
+        for (const para of splitPlainParagraphs(smoothed)) {
+          const p = doc.createElement('p')
+          p.className = paragraphClassName
+          p.textContent = para
+          frag.appendChild(p)
+        }
+        el.replaceChildren(frag)
+        return
+      }
+      mountedRef.current = true
+      const prev = prevTextRef.current
+      if (smoothed === prev && el.childNodes.length > 0) return
+
+      const frag = doc.createDocumentFragment()
+      for (const para of splitPlainParagraphs(smoothed)) {
+        const p = doc.createElement('p')
+        p.className = paragraphClassName
+        p.textContent = para
+        frag.appendChild(p)
+      }
+      reconcileChildren(el, frag, false, animateNew)
+      prevTextRef.current = smoothed
+      return
+    }
+
     if (!streaming) {
       mountedRef.current = false
       prevTextRef.current = smoothed
@@ -439,7 +482,6 @@ export const StreamingPlainText = memo(function StreamingPlainText({
     const prev = prevTextRef.current
     if (smoothed === prev && el.childNodes.length > 0) return
 
-    const doc = el.ownerDocument
     if (animateNew && prev && smoothed.startsWith(prev)) {
       const delta = smoothed.slice(prev.length)
       if (delta) {
@@ -450,7 +492,7 @@ export const StreamingPlainText = memo(function StreamingPlainText({
       el.textContent = smoothed
     }
     prevTextRef.current = smoothed
-  }, [smoothed, streaming])
+  }, [smoothed, streaming, paragraphClassName])
 
   return <div ref={ref} className={className} />
 })
