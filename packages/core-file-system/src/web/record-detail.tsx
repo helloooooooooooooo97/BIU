@@ -16,7 +16,7 @@ import { PropertyRow } from './property-row.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
 import { normalizeCollectionPath } from '../paths.ts'
-import { DATA_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
+import { DATA_COLLECTION_PATH, NOTICES_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import {
   DETAIL_TAB_EVENT,
   FSDB_CHANGE_EVENT,
@@ -560,6 +560,7 @@ export function RecordDetail({
     .filter(([key, field]) => {
       if (key === 'id' || key === 'emoji' || key === schema.labelField) return false
       if (key === contentFieldKey(schema) && resolveFieldType(field) === 'file') return false
+      if (key === 'body' && collectionPath === NOTICES_COLLECTION_PATH) return false
       if (chrome?.panes?.some((pane) => pane.id === key)) return false
       if (key === 'fields' && collectionPath === TAGS_COLLECTION_PATH && String(selected.id).includes('::')) return false
       if (

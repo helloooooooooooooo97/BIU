@@ -4,7 +4,16 @@ import { noticeToRecord, type NoticesStore } from './notices-store.ts'
 export function noticesCollection(store: NoticesStore): CollectionSpec {
   const asRecordAsync = async (id: string): Promise<DbRecord | null> => {
     const row = await store.getAsync(id)
-    return row ? noticeToRecord(row) : null
+    if (!row) return null
+    const rec = noticeToRecord(row)
+    const hasStructuredContent =
+      row.content !== undefined &&
+      row.content !== null &&
+      !(typeof row.content === 'string' && row.content.length === 0)
+    if (!hasStructuredContent && row.body) {
+      rec.content = row.body
+    }
+    return rec
   }
   return {
     id: 'notices',
@@ -22,6 +31,7 @@ export function noticesCollection(store: NoticesStore): CollectionSpec {
     },
     records: { update: true, create: false, delete: true },
     schema: {
+      builtins: ['content'],
       columns: ['title', 'kind', 'read', 'body', 'href', 'updatedAt', 'createdAt'],
       fields: {
         title: { type: 'string', label: '标题' },
