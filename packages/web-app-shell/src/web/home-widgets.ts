@@ -234,11 +234,21 @@ export function reconcileHomeWidgetLayout(
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id))
 
   for (const def of missing) {
-    out.push({
+    const entry: HomeWidgetLayoutItem = {
       id: def.id,
       span: def.defaultSpan === 2 ? 2 : 1,
       visible: def.defaultVisible !== false,
-    })
+    }
+    if (def.id === 'recent-visits') {
+      const anchorIdx = out.findIndex((item) => item.id === 'recently-visited')
+      if (anchorIdx !== -1) {
+        out.splice(anchorIdx, 0, entry)
+        continue
+      }
+      out.unshift(entry)
+      continue
+    }
+    out.push(entry)
   }
 
   return out

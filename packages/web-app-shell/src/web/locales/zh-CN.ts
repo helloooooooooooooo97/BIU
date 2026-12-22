@@ -877,6 +877,7 @@ export const zhCN: Record<string, string> = {
   'workbench.home.widgets.openLibrary': '打开小组件库',
   'workbench.home.widgets.activeAgentsTitle': '活跃代理',
   'workbench.home.widgets.noAgents': '还没有最近的代理会话',
+  'workbench.home.widgets.descRecentVisits': '横向展示最近打开过的页面与记录',
   'workbench.home.widgets.descRecent': '横向展示最近更新的记录',
   'workbench.home.widgets.descFavorites': '展示当前工作区已星标收藏的记录与视图',
   'workbench.home.widgets.descQuickAccess': '按核心、扩展与系统分组的目录入口',
