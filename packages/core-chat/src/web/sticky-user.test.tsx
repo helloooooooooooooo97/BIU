@@ -118,7 +118,7 @@ describe('sticky user message markers', () => {
     expect(document.querySelector('[data-testid="user-bubble"] [data-testid="user-sender-human"]')).toBeNull()
   })
 
-  it('treats ACP end_turn and done endReasons as completed (is-ok) and cancelled as failed (is-fail)', () => {
+  it('treats ACP end_turn and done as completed (is-ok), cancelled/aborted as neutral (is-cancelled), and real errors as failed (is-fail)', () => {
     const onInspect = vi.fn()
     const onFork = vi.fn(async () => {})
     const nodes: ChatNode[] = [
@@ -128,12 +128,17 @@ describe('sticky user message markers', () => {
       { id: 'r-acp-2', kind: 'reply', parts: [{ id: 'a-2', kind: 'assistant', text: 'ok 2' }], copyText: 'ok 2', finished: true, endReason: 'done' },
       { id: 'u-acp-3', kind: 'user', text: 'hi 3', ts: 3 },
       { id: 'r-acp-3', kind: 'reply', parts: [{ id: 'a-3', kind: 'assistant', text: 'cancel' }], copyText: 'cancel', finished: true, endReason: 'cancelled' },
+      { id: 'u-acp-4', kind: 'user', text: 'hi 4', ts: 4 },
+      { id: 'r-acp-4', kind: 'reply', parts: [{ id: 'a-4', kind: 'assistant', text: 'err' }], copyText: 'err', finished: true, endReason: 'timeout' },
     ]
     render(<ChatNodeList nodes={nodes} onInspect={onInspect} onFork={onFork} />)
 
     expect(document.querySelector('[data-node-id="u-acp-1"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-ok/)
     expect(document.querySelector('[data-node-id="u-acp-2"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-ok/)
-    expect(document.querySelector('[data-node-id="u-acp-3"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-fail/)
+    const cancelledEl = document.querySelector('[data-node-id="u-acp-3"] [data-testid="user-turn-end-status"]')
+    expect(cancelledEl?.className).toMatch(/is-cancelled/)
+    expect(cancelledEl?.className).not.toMatch(/is-fail/)
+    expect(document.querySelector('[data-node-id="u-acp-4"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-fail/)
   })
 
   it('shows live usage while the reply is still streaming', () => {

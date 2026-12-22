@@ -106,23 +106,29 @@ export function buildAcpHandoffPrefix(opts: {
   const cliAttached = Boolean(opts.biuCliAttached)
 
   if (mode === 'full' && (opts.biuMcpAttached || cliAttached)) {
+    const refLinkHint = isEn
+      ? '\nWhen mentioning BIU agents/pages/skills/tasks/notices, prefer standard internal Markdown links (e.g. `[Title](/pages/<id>)`, `/agents/<id>`); the UI renders them as clickable chips.'
+      : '\n提到 BIU 的代理/页面/技能/任务/通知时，优先输出标准站内 Markdown 链接（如 `[标题](/pages/<id>)`、`/agents/<id>`），前端会自动渲染为可点击 chip。'
     if (cliAttached && opts.biuMcpAttached) {
       parts.push(
-        isEn
+        (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with both pre-authenticated `biu` CLI (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`) and the `biu` MCP server available.\nPrefer the `biu` CLI (`biu ls`, `biu stat`, `biu read`, `biu content`, `biu create`, `biu update`, `biu action`, `biu notify`, with `--json`) for batch, piped, or scripted operations to reduce MCP schema overhead. Fall back to `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`, `notify`) when CLI is unavailable or less suitable.'
-          : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`），同时挂载了内置 `biu` MCP 服务。\n若当前环境可执行 bash 且 `biu` CLI 可用，优先使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）进行批量/管道/脚本化操作，以减少 MCP schema 往返开销；不适合 CLI 时再使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`、`notify`）。',
+          : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`），同时挂载了内置 `biu` MCP 服务。\n若当前环境可执行 bash 且 `biu` CLI 可用，优先使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）进行批量/管道/脚本化操作，以减少 MCP schema 往返开销；不适合 CLI 时再使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`、`notify`）。') +
+          refLinkHint,
       )
     } else if (cliAttached) {
       parts.push(
-        isEn
+        (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with pre-authenticated `biu` CLI (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`).\nUse `biu` CLI (`biu ls`, `biu stat`, `biu read`, `biu content`, `biu create`, `biu update`, `biu action`, `biu notify`, with `--json`) to read or write BIU pages, tasks, tables, agents, and notifications.'
-          : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`）。\n请直接使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）读写 BIU 页面、任务、数据表、代理与通知。',
+          : '[BIU Workbench] 你当前运行在 BIU 工作台内，环境中已预注入鉴权好的 `biu` CLI（`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`）。\n请直接使用 `biu` CLI（`biu ls`、`biu stat`、`biu read`、`biu content`、`biu create`、`biu update`、`biu action`、`biu notify`，支持 `--json`）读写 BIU 页面、任务、数据表、代理与通知。') +
+          refLinkHint,
       )
     } else {
       parts.push(
-        isEn
+        (isEn
           ? '[BIU Workbench] You are running inside BIU Workbench with the `biu` MCP server attached.\nUse the `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`) to read or write BIU pages, tasks, tables, and records.'
-          : '[BIU Workbench] 你当前运行在 BIU 工作台内，已挂载内置 `biu` MCP 服务。\n可直接使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`）读写 BIU 页面、任务、数据表与记录。',
+          : '[BIU Workbench] 你当前运行在 BIU 工作台内，已挂载内置 `biu` MCP 服务。\n可直接使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`）读写 BIU 页面、任务、数据表与记录。') +
+          refLinkHint,
       )
     }
   }

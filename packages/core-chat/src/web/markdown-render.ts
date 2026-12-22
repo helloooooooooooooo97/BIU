@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify'
 import { Marked, marked } from 'marked'
 import { BoundedMap } from '@biu/web-client/cache'
+import { enhanceChatRefHtml, parseChatRefPath } from './chat-ref.ts'
 
 marked.setOptions({
   gfm: true,
@@ -58,6 +59,27 @@ const liveMarked = new Marked({
 if (typeof window !== 'undefined') {
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A') {
+      const refAttr = node.getAttribute('data-biu-ref')
+      if (refAttr !== null) {
+        const parsedRef = parseChatRefPath(refAttr)
+        const rawHref = node.getAttribute('href') ?? ''
+        const parsedHref = parseChatRefPath(rawHref, { allowQueryOrHash: true })
+        if (parsedRef && parsedHref && parsedRef.ref === parsedHref.ref) {
+          node.setAttribute('href', parsedRef.href)
+          node.setAttribute('data-biu-ref', parsedRef.ref)
+          node.setAttribute('data-kind', parsedRef.kind)
+          if (node.getAttribute('data-needs-title') !== '1') {
+            node.removeAttribute('data-needs-title')
+          }
+          node.removeAttribute('target')
+          node.removeAttribute('rel')
+          return
+        }
+        node.removeAttribute('data-biu-ref')
+        node.removeAttribute('data-kind')
+        node.removeAttribute('data-needs-title')
+        node.classList.remove('biu-ref-chip')
+      }
       node.setAttribute('target', '_blank')
       node.setAttribute('rel', 'noreferrer noopener')
     }
@@ -89,13 +111,13 @@ export function getCachedMarkdownHtml(text: string): string | undefined {
 export function sanitizeMarkdownHtml(dirty: string): string {
   return DOMPurify.sanitize(dirty, {
     USE_PROFILES: { html: true },
-    ADD_ATTR: ['target', 'rel'],
+    ADD_ATTR: ['target', 'rel', 'data-biu-ref', 'data-kind', 'data-needs-title'],
   })
 }
 
 export function parseMarkdownSync(text: string): string {
   const dirty = marked.parse(text, { async: false }) as string
-  const html = sanitizeMarkdownHtml(dirty)
+  const html = sanitizeMarkdownHtml(enhanceChatRefHtml(dirty))
   touchCache(text, html)
   return html
 }
@@ -218,7 +240,7 @@ export function stabilizeStreamingMarkdown(text: string): string {
 function parseLiveFragment(text: string): string {
   if (!text) return ''
   const dirty = liveMarked.parse(stabilizeStreamingMarkdown(text), { async: false }) as string
-  return sanitizeMarkdownHtml(dirty)
+  return sanitizeMarkdownHtml(enhanceChatRefHtml(dirty))
 }
 
 function resolveStreamFrozenHtml(frozen: string): string {
@@ -255,14 +277,14 @@ function resolveStreamFrozenHtml(frozen: string): string {
   if (bestEntry) {
     const delta = frozen.slice(bestEntry.prefix.length)
     const dirty = marked.parse(delta, { async: false }) as string
-    const html = bestEntry.html + sanitizeMarkdownHtml(dirty)
+    const html = bestEntry.html + sanitizeMarkdownHtml(enhanceChatRefHtml(dirty))
     if (bestKey && bestKey !== key) streamFrozenCache.delete(bestKey)
     streamFrozenCache.set(key, { prefix: frozen, html })
     if (frozen.includes('```')) touchCache(frozen, html)
     return html
   }
   const dirty = marked.parse(frozen, { async: false }) as string
-  const html = sanitizeMarkdownHtml(dirty)
+  const html = sanitizeMarkdownHtml(enhanceChatRefHtml(dirty))
   streamFrozenCache.set(key, { prefix: frozen, html })
   if (frozen.includes('```')) touchCache(frozen, html)
   return html

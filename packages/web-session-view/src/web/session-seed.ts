@@ -2,6 +2,7 @@
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
+import { rememberRecordTitles } from '@biu/web-client/record-title-cache'
 import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 
 export const SESSION_LOAD_TURNS = 100
@@ -67,7 +68,17 @@ export async function getSessionsList<T = Record<string, unknown>>(opts?: {
       const res = await apiFetch('/api/agents', headers ? { headers } : undefined)
       if (!res.ok) return null
       const body = (await res.json()) as { sessions?: unknown[] }
-      return Array.isArray(body.sessions) ? body.sessions : []
+      const list = Array.isArray(body.sessions) ? body.sessions : []
+      const seedEntries: Array<readonly [string, string]> = []
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as { id?: unknown; title?: unknown }
+        const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+        const title = typeof rec.title === 'string' ? rec.title.trim() : ''
+        if (id && title) seedEntries.push([`/agents/${id}`, title])
+      }
+      if (seedEntries.length > 0) rememberRecordTitles(seedEntries)
+      return list
     },
     {
       holdMs: SESSIONS_LIST_HOLD_MS,

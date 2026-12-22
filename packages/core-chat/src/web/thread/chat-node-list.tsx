@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import { defaultRangeExtractor, useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import type { SessionRuntime } from '@biu/types/session'
+import { rememberRecordTitles } from '@biu/web-client/record-title-cache'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { pickDomAttrs, pickPreview } from '@biu/core-pick/web'
 import { groupNodesIntoTurns } from '../thread-reveal.ts'
@@ -71,6 +72,15 @@ export const ChatNodeList = memo(function ChatNodeList({
     const map = new Map<string, SessionListItem>()
     for (let i = 0; i < sessions.length; i += 1) map.set(sessions[i]!.id, sessions[i]!)
     return map
+  }, [sessions])
+  useLayoutEffect(() => {
+    if (sessions.length === 0) return
+    const entries: Array<readonly [string, string]> = []
+    for (let i = 0; i < sessions.length; i += 1) {
+      const item = sessions[i]!
+      if (item.id && item.title) entries.push([`/agents/${item.id}`, item.title])
+    }
+    if (entries.length > 0) rememberRecordTitles(entries)
   }, [sessions])
   const resolvedRuntime = runtime ?? (agentId ? sessionById.get(agentId)?.runtime : undefined)
   const liveTurnId = grouped.at(-1)?.[0]?.id

@@ -23,7 +23,8 @@
     "./obs-bridge": "./src/obs-bridge.ts",
     "./perf-rum": "./src/perf-rum.ts",
     "./route-trace": "./src/route-trace.ts",
-    "./local-index": "./src/local-index.ts"
+    "./local-index": "./src/local-index.ts",
+    "./record-title-cache": "./src/record-title-cache.ts"
   },
   "dependencies": {
     "@biu/public-i18n": "0.1.0",

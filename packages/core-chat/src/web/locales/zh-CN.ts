@@ -279,6 +279,7 @@ export const zhCN = {
   'thread.expandPrompt': '展开请求全文',
   'thread.sentAt': '发送时间',
   'thread.turnCancelled': '回合已取消',
+  'thread.turnFailed': '回合失败',
   'thread.turnComplete': '回合完成',
   'thread.senderAgent': '代理',
   'thread.senderYou': '你',

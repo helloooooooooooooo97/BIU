@@ -279,6 +279,7 @@ export const enUS = {
   'thread.expandPrompt': 'Expand full prompt',
   'thread.sentAt': 'Sent at',
   'thread.turnCancelled': 'Turn cancelled',
+  'thread.turnFailed': 'Turn failed',
   'thread.turnComplete': 'Turn completed',
   'thread.senderAgent': 'Agent',
   'thread.senderYou': 'You',
