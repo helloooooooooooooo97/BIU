@@ -20,7 +20,9 @@ import { SidebarRow } from '@biu/web-session-view/sidebar-row'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { chromeIcon, chromeIconClass } from './chrome-icon.ts'
 import {
+  formatSessionFullTime,
   formatSessionTime,
+  useMinuteTick,
   type AgentSidebarPrefs,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
@@ -203,7 +205,15 @@ export const SessionRow = memo(function SessionRow({
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
   const isBlockedStep = Boolean(pipelineStep?.blocked)
   const resolvedStatus = isBlockedStep ? 'idle' : resolveMascotStatus(status, busy)
-  const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
+  const showsTimeNode =
+    showTime &&
+    !isBlockedStep &&
+    resolvedStatus !== 'waiting' &&
+    resolvedStatus !== 'error' &&
+    Boolean(item.updatedAt)
+  const nowTick = useMinuteTick(showsTimeNode)
+  const timeLabel = showsTimeNode && locale ? formatSessionTime(item.updatedAt, nowTick || undefined, locale) : ''
+  const timeTooltip = showsTimeNode && locale ? formatSessionFullTime(item.updatedAt, locale) : ''
   const acpBadge = acpRowBadgeLabel(item)
   const label = (
     <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
@@ -246,8 +256,9 @@ export const SessionRow = memo(function SessionRow({
       </span>
     ) : timeLabel ? (
       <span
-        className="sidebar-session-time shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
+        className="sidebar-session-time shrink-0 whitespace-nowrap text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
         data-testid="sidebar-session-time"
+        title={timeTooltip || undefined}
       >
         {timeLabel}
       </span>

@@ -3,7 +3,12 @@ export { AcpCliIcon, resolveAcpCliIconKey, type AcpCliIconKey } from './acp-cli-
 export { copyTextToClipboard } from './clipboard.ts'
 export { runWithFinally } from '@biu/web-client/async-utils'
 export { ensureStyleTag } from './style-tag.ts'
-export { formatRelativeTime, formatShortDateTime } from './time-format.ts'
+export {
+  formatCompactRelativeTime,
+  formatFullDateTime,
+  formatRelativeTime,
+  formatShortDateTime,
+} from './time-format.ts'
 export {
   IMAGE_MIMES,
   imageFileFingerprint,

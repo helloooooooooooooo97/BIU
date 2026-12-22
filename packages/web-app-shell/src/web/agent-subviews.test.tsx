@@ -10,6 +10,7 @@ import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
+import { resetI18nForTesting, setLocalePreference } from '@biu/public-i18n'
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
 import { SessionRow } from './chat-sidebar-session-row.tsx'
@@ -366,6 +367,131 @@ describe('sidebar ACP session row layout', () => {
       sidebarCss,
       /\.chat-session-row:has\(> \.chat-session-row-star, > \.chat-session-row-more\):is\(:hover, \.is-menu-open\)\s+\.sidebar-session-time/,
     )
+  })
+
+  it('renders compact relative time with full local tooltip, tabular-nums, and keeps pipeline step badge aligned', () => {
+    vi.useFakeTimers()
+    const base = new Date(2026, 11, 22, 14, 30, 0).getTime()
+    vi.setSystemTime(base)
+    setLocalePreference('zh-CN')
+    try {
+      const updatedAt = base - 2 * 60 * 60_000 - 15_000
+      const item: SessionListItem = {
+        id: 'rel-1',
+        title: '侧栏时间戳测试',
+        eventCount: 2,
+        updatedAt,
+      }
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/rel-1']}>
+          <SessionRow
+            item={item}
+            active={false}
+            busy={false}
+            dancing={false}
+            pipelineStep={{ layer: 2, completed: true, blocked: false, prereqCompleted: 1, prereqTotal: 1 }}
+            rowMainProps={rowMainProps}
+            onDelete={() => undefined}
+            onPin={() => undefined}
+          />
+        </MemoryRouter>,
+      )
+
+      const timeEl = view.getByTestId('sidebar-session-time')
+      assert.equal(timeEl.textContent, '2小时')
+      assert.ok(timeEl.classList.contains('tabular-nums'))
+      assert.ok(timeEl.classList.contains('shrink-0'))
+      assert.ok(timeEl.classList.contains('whitespace-nowrap'))
+      const title = timeEl.getAttribute('title') ?? ''
+      assert.ok(title.includes('2026'))
+      assert.ok(title.includes('12:29:45'))
+
+      // Pipeline step badge remains in endTrail right before the runtime icon, unaffected by relative time
+      const row = view.container.querySelector('.chat-session-row')!
+      const mainEl = row.querySelector('.chat-session-row-main')!
+      const stepBadge = view.getByTestId('sidebar-pipeline-step-badge')
+      const runtimeBadge = view.getByTestId('sidebar-session-native-badge')
+      assert.ok(mainEl.contains(timeEl))
+      assert.equal(mainEl.contains(stepBadge), false)
+      const children = [...row.children]
+      assert.equal(children.indexOf(stepBadge) + 1, children.indexOf(runtimeBadge))
+      assert.equal(children.at(-1), runtimeBadge)
+
+      // Switching locale updates the compact label
+      act(() => {
+        setLocalePreference('en-US')
+      })
+      assert.equal(timeEl.textContent, '2h')
+    } finally {
+      resetI18nForTesting()
+      vi.useRealTimers()
+    }
+  })
+
+  it('ticks minute-by-minute while visible and pauses while document is hidden', () => {
+    vi.useFakeTimers()
+    const base = new Date(2026, 11, 22, 14, 30, 0).getTime()
+    vi.setSystemTime(base)
+    setLocalePreference('zh-CN')
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    let visibility: DocumentVisibilityState = 'visible'
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    })
+    try {
+      const item: SessionListItem = {
+        id: 'tick-1',
+        title: '刚刚更新',
+        eventCount: 1,
+        updatedAt: base,
+      }
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/tick-1']}>
+          <SessionRow
+            item={item}
+            active={false}
+            busy={false}
+            dancing={false}
+            rowMainProps={rowMainProps}
+            onDelete={() => undefined}
+            onPin={() => undefined}
+          />
+        </MemoryRouter>,
+      )
+
+      const timeEl = view.getByTestId('sidebar-session-time')
+      assert.equal(timeEl.textContent, '刚刚')
+
+      act(() => {
+        vi.advanceTimersByTime(60_000)
+      })
+      assert.equal(timeEl.textContent, '1分钟')
+
+      act(() => {
+        vi.advanceTimersByTime(60_000)
+      })
+      assert.equal(timeEl.textContent, '2分钟')
+
+      // Hidden tab does not trigger re-renders / label jumps
+      visibility = 'hidden'
+      act(() => {
+        vi.advanceTimersByTime(3 * 60_000)
+      })
+      assert.equal(timeEl.textContent, '2分钟')
+
+      // Becoming visible again immediately catches up
+      visibility = 'visible'
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      assert.equal(timeEl.textContent, '5分钟')
+    } finally {
+      if (originalVisibility) Object.defineProperty(document, 'visibilityState', originalVisibility)
+      else delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState
+      resetI18nForTesting()
+      vi.useRealTimers()
+    }
   })
 
   it('hides the ACP badge in iconRail mode and uses an 18px mascot', () => {

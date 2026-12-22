@@ -2,8 +2,40 @@ import {
   formatDateTimeIntl,
   formatRelativeUnitIntl,
   getLocale,
+  isNamespaceLoaded,
+  t,
   type Locale,
 } from '@biu/public-i18n'
+import { BIU_UI_I18N_NS, ensureBiuUiLocales } from './locales/index.ts'
+
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+const THIRTY_DAYS_MS = 30 * DAY_MS
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function compactTimeText(
+  key: 'justNow' | 'minutes' | 'hours' | 'days',
+  locale: Locale,
+  count?: number,
+): string {
+  ensureBiuUiLocales()
+  if (isNamespaceLoaded(BIU_UI_I18N_NS, locale)) {
+    return t(
+      `time.compact.${key}`,
+      count === undefined ? undefined : { count },
+      { ns: BIU_UI_I18N_NS, locale },
+    )
+  }
+  const isEn = locale === 'en-US'
+  if (key === 'justNow') return isEn ? 'now' : '刚刚'
+  if (key === 'minutes') return isEn ? `${count}m` : `${count}分钟`
+  if (key === 'hours') return isEn ? `${count}h` : `${count}小时`
+  return isEn ? `${count}d` : `${count}天`
+}
 
 function capitalizeInitial(label: string): string {
   if (!label) return label
@@ -74,4 +106,55 @@ export function formatShortDateTime(
   if (sameDay) return time
   const day = formatDateTimeIntl(date, { month: 'numeric', day: 'numeric' }, locale)
   return `${day} ${time}`
+}
+
+/**
+ * Compact elapsed relative timestamp for dense 240px sidebar rows:
+ * - < 1 min -> `刚刚` / `now`
+ * - 1–59 min -> `5分钟` / `5m`
+ * - 1–23 hr -> `2小时` / `2h`
+ * - 1–29 days -> `3天` / `3d`
+ * - >= 30 days -> `MM-DD` (same year) or `YYYY-MM-DD` (cross-year)
+ */
+export function formatCompactRelativeTime(
+  ts?: number,
+  now = Date.now(),
+  locale: Locale = getLocale(),
+): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const cur = new Date(now)
+  const diffMs = now - ts
+  if (diffMs < MINUTE_MS) return compactTimeText('justNow', locale)
+  if (diffMs < HOUR_MS) return compactTimeText('minutes', locale, Math.floor(diffMs / MINUTE_MS))
+  if (diffMs < DAY_MS) return compactTimeText('hours', locale, Math.floor(diffMs / HOUR_MS))
+  if (diffMs < THIRTY_DAYS_MS) return compactTimeText('days', locale, Math.floor(diffMs / DAY_MS))
+  const mmdd = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+  return d.getFullYear() === cur.getFullYear() ? mmdd : `${d.getFullYear()}-${mmdd}`
+}
+
+/**
+ * Full localized date and time (24-hour) for hover tooltips on compact timestamps.
+ */
+export function formatFullDateTime(
+  ts?: number,
+  locale: Locale = getLocale(),
+): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return formatDateTimeIntl(
+    d,
+    {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    },
+    locale,
+  )
 }
