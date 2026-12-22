@@ -10,6 +10,7 @@ import type { SlotsService } from '@biu/web-slots'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { restoreInspectorDbPaths, snapshotInspectorDbPaths } from './data-bridge.ts'
 import { Workbench } from './workbench.tsx'
 import { writeLocalWorkbenchBind, writeStoredSplitTree } from './workbench-layout-store.ts'
 import type { SplitNode } from './workbench-split-tree.ts'
@@ -922,7 +923,7 @@ test('Workbench renders bound agent SidebarMascot + 5-state orbital ring instead
   emitAppEvent('biu:inspector-caption', { id: 'terminal::agent-cli', label: '' })
 })
 
-test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab opens Agent, switching Agent switches active terminal view, and inline rename is disabled', async () => {
+test('Clicking Agent-bound terminal tabs activates the tab without switching the main Agent chat, keeps inline rename disabled, and still follows sidebar Agent switches', async () => {
   setWorkbenchMode('independent')
   const ctx = new Context()
   await ctx.plugin(slots)
@@ -947,11 +948,12 @@ test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab op
   )
 
   const { useSessionView, sessionView, update } = makeReactiveSessionView({
-    agentId: 'agent-a',
+    agentId: 'agent-ctrl',
     inspectorReady: true,
   })
 
   const openedAgents: Array<{ agentId: string; keepUrl?: boolean }> = []
+  const navigatedUrls: string[] = []
   const offOpenAgent = onAppEvent('biu:open-agent', (detail) => {
     if (detail) openedAgents.push(detail)
   })
@@ -966,6 +968,8 @@ test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab op
       slots={slotSvc}
       renderSlot={() => null}
       collections={[]}
+      locationPathname="/w/default"
+      onNavigate={(to) => navigatedUrls.push(to)}
     />,
   )
 
@@ -993,30 +997,148 @@ test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab op
     expect(view.getByTestId('inspector-tab-terminal::tb').getAttribute('data-agent-id')).toBe('agent-b')
   })
 
-  // Direction A: Clicking Agent A's terminal tab activates it AND emits biu:open-agent(agent-a)
+  // Clicking Agent A's terminal tab activates it WITHOUT emitting biu:open-agent or changing main session URL
   const tabABtn = view.getByTestId('inspector-tab-terminal::ta').querySelector('button.inspector-tab-main')!
   fireEvent.click(tabABtn)
-  expect(openedAgents.at(-1)).toEqual({ agentId: 'agent-a', keepUrl: true })
   await waitFor(() => {
     expect(view.getByTestId('inspector-tab-terminal::ta').getAttribute('aria-selected')).toBe('true')
   })
+  expect(openedAgents).toEqual([])
+  expect(navigatedUrls.filter((u) => u.startsWith('/agents/'))).toEqual([])
 
   // Clicking an already-active bound terminal tab must NOT enter inline rename (name is locked to Agent)
   fireEvent.click(tabABtn)
   expect(view.queryByTestId('inspector-tab-rename-input-terminal::ta')).toBeNull()
 
-  // Direction B: Switching active Agent from agent-a -> agent-b while viewing a terminal tab
-  // automatically activates Agent B's open bound terminal tab!
-  act(() => {
-    update({ agentId: 'agent-b' })
-  })
+  // Clicking Agent B's terminal tab also keeps the left main chat Agent untouched
+  const tabBBtn = view.getByTestId('inspector-tab-terminal::tb').querySelector('button.inspector-tab-main')!
+  fireEvent.click(tabBBtn)
   await waitFor(() => {
     expect(view.getByTestId('inspector-tab-terminal::tb').getAttribute('aria-selected')).toBe('true')
   })
+  expect(openedAgents).toEqual([])
+  expect(navigatedUrls.filter((u) => u.startsWith('/agents/'))).toEqual([])
+
+  // Direction B: Switching active Agent from agent-ctrl -> agent-a while viewing a terminal tab
+  // still automatically focuses Agent A's open bound terminal tab in the workbench
+  act(() => {
+    update({ agentId: 'agent-a' })
+  })
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-terminal::ta').getAttribute('aria-selected')).toBe('true')
+  })
+  expect(openedAgents).toEqual([])
 
   offOpenAgent()
   emitAppEvent('biu:inspector-caption', { id: 'terminal::ta', label: '' })
   emitAppEvent('biu:inspector-caption', { id: 'terminal::tb', label: '' })
+})
+
+test('Switching to an Agent record tab in the workbench does not emit biu:open-agent or hijack the main session URL', async () => {
+  const prevDbPaths = snapshotInspectorDbPaths()
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place(
+    'workbench-tabs',
+    (props: Record<string, unknown>) => (
+      <div data-testid="mock-db-pane" data-pane-id={String(props.paneId ?? '')}>
+        Database
+      </div>
+    ),
+    {
+      key: 'database:/agents',
+      props: () => ({ tabId: 'database:/agents', tabLabel: '代理记录', repeatable: true, requiresSession: false }),
+    },
+  )
+
+  const agentRecordPaneId = 'database:/agents::rec-other'
+  restoreInspectorDbPaths({
+    ...prevDbPaths,
+    [agentRecordPaneId]: '/database/agents/record/agent-other',
+  })
+
+  const openedAgents: Array<{ agentId: string; keepUrl?: boolean }> = []
+  const offOpenAgent = onAppEvent('biu:open-agent', (detail) => {
+    if (detail) openedAgents.push(detail)
+  })
+
+  try {
+    // 1. Independent mode: clicking Agent record tab stays under /w/default/... and emits no biu:open-agent
+    setWorkbenchMode('independent')
+    const independentNavs: string[] = []
+    const indSession = makeFakeSessionView('agent-ctrl')
+    const indView = render(
+      <Workbench
+        open
+        width={960}
+        onWidthChange={() => undefined}
+        useSessionView={indSession.useSessionView as never}
+        sessionView={indSession.sessionView as never}
+        slots={slotSvc}
+        renderSlot={() => null}
+        collections={[{ path: '/agents' }]}
+        locationPathname="/w/default"
+        onNavigate={(to) => independentNavs.push(to)}
+      />,
+    )
+
+    act(() => {
+      emitAppEvent('biu:workbench-tab', { tabId: agentRecordPaneId })
+    })
+    await waitFor(() => {
+      expect(indView.getByTestId(`inspector-tab-${agentRecordPaneId}`)).toBeTruthy()
+    })
+    fireEvent.click(indView.getByTestId(`inspector-tab-${agentRecordPaneId}`).querySelector('button.inspector-tab-main')!)
+    await waitFor(() => {
+      expect(indView.getByTestId(`inspector-tab-${agentRecordPaneId}`).getAttribute('aria-selected')).toBe('true')
+    })
+    expect(openedAgents).toEqual([])
+    expect(independentNavs.filter((u) => u.startsWith('/agents/'))).toEqual([])
+    indView.unmount()
+
+    // 2. Follow mode: clicking Agent record tab keeps main session URL pinned to agent-ctrl
+    setWorkbenchMode('follow')
+    const followNavs: string[] = []
+    const followSession = makeFakeSessionView('agent-ctrl')
+    const followView = render(
+      <Workbench
+        open
+        width={960}
+        onWidthChange={() => undefined}
+        useSessionView={followSession.useSessionView as never}
+        sessionView={followSession.sessionView as never}
+        slots={slotSvc}
+        renderSlot={() => null}
+        collections={[{ path: '/agents' }]}
+        locationPathname="/agents/agent-ctrl"
+        onNavigate={(to) => followNavs.push(to)}
+      />,
+    )
+
+    act(() => {
+      emitAppEvent('biu:workbench-tab', { tabId: agentRecordPaneId })
+    })
+    await waitFor(() => {
+      expect(followView.getByTestId(`inspector-tab-${agentRecordPaneId}`)).toBeTruthy()
+    })
+    fireEvent.click(followView.getByTestId(`inspector-tab-${agentRecordPaneId}`).querySelector('button.inspector-tab-main')!)
+    await waitFor(() => {
+      expect(followView.getByTestId(`inspector-tab-${agentRecordPaneId}`).getAttribute('aria-selected')).toBe('true')
+    })
+    expect(openedAgents).toEqual([])
+    expect(followNavs.some((u) => u.startsWith('/agents/agent-other'))).toBe(false)
+    expect(followNavs.every((u) => u.startsWith('/agents/agent-ctrl'))).toBe(true)
+  } finally {
+    offOpenAgent()
+    restoreInspectorDbPaths(prevDbPaths)
+  }
 })
 
 test('Agent-bound terminal tabs disable duplicate & split-duplicate (keeping split-move) and show detach tooltip on close button', async () => {
