@@ -13,7 +13,8 @@ import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
 import { SessionRow } from './chat-sidebar-session-row.tsx'
-import { ChatHeaderTrajectoryButton } from './chat-session-title.tsx'
+import { ChatHeaderMoreMenu, ChatHeaderTrajectoryButton } from './chat-session-title.tsx'
+import { registerShellDataBridge } from './data-bridge.ts'
 import { Workbench } from './workbench.tsx'
 
 function makeSession(id: string, title: string): SessionListItem {
@@ -456,5 +457,148 @@ describe('sidebar ACP session row layout', () => {
     } finally {
       off()
     }
+  })
+})
+
+describe('chat header more menu embeds shared layout preferences', () => {
+  it('renders anchored LayoutPrefsMenu with all 4 preferences and supports interactive toggling', async () => {
+    const state = { sessions: [makeSession('s-1', '研发助手')], agentId: 's-1' }
+    const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+    const sessionView = {
+      get: () => state,
+      setSessionTitle: async () => undefined,
+      refreshSessions: async () => undefined,
+    } as unknown as SessionViewService
+
+    const toggles: string[] = []
+    let mockPrefs = { wide: false, outlinePin: false, navPin: false }
+    let mockTheme: 'light' | 'dark' = 'light'
+
+    const unregister = registerShellDataBridge({
+      getPagePrefs: () => ({ ...mockPrefs }),
+      LayoutPrefsMenu: (props: Record<string, unknown>) => {
+        const [theme, setTheme] = useState<'light' | 'dark'>(mockTheme)
+        const [prefs, setPrefs] = useState(
+          (props.prefs as typeof mockPrefs | undefined) ?? mockPrefs,
+        )
+        return (
+          <div data-testid="mock-chat-layout-prefs-menu" className={String(props.className ?? '')}>
+            <button
+              type="button"
+              data-testid="mock-theme-light"
+              aria-pressed={theme === 'light'}
+              onClick={() => {
+                mockTheme = 'light'
+                setTheme('light')
+                toggles.push('theme:light')
+              }}
+            >
+              日间
+            </button>
+            <button
+              type="button"
+              data-testid="mock-theme-dark"
+              aria-pressed={theme === 'dark'}
+              onClick={() => {
+                mockTheme = 'dark'
+                setTheme('dark')
+                toggles.push('theme:dark')
+              }}
+            >
+              夜间
+            </button>
+            <button
+              type="button"
+              data-testid="mock-wide"
+              aria-checked={prefs.wide}
+              onClick={() => {
+                mockPrefs = { ...mockPrefs, wide: !prefs.wide }
+                setPrefs(mockPrefs)
+                toggles.push(`wide:${mockPrefs.wide}`)
+              }}
+            >
+              宽屏
+            </button>
+            <button
+              type="button"
+              data-testid="mock-outline-pin"
+              aria-checked={prefs.outlinePin}
+              onClick={() => {
+                mockPrefs = { ...mockPrefs, outlinePin: !prefs.outlinePin }
+                setPrefs(mockPrefs)
+                toggles.push(`outlinePin:${mockPrefs.outlinePin}`)
+              }}
+            >
+              目录常驻
+            </button>
+            <button
+              type="button"
+              data-testid="mock-nav-pin"
+              aria-checked={prefs.navPin}
+              onClick={() => {
+                mockPrefs = { ...mockPrefs, navPin: !prefs.navPin }
+                setPrefs(mockPrefs)
+                toggles.push(`navPin:${mockPrefs.navPin}`)
+              }}
+            >
+              翻页常驻
+            </button>
+          </div>
+        )
+      },
+    })
+
+    try {
+      const view = render(
+        <ChatHeaderMoreMenu
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          localOnly={false}
+          onStartRename={() => undefined}
+          onOpenConfig={() => undefined}
+        />,
+      )
+      const trigger = view.getByTestId('chat-header-more')
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+      fireEvent.click(trigger)
+
+      const menu = await waitFor(() => view.getByTestId('chat-header-more-menu'))
+      assert.equal(menu.classList.contains('inspector-pane-more-menu'), true)
+      const wrap = view.getByTestId('chat-more-layout-prefs')
+      assert.equal(wrap.classList.contains('inspector-pane-layout-prefs'), true)
+      const prefsMenu = view.getByTestId('mock-chat-layout-prefs-menu')
+      assert.equal(prefsMenu.classList.contains('is-anchored'), true)
+      assert.match(prefsMenu.textContent ?? '', /日间/)
+      assert.match(prefsMenu.textContent ?? '', /夜间/)
+      assert.match(prefsMenu.textContent ?? '', /宽屏/)
+      assert.match(prefsMenu.textContent ?? '', /目录常驻/)
+      assert.match(prefsMenu.textContent ?? '', /翻页常驻/)
+
+      // Toggling preferences keeps the menu open and updates each setting interactively.
+      fireEvent.click(view.getByTestId('mock-theme-dark'))
+      fireEvent.click(view.getByTestId('mock-theme-light'))
+      fireEvent.click(view.getByTestId('mock-wide'))
+      fireEvent.click(view.getByTestId('mock-outline-pin'))
+      fireEvent.click(view.getByTestId('mock-nav-pin'))
+
+      assert.deepEqual(toggles, [
+        'theme:dark',
+        'theme:light',
+        'wide:true',
+        'outlinePin:true',
+        'navPin:true',
+      ])
+      assert.ok(view.queryByTestId('chat-header-more-menu'))
+    } finally {
+      unregister()
+    }
+  })
+
+  it('applies wide-page preference to main chat max-width in style.css', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+    assert.match(
+      css,
+      /html\[data-wide-page="1"\] \.app-shell-agent \[data-testid="agent-center"\] \.chat-pane\s*\{[^}]*--biu-chat-max-width:\s*none/s,
+    )
   })
 })

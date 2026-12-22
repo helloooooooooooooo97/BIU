@@ -1502,6 +1502,10 @@ html.dark .traj-usage-ring.is-hist {
   container-name: agent-center;
 }
 
+html[data-wide-page="1"] .app-shell-agent [data-testid="agent-center"] .chat-pane {
+  --biu-chat-max-width: none;
+}
+
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-stage,
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-composer-dock {
   padding-left: var(--biu-pad-page);

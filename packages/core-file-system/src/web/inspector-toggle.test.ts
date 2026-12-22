@@ -5,13 +5,14 @@ import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { afterEach, test, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { RecordEmojiBoard, SidebarFold } from '@biu/biu-ui'
 import { ATOMIC_FIELD_TYPES, TAG_PROPERTY_TYPES, type CollectionSchema } from '@biu/type-file-system'
 import { jsxDEV, jsxsDEV } from '../../../../jsx-prod-dev-runtime.ts'
 import { emptyFilterGroup } from '../query-logic.ts'
 import { EMPTY_HOLD_NODES, bucketsReadyToCache, clearListCache, collectionFromAppUrl, dropListCacheRecords, emptyListHold, forgetListCache, listCacheKey, listHoldFromCache, listHoldResetKey, peekListCache, recordsFingerprint, remapGroupedRecords, rememberListCache, schemaFingerprint, seedListCacheSnap, trashRecordId } from './browser-list-cache.ts'
 import { RecordActions } from './browser-row-controls.tsx'
+import { BrowserHeader } from './browser-header.tsx'
 import { CrumbTrail } from './crumb-trail.tsx'
 import { dataSidebarKind, isRecordTreeCollection, sortDataCollections } from './database-path.ts'
 import { FieldGlyph, VIEW_MODES, fieldGlyphKind } from './fsdb-cells.tsx'
@@ -191,10 +192,11 @@ test('SidebarFold, dataSidebarKind, tree nesting, and RecordEmojiBoard preserve 
   }
 })
 
-test('LayoutPrefsMenu and PaneConfigMenuItem manage wide, outlinePin, and navPin without view star', () => {
+test('LayoutPrefsMenu and PaneConfigMenuItem manage theme, wide, outlinePin, and navPin without view star', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
     new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
   )
+  document.documentElement.classList.remove('dark')
   persistPagePrefs({ wide: false, outlinePin: false, navPin: false })
 
   const menuView = render(
@@ -204,17 +206,35 @@ test('LayoutPrefsMenu and PaneConfigMenuItem manage wide, outlinePin, and navPin
     }),
   )
   const menu = menuView.getByTestId('fsdb-layout-menu')
+  assert.match(menu.textContent ?? '', /主题/)
+  assert.match(menu.textContent ?? '', /日间/)
+  assert.match(menu.textContent ?? '', /夜间/)
   assert.match(menu.textContent ?? '', /宽屏/)
   assert.match(menu.textContent ?? '', /目录常驻/)
   assert.match(menu.textContent ?? '', /翻页常驻/)
   assert.doesNotMatch(menu.textContent ?? '', /展开悬浮/)
 
-  const wideRow = Array.from(menu.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-    b.textContent?.includes('宽屏'),
-  )
-  assert.ok(wideRow)
+  const darkBtn = menuView.getByTestId('fsdb-layout-theme-dark')
+  const lightBtn = menuView.getByTestId('fsdb-layout-theme-light')
+  fireEvent.click(darkBtn)
+  assert.equal(document.documentElement.classList.contains('dark'), true)
+  assert.equal(darkBtn.getAttribute('aria-pressed'), 'true')
+  fireEvent.click(lightBtn)
+  assert.equal(document.documentElement.classList.contains('dark'), false)
+  assert.equal(lightBtn.getAttribute('aria-pressed'), 'true')
+
+  const wideRow = menuView.getByTestId('fsdb-layout-wide')
+  const outlineRow = menuView.getByTestId('fsdb-layout-outline-pin')
+  const navRow = menuView.getByTestId('fsdb-layout-nav-pin')
   fireEvent.click(wideRow)
+  fireEvent.click(outlineRow)
+  fireEvent.click(navRow)
   assert.equal(getPagePrefs().wide, true)
+  assert.equal(getPagePrefs().outlinePin, true)
+  assert.equal(getPagePrefs().navPin, true)
+  assert.equal(document.documentElement.dataset.widePage, '1')
+  assert.equal(document.documentElement.dataset.outlinePin, '1')
+  assert.equal(document.documentElement.dataset.navPin, '1')
   cleanup()
 
   // PaneConfigMenuItem renders 布局配置 trigger with anchored LayoutPrefsMenu
@@ -226,6 +246,45 @@ test('LayoutPrefsMenu and PaneConfigMenuItem manage wide, outlinePin, and navPin
   assert.equal(paneView.queryByTestId('fsdb-pane-width-narrow'), null)
   fireEvent.click(cfgBtn)
   assert.ok(document.body.querySelector('.is-anchored'))
+  cleanup()
+
+  // BrowserHeader more menu exposes all 4 preferences on /agents/<id> record detail pages without gating.
+  const headerView = render(
+    createElement(BrowserHeader, {
+      sidebarGone: false,
+      crumbs: [],
+      canCreate: false,
+      collectionPath: '/agents',
+      views: [],
+      activeViewId: null,
+      selected: { id: 'agent-1', title: '测试代理' },
+      detailId: 'agent-1',
+      detailRow: { id: 'agent-1', title: '测试代理' },
+      title: '代理',
+      nested: false,
+      localData: false,
+      layoutOpen: true,
+      layoutRef: { current: null },
+      inspectorOpen: false,
+      pagePrefs: getPagePrefs(),
+      crumbRef: { current: null },
+      onCreateRecord: () => undefined,
+      onAddEmptyView: () => undefined,
+      onSelectView: () => undefined,
+      onToggleLayout: () => undefined,
+      onCloseLayout: () => undefined,
+    }),
+  )
+  const headerMenu = await waitFor(() => headerView.getByTestId('fsdb-layout-menu'))
+  assert.ok(headerMenu.querySelector('[data-testid="fsdb-layout-theme-light"]'))
+  assert.ok(headerMenu.querySelector('[data-testid="fsdb-layout-theme-dark"]'))
+  assert.ok(headerMenu.querySelector('[data-testid="fsdb-layout-wide"]'))
+  assert.ok(headerMenu.querySelector('[data-testid="fsdb-layout-outline-pin"]'))
+  assert.ok(headerMenu.querySelector('[data-testid="fsdb-layout-nav-pin"]'))
+
+  const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
+  assert.match(fsdbCss, /\.fsdb-detail-float-nav\{[^}]*opacity:0;transition:opacity \.16s ease/)
+  assert.match(fsdbCss, /html\[data-nav-pin="1"\] \.fsdb-detail-float-nav\{[^}]*opacity:1/)
 })
 
 test('RecordDetail renders explicit share target inside pane menu in delete -> share -> config order', () => {
