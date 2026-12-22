@@ -56,7 +56,7 @@ function createHarness() {
     accountEvents,
     workspaceBroadcasts,
     emitState(snapshot: AgentStateNotifySnapshot) {
-      ctx.emit('agent/state' as never, snapshot as never)
+      ;(ctx.emit as (name: string, payload: unknown) => void)('agent/state', snapshot)
     },
     async start() {
       fiber = (await ctx.plugin({ apply })) as unknown as { dispose?: () => Promise<void> | void }
@@ -136,18 +136,22 @@ test('emits notices and toasts for working -> waiting, working -> error, and wor
 
         const byTitle = new Map(rows.map((r) => [r.title, r]))
         assert.equal(byTitle.get('研发助手 需要审批')?.kind, 'approval')
+        assert.equal(byTitle.get('研发助手 需要审批')?.level, 'warning')
         assert.equal(byTitle.get('研发助手 需要审批')?.href, '/agents/agent-1')
         assert.match(byTitle.get('研发助手 需要审批')?.body ?? '', /2 项操作/)
 
         assert.equal(byTitle.get('研发助手 已完成')?.kind, 'session')
+        assert.equal(byTitle.get('研发助手 已完成')?.level, 'success')
         assert.equal(byTitle.get('研发助手 已完成')?.href, '/agents/agent-1')
-        assert.match(byTitle.get('研发助手 已完成')?.body ?? '', /12 秒/)
+        assert.equal(byTitle.get('研发助手 已完成')?.body, '耗时 12s')
 
         assert.equal(byTitle.get('研发助手 执行出错')?.kind, 'session')
+        assert.equal(byTitle.get('研发助手 执行出错')?.level, 'error')
         assert.equal(byTitle.get('研发助手 执行出错')?.body, 'rate_limit')
         assert.equal(byTitle.get('研发助手 执行出错')?.href, '/agents/agent-1')
 
         assert.equal(byTitle.get('终端助手 等待输入')?.kind, 'session')
+        assert.equal(byTitle.get('终端助手 等待输入')?.level, 'warning')
         assert.equal(byTitle.get('终端助手 等待输入')?.href, '/agents/agent-2')
 
         const toasts = h.accountEvents.filter((e) => e.type === 'ui/toast')
@@ -310,7 +314,7 @@ test('cleans up tracked agent on session/deleted and stops notifying after dispo
     await runWithAccount('acct-alice', () =>
       runWithRequestWorkspace('ws-1', async () => {
         h.emitState({ agentId: 'agent-del', revision: 2, state: 'working', updatedAt: 1_000 })
-        h.ctx.emit('session/deleted' as never, { agentId: 'agent-del' } as never)
+        ;(h.ctx.emit as (name: string, payload: unknown) => void)('session/deleted', { agentId: 'agent-del' })
         // Next state is treated as a fresh baseline, so no notification fires.
         h.emitState({
           agentId: 'agent-del',

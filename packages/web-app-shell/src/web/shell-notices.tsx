@@ -13,7 +13,7 @@ import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
-import { formatRelativeTime as formatNoticeTime } from '@biu/biu-ui/time-format'
+import { formatDateTimeIntl, getLocale, type Locale } from '@biu/public-i18n'
 import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
@@ -59,16 +59,79 @@ function SideAction({
   )
 }
 
+export type NoticeTone = 'ok' | 'danger' | 'warn' | 'info'
+
 type NoticeRow = {
   id: string
   title?: string
   body?: string
   kind?: string
+  level?: string
   read?: boolean
   href?: string
   sourceKey?: string
   createdAt?: number
   updatedAt?: number
+}
+
+export function resolveNoticeTone(
+  row: Pick<NoticeRow, 'level' | 'kind' | 'sourceKey' | 'title'>,
+): NoticeTone {
+  if (row.level === 'success') return 'ok'
+  if (row.level === 'error') return 'danger'
+  if (row.level === 'warning') return 'warn'
+  if (row.level === 'info') return 'info'
+  const src = String(row.sourceKey ?? '').trim()
+  if (src) {
+    if (/:idle$|:done$/i.test(src)) return 'ok'
+    if (/:error$/i.test(src)) return 'danger'
+    if (/:waiting:/i.test(src) || /^approval:/i.test(src)) return 'warn'
+  }
+  if (row.kind === 'approval') return 'warn'
+  const title = String(row.title ?? '')
+  if (/执行出错|失败|\berror\b|\bfailed\b/i.test(title)) return 'danger'
+  if (/需要审批|等待审批|等待输入/i.test(title)) return 'warn'
+  if (/已完成|已合并/i.test(title)) return 'ok'
+  return 'info'
+}
+
+export function formatNoticeRelativeTime(
+  ts?: number,
+  now = Date.now(),
+  locale: Locale = getLocale(),
+): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
+  const date = new Date(ts)
+  if (Number.isNaN(date.getTime())) return ''
+  const diffSec = Math.max(0, Math.round((now - date.getTime()) / 1000))
+  const isZh = locale.toLowerCase().startsWith('zh')
+  if (diffSec < 45) return isZh ? '刚刚' : 'Just now'
+  const diffMin = Math.round(diffSec / 60)
+  if (diffMin < 60) return isZh ? `${diffMin}分钟前` : `${diffMin}m ago`
+  const diffHour = Math.round(diffMin / 60)
+  if (diffHour < 24) return isZh ? `${diffHour}小时前` : `${diffHour}h ago`
+  const diffDay = Math.round(diffHour / 24)
+  if (diffDay < 30) return isZh ? `${diffDay}天前` : `${diffDay}d ago`
+  return formatDateTimeIntl(date, { year: 'numeric', month: '2-digit', day: '2-digit' }, locale)
+}
+
+export function formatNoticeFullTime(ts?: number, locale: Locale = getLocale()): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
+  const date = new Date(ts)
+  if (Number.isNaN(date.getTime())) return ''
+  return formatDateTimeIntl(
+    date,
+    {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    },
+    locale,
+  )
 }
 
 function agentIdFromPath(path: string) {
@@ -139,13 +202,16 @@ function compactUrlForPreview(rawUrl: string): string {
   }
 }
 
+const LEGACY_ELAPSED_RE = /^本轮耗时\s*(\d+)\s*秒[，,]\s*可前往查看结果。?$/
+
 export function formatNoticePreviewText(text: string): string {
   if (!text) return ''
-  return text
+  const normalized = text
     .replace(INLINE_MARKDOWN_LINK_RE, '$1')
     .replace(RAW_URL_RE, (match) => compactUrlForPreview(match))
     .replace(/\s+/g, ' ')
     .trim()
+  return normalized.replace(LEGACY_ELAPSED_RE, '耗时 $1s')
 }
 
 export type ParsedNoticeBody = {
@@ -233,15 +299,6 @@ function NoticeBody({ parsed, expanded }: { parsed: ParsedNoticeBody; expanded: 
   )
 }
 
-function noticeKindLabel(kind: string | undefined, t: (key: string) => string) {
-  if (kind === 'channel') return t('notices.kind.channel')
-  if (kind === 'system') return t('notices.kind.system')
-  if (kind === 'approval') return t('notices.kind.approval')
-  if (kind === 'task') return t('notices.kind.task')
-  if (kind === 'session') return t('notices.kind.session')
-  return ''
-}
-
 function NoticeBell({
   open,
   onOpenChange,
@@ -261,7 +318,7 @@ function NoticeBell({
         sort: 'updatedAt',
         dir: 'desc',
         limit: 40,
-        columns: 'id,title,body,kind,read,href,sourceKey,createdAt,updatedAt',
+        columns: 'id,title,body,kind,level,read,href,sourceKey,createdAt,updatedAt',
       },
     })
       .then((data) => {
@@ -272,11 +329,13 @@ function NoticeBell({
             if (!id) return []
             const createdAt = Number(item.createdAt) || 0
             const updatedAt = Number(item.updatedAt) || createdAt
+            const level = typeof item.level === 'string' && item.level.trim() ? item.level.trim() : undefined
             return [{
               id,
               title: String(item.title ?? ''),
               body: String(item.body ?? ''),
               kind: String(item.kind ?? ''),
+              ...(level ? { level } : {}),
               read: item.read === true,
               href: String(item.href ?? ''),
               sourceKey: String(item.sourceKey ?? ''),
@@ -458,51 +517,64 @@ function NoticeBell({
           {inbox.length ? (
             <ul className="shell-notify-list">
               {inbox.map((row) => {
-                const kind = noticeKindLabel(row.kind, t)
-                const time = formatNoticeTime(row.updatedAt || row.createdAt)
+                const ts = row.updatedAt || row.createdAt
+                const time = formatNoticeRelativeTime(ts)
+                const fullTime = formatNoticeFullTime(ts)
                 const parsed = parsedBodies.get(row.id) ?? null
+                const hasBody = Boolean(parsed && (parsed.previewText || parsed.images.length || parsed.files.length))
                 const expandable = Boolean(parsed && isNoticeBodyExpandable(parsed))
                 const expanded = Boolean(expandedIds[row.id])
                 const isUnread = row.read !== true
+                const tone = resolveNoticeTone(row)
                 return (
                   <li key={row.id} className="shell-notify-row">
                     <div
-                      className={`shell-notify-card${isUnread ? ' is-unread' : ''}${expanded ? ' is-expanded' : ''}${expandable ? ' has-expand' : ''}`}
+                      className={`shell-notify-card${isUnread ? ' is-unread' : ' is-read'}${expanded ? ' is-expanded' : ''}${expandable ? ' has-expand' : ''}`}
+                      data-tone={tone}
                     >
                       <button
                         type="button"
-                        className={`shell-notify-item${isUnread ? ' is-unread' : ''}`}
+                        className={`shell-notify-item${isUnread ? ' is-unread' : ' is-read'}`}
                         data-testid="chrome-notify-item"
                         onClick={() => openRow(row)}
                       >
-                        {isUnread || kind || time ? (
-                          <span className="shell-notify-meta">
-                            <span className="shell-notify-meta-left">
-                              {isUnread ? <span className="shell-notify-dot" aria-hidden /> : null}
-                              {kind ? (
-                                <span className="shell-notify-kind" data-kind={row.kind || undefined}>
-                                  {kind}
-                                </span>
-                              ) : null}
-                            </span>
-                            {time ? <span className="shell-notify-time">{time}</span> : null}
+                        <span className="shell-notify-line1">
+                          <span className="shell-notify-dot-slot" aria-hidden>
+                            {isUnread ? (
+                              <span
+                                className="shell-notify-dot"
+                                data-tone={tone}
+                                data-testid="chrome-notify-dot"
+                              />
+                            ) : null}
+                          </span>
+                          <span className="shell-notify-title">{row.title || t('notices.title')}</span>
+                        </span>
+                        {hasBody && parsed ? <NoticeBody parsed={parsed} expanded={expanded} /> : null}
+                      </button>
+                      <div className="shell-notify-aside">
+                        {time ? (
+                          <span
+                            className="shell-notify-time"
+                            data-testid="chrome-notify-time"
+                            title={fullTime || undefined}
+                          >
+                            {time}
                           </span>
                         ) : null}
-                        <span className="shell-notify-title">{row.title || t('notices.title')}</span>
-                        {parsed ? <NoticeBody parsed={parsed} expanded={expanded} /> : null}
-                      </button>
-                      {isUnread ? (
-                        <button
-                          type="button"
-                          className="shell-notify-item-read"
-                          data-testid="chrome-notify-item-read"
-                          title={t('notices.markRead')}
-                          aria-label={t('notices.markRead')}
-                          onClick={() => markOneRead(row.id)}
-                        >
-                          <CheckIcon className="size-3.5" aria-hidden />
-                        </button>
-                      ) : null}
+                        {isUnread ? (
+                          <button
+                            type="button"
+                            className="shell-notify-item-read"
+                            data-testid="chrome-notify-item-read"
+                            title={t('notices.markRead')}
+                            aria-label={t('notices.markRead')}
+                            onClick={() => markOneRead(row.id)}
+                          >
+                            <CheckIcon className="size-3.5" aria-hidden />
+                          </button>
+                        ) : null}
+                      </div>
                       {expandable ? (
                         <div className="shell-notify-card-foot">
                           <button

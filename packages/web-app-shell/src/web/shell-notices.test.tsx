@@ -7,9 +7,12 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import {
+  formatNoticeFullTime,
   formatNoticePreviewText,
+  formatNoticeRelativeTime,
   isNoticeBodyExpandable,
   parseNoticeBody,
+  resolveNoticeTone,
   ShellSidePlaces,
   shouldSilenceToast,
 } from './shell-notices.tsx'
@@ -25,6 +28,34 @@ describe('shell-notices formatting helpers', () => {
 
     const withMdLink = formatNoticePreviewText('请查看 [PR #3002](https://github.com/org/repo/pull/3002) 的变更。')
     assert.equal(withMdLink, '请查看 PR #3002 的变更。')
+
+    assert.equal(formatNoticePreviewText('本轮耗时 151 秒，可前往查看结果'), '耗时 151s')
+  })
+
+  it('resolves semantic dot tones from explicit level, legacy sourceKey, kind, and title', () => {
+    assert.equal(resolveNoticeTone({ level: 'success', kind: 'session', title: '任意' }), 'ok')
+    assert.equal(resolveNoticeTone({ level: 'error', kind: 'session', title: '任意' }), 'danger')
+    assert.equal(resolveNoticeTone({ level: 'warning', kind: 'session', title: '任意' }), 'warn')
+    assert.equal(resolveNoticeTone({ level: 'info', kind: 'system', title: '任意' }), 'info')
+
+    assert.equal(resolveNoticeTone({ kind: 'session', sourceKey: 'agent-state:a1:idle', title: '控制中心 已完成' }), 'ok')
+    assert.equal(resolveNoticeTone({ kind: 'session', sourceKey: 'agent-state:a1:error', title: '控制中心 执行出错' }), 'danger')
+    assert.equal(resolveNoticeTone({ kind: 'approval', sourceKey: 'agent-state:a1:waiting:approval', title: '需要审批' }), 'warn')
+    assert.equal(resolveNoticeTone({ kind: 'session', sourceKey: 'agent-notify:1', title: '控制中心 已完成' }), 'ok')
+    assert.equal(resolveNoticeTone({ kind: 'system', sourceKey: 'agent-notify:2', title: '普通通知' }), 'info')
+  })
+
+  it('formats concise relative timestamps with full tooltip datetime', () => {
+    const now = new Date(2026, 11, 22, 14, 30, 0).getTime()
+    assert.equal(formatNoticeRelativeTime(now - 10_000, now, 'zh-CN'), '刚刚')
+    assert.equal(formatNoticeRelativeTime(now - 5 * 60_000, now, 'zh-CN'), '5分钟前')
+    assert.equal(formatNoticeRelativeTime(now - 2 * 3600_000, now, 'zh-CN'), '2小时前')
+    assert.equal(formatNoticeRelativeTime(now - 3 * 86400_000, now, 'zh-CN'), '3天前')
+    assert.equal(formatNoticeRelativeTime(now - 10_000, now, 'en-US'), 'Just now')
+    assert.equal(formatNoticeRelativeTime(now - 5 * 60_000, now, 'en-US'), '5m ago')
+    assert.equal(formatNoticeRelativeTime(now - 2 * 3600_000, now, 'en-US'), '2h ago')
+    assert.equal(formatNoticeRelativeTime(now - 3 * 86400_000, now, 'en-US'), '3d ago')
+    assert.match(formatNoticeFullTime(now, 'zh-CN'), /2026\/12\/22 14:30:00/)
   })
 
   it('separates plain text, standalone image attachments, and standalone file links in parseNoticeBody', () => {
@@ -86,18 +117,30 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
         title: 'PR #3001 已合并：CLI 鉴权引导、db_list 降噪与 db_create /agents prompt',
         body: LONG_PR_BODY,
         kind: 'task',
+        level: 'success',
         read: false,
         href: '/pages/page-1',
         updatedAt: Date.now(),
       },
       {
-        id: 'n-short',
-        title: '任务完成',
-        body: '所有测试已通过',
-        kind: 'system',
+        id: 'n-err',
+        title: '控制中心 执行出错',
+        body: 'cancelled',
+        kind: 'session',
+        level: 'error',
         read: false,
-        href: '',
-        updatedAt: Date.now() - 10_000,
+        href: '/agents/a1',
+        updatedAt: Date.now() - 5 * 60_000,
+      },
+      {
+        id: 'n-wait',
+        title: '需要审批',
+        body: '有操作等待你的审批',
+        kind: 'approval',
+        level: 'warning',
+        read: false,
+        href: '/agents/a1',
+        updatedAt: Date.now() - 2 * 3600_000,
       },
     ]
     const updates: Array<Record<string, unknown>> = []
@@ -135,14 +178,14 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
     )
 
     await waitFor(() => {
-      assert.equal(view.getByTestId('chrome-notify-badge').textContent, '2')
+      assert.equal(view.getByTestId('chrome-notify-badge').textContent, '3')
     })
 
     fireEvent.click(view.getByTestId('chrome-notify'))
 
     const pop = await waitFor(() => view.getByTestId('chrome-notify-pop'))
     assert.equal(pop.style.overflow, 'hidden')
-    assert.equal(view.getByTestId('chrome-notify-count').textContent, '2')
+    assert.equal(view.getByTestId('chrome-notify-count').textContent, '3')
 
     const markAllBtn = view.getByTestId('chrome-notify-clear')
     assert.ok(markAllBtn.getAttribute('title'))
@@ -151,9 +194,24 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
     assert.ok(viewAllBtn.getAttribute('title'))
     assert.ok(viewAllBtn.getAttribute('aria-label'))
 
+    // Semantic dots match ok / danger / warn tones and no chunky kind pill is rendered
+    const dots = view.getAllByTestId('chrome-notify-dot')
+    assert.deepEqual(
+      dots.map((d) => d.getAttribute('data-tone')),
+      ['ok', 'danger', 'warn'],
+    )
+    assert.equal(pop.querySelector('.shell-notify-kind'), null)
+
+    // Relative time renders with full timestamp tooltip
+    const times = view.getAllByTestId('chrome-notify-time')
+    assert.ok(times[0]!.getAttribute('title'))
+    assert.equal(times[0]!.textContent, '刚刚')
+    assert.equal(times[1]!.textContent, '5分钟前')
+    assert.equal(times[2]!.textContent, '2小时前')
+
     // Preview text compacts the long GitHub URL
     const items = view.getAllByTestId('chrome-notify-item')
-    assert.equal(items.length, 2)
+    assert.equal(items.length, 3)
     assert.ok(items[0]!.textContent?.includes('github.com/…/pull/3001'))
     assert.ok(!items[0]!.textContent?.includes('helloooooooooooooo97'))
 
@@ -170,10 +228,10 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
 
     // Single-item mark-read dismisses just that notification without closing popover
     const readButtons = view.getAllByTestId('chrome-notify-item-read')
-    assert.equal(readButtons.length, 2)
+    assert.equal(readButtons.length, 3)
     fireEvent.click(readButtons[0]!)
     await waitFor(() => {
-      assert.equal(view.getAllByTestId('chrome-notify-item').length, 1)
+      assert.equal(view.getAllByTestId('chrome-notify-item').length, 2)
     })
     assert.equal(updates.length, 1)
     assert.deepEqual(updates[0], { path: '/notices/n-pr-3001', content: { read: true } })
@@ -215,16 +273,23 @@ describe('ShellSidePlaces notice popover and toast UI', () => {
     })
   })
 
-  it('enforces overflow containment, line clamping, box-sizing, and token-only colors in shell-notices.css', () => {
+  it('enforces flat divider layout, non-overlapping right slot, semantic dot tokens, and token-only colors in shell-notices.css', () => {
     const css = readFileSync(
       resolve(process.cwd(), 'packages/web-app-shell/src/web/shell-notices.css'),
       'utf8',
     )
     assert.match(css, /\.shell-notify-pop[\s\S]*overflow:\s*hidden;/)
     assert.match(css, /\.shell-notify-list[\s\S]*overflow-x:\s*hidden;/)
-    assert.match(css, /\.shell-notify-body-text[\s\S]*-webkit-line-clamp:\s*3;/)
-    assert.match(css, /\.shell-notify-body-text[\s\S]*overflow-wrap:\s*anywhere;/)
-    assert.match(css, /\.shell-notify-title[\s\S]*-webkit-line-clamp:\s*2;/)
+    assert.match(css, /\.shell-notify-list[\s\S]*gap:\s*0;/)
+    assert.match(css, /\.shell-notify-row[\s\S]*border-bottom:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border\);/)
+    assert.match(css, /\.shell-notify-card[\s\S]*background:\s*transparent;/)
+    assert.match(css, /\.shell-notify-time,\s*\.shell-notify-item-read\s*\{\s*grid-area:\s*1 \/ 1;/)
+    assert.match(css, /\.shell-notify-card\.is-unread:hover \.shell-notify-time[\s\S]*visibility:\s*hidden;/)
+    assert.match(css, /\.shell-notify-dot\[data-tone="ok"\][\s\S]*var\(--biu-color-ok\)/)
+    assert.match(css, /\.shell-notify-dot\[data-tone="danger"\][\s\S]*var\(--biu-color-danger\)/)
+    assert.match(css, /\.shell-notify-dot\[data-tone="warn"\][\s\S]*var\(--biu-color-warning\)/)
+    assert.match(css, /\.shell-notify-title[\s\S]*text-overflow:\s*ellipsis;/)
+    assert.match(css, /\.shell-notify-body-text[\s\S]*text-overflow:\s*ellipsis;/)
     assert.match(css, /\.shell-toast-body[\s\S]*-webkit-line-clamp:\s*3;/)
     assert.match(css, /box-sizing:\s*border-box;/)
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'shell-notices.css should use --biu-* tokens without hardcoded hex colors')
