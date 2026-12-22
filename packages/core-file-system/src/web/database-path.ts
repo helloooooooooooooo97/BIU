@@ -42,6 +42,7 @@ export {
   isIndexCollection,
   isPersonalOnlyCollection,
   isSystemCollection,
+  normalizeCollectionPath,
 }
 
 export const DATA_MODULE_PATH = '/database'
