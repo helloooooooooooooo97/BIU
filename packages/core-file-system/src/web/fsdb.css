@@ -898,7 +898,7 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-tag-board-toggle:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .fsdb-tag-board-toggle svg{transition:transform 150ms ease}
 .fsdb-tag-board-toggle.is-open svg{transform:rotate(90deg)}
-.fsdb-tag-board-tab{position:relative;display:inline-flex;flex:none;align-items:center;gap:6px;height:100%;margin:0;border:0;padding:0 2px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-semibold);white-space:nowrap;cursor:pointer;transition:color 120ms ease}
+.fsdb-tag-board-tab{position:relative;display:inline-flex;flex:none;align-items:center;gap:6px;height:100%;margin:0;border:0;padding:0 2px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-semibold);white-space:nowrap;cursor:pointer;transition:color 120ms ease}
 .fsdb-tag-board-tab svg{flex:none;color:var(--biu-color-icon);transition:color 120ms ease}
 .fsdb-tag-board-tab:hover{color:var(--biu-color-text)}
 .fsdb-tag-board-tab:hover svg{color:var(--biu-color-icon-active)}
