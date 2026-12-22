@@ -641,6 +641,7 @@ export const enUS: Record<string, string> = {
   'sidebar.showTime': 'Show time',
   'sidebar.status': 'Status',
   'sidebar.statusAll': 'All',
+  'sidebar.statusNonIdle': 'Non-idle',
   'sidebar.statusBusy': 'Running',
   'sidebar.statusIdle': 'Idle',
   'sidebar.statusWaiting': 'Needs you',

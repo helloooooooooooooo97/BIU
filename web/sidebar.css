@@ -564,6 +564,178 @@ html.dark .fsdb-views {
 .sidebar-row-menu-item.is-danger .sidebar-row-menu-ico,
 .sidebar-row-menu-item.is-danger:hover .sidebar-row-menu-ico {
   color: var(--biu-color-danger);
+}
+
+/* 侧边栏视图控制浮窗（分组 / 排序 / 显示 / 筛选）：对齐全局浮窗体系（.inspector-tab-context-menu / .fsdb-tool-flyout / .chat-crumb-menu） */
+.sidebar-filter-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-gap-flyout);
+  width: 236px;
+  padding: var(--biu-pad-flyout);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+  color: var(--biu-color-text);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+  outline: none;
+}
+
+.sidebar-filter-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-gap-flyout);
+}
+
+.sidebar-filter-menu-item {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: var(--biu-size-control-lg);
+  margin: 0;
+  padding: var(--biu-pad-flyout-item);
+  border: 0;
+  border-radius: var(--biu-radius-md);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-family: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.sidebar-filter-menu-item.is-expanded {
+  color: var(--biu-color-text);
+}
+
+.sidebar-filter-menu-item:hover:not(:disabled),
+.sidebar-filter-menu-item:focus-visible:not(:disabled),
+.sidebar-filter-menu-item.is-active {
+  background: var(--biu-color-bg-popover-hover);
+  color: var(--biu-color-text);
+}
+
+.sidebar-filter-menu-item:disabled {
+  color: var(--biu-color-text-subtle);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sidebar-filter-menu-item svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.sidebar-filter-menu-item:hover:not(:disabled) svg,
+.sidebar-filter-menu-item:focus-visible:not(:disabled) svg,
+.sidebar-filter-menu-item.is-expanded svg,
+.sidebar-filter-menu-item.is-active svg {
+  color: var(--biu-color-icon-active);
+}
+
+.sidebar-filter-menu-item .sidebar-filter-menu-check,
+.sidebar-filter-menu-item:hover:not(:disabled) .sidebar-filter-menu-check,
+.sidebar-filter-menu-item.is-active .sidebar-filter-menu-check {
+  color: var(--biu-color-emphasis);
+}
+
+.sidebar-filter-menu-value {
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+}
+
+.sidebar-filter-menu-chevron {
+  transition: transform 150ms ease;
+}
+
+.sidebar-filter-menu-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.sidebar-filter-menu-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-emphasis);
+}
+
+.sidebar-filter-menu-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px 10px;
+  padding-left: 8px;
+  border-left: var(--biu-stroke-width) solid var(--biu-color-divider-popover);
+}
+
+.sidebar-filter-menu-sep {
+  height: var(--biu-stroke-width);
+  margin: 2px 4px;
+  background: var(--biu-color-divider-popover);
+}
+
+.sidebar-filter-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+}
+
+.sidebar-filter-menu-reset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-family: inherit;
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.sidebar-filter-menu-reset:hover:not(:disabled) {
+  color: var(--biu-color-text);
+}
+
+.sidebar-filter-menu-reset:disabled {
+  color: var(--biu-color-text-subtle);
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sidebar-filter-menu-trigger {
+  color: var(--biu-color-text-muted);
+}
+
+.sidebar-filter-menu-trigger:hover {
+  color: var(--biu-color-text);
+}
+
+.sidebar-filter-menu-trigger.is-active {
+  color: var(--biu-color-emphasis);
 }/* 分组添加按钮(+)：默认宽度塌陷；展开为 24×24，与收藏/删除同一套圆角底 */
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-add {
   display: inline-grid;

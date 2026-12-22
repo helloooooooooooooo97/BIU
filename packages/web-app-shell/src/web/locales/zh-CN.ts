@@ -641,6 +641,7 @@ export const zhCN: Record<string, string> = {
   'sidebar.showTime': '显示时间',
   'sidebar.status': '状态',
   'sidebar.statusAll': '全部',
+  'sidebar.statusNonIdle': '非空闲',
   'sidebar.statusBusy': '运行中',
   'sidebar.statusIdle': '空闲',
   'sidebar.statusWaiting': '待确认',

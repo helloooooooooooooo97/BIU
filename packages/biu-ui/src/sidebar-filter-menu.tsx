@@ -151,9 +151,7 @@ function ChevronRightGlyph({ open }: { open: boolean }) {
       viewBox="0 0 16 16"
       fill="none"
       aria-hidden="true"
-      className={`size-3.5 shrink-0 text-(--biu-color-text-subtle) transition-transform duration-150 ${
-        open ? 'rotate-90' : ''
-      }`}
+      className={`sidebar-filter-menu-chevron${open ? ' is-open' : ''}`}
     >
       <path
         d="M6.25 4.25 10 8l-3.75 3.75"
@@ -166,16 +164,13 @@ function ChevronRightGlyph({ open }: { open: boolean }) {
   )
 }
 
-const BRIGHT_EMPHASIS_COLOR = 'color-mix(in srgb, var(--biu-color-emphasis) 72%, #ffffff)'
-
 function CheckGlyph() {
   return (
     <svg
       viewBox="0 0 16 16"
       fill="none"
       aria-hidden="true"
-      className="size-3.5 shrink-0"
-      style={{ color: BRIGHT_EMPHASIS_COLOR }}
+      className="sidebar-filter-menu-check"
     >
       <path
         d="M3.5 8.5 6.5 11.5 12.5 4.75"
@@ -231,25 +226,21 @@ export function SidebarFilterMenu({
           type="button"
           data-testid={`${testId}-row-${row.id}`}
           aria-expanded={isExpanded}
-          className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border-0 bg-transparent px-2.5 text-[12.5px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+          className={`sidebar-filter-menu-item${isExpanded ? ' is-expanded' : ''}`}
           onClick={() => setExpandedId((prev) => (prev === row.id ? null : row.id))}
         >
-          <span className="truncate font-normal">{row.label}</span>
+          <span className="min-w-0 truncate">{row.label}</span>
           <span className="flex shrink-0 items-center gap-1.5">
             {showDot && isActive ? (
-              <span
-                className="size-1.5 rounded-full"
-                style={{ backgroundColor: BRIGHT_EMPHASIS_COLOR }}
-                aria-hidden="true"
-              />
+              <span className="sidebar-filter-menu-dot" aria-hidden="true" />
             ) : !showDot ? (
-              <span className="text-[12px] text-(--biu-color-text-muted)">{currentLabel}</span>
+              <span className="sidebar-filter-menu-value">{currentLabel}</span>
             ) : null}
             <ChevronRightGlyph open={isExpanded} />
           </span>
         </button>
         {isExpanded ? (
-          <div className="my-0.5 space-y-0.5 rounded-[8px] bg-(--biu-color-bg-muted)/55 p-1">
+          <div className="sidebar-filter-menu-sublist">
             {row.options.map((opt) => {
               const selected = opt.value === row.value
               return (
@@ -257,14 +248,10 @@ export function SidebarFilterMenu({
                   key={opt.value}
                   type="button"
                   data-testid={`${testId}-opt-${row.id}-${opt.value}`}
-                  className={`flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border-0 px-2 text-left text-[12px] transition-colors ${
-                    selected
-                      ? 'bg-(--biu-color-bg-elevated) font-medium text-(--biu-color-text)'
-                      : 'bg-transparent text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-popover-hover) hover:text-(--biu-color-text)'
-                  }`}
+                  className={`sidebar-filter-menu-item${selected ? ' is-active' : ''}`}
                   onClick={() => row.onChange(opt.value)}
                 >
-                  <span className="truncate">{opt.label}</span>
+                  <span className="min-w-0 truncate">{opt.label}</span>
                   {selected ? <CheckGlyph /> : null}
                 </button>
               )
@@ -296,12 +283,9 @@ export function SidebarFilterMenu({
           aria-label={resolvedTitle}
           aria-haspopup="menu"
           aria-expanded={open}
-          className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-(--biu-color-bg-hover) ${
-            open || hasNonDefaultView
-              ? ''
-              : 'text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+          className={`sidebar-filter-menu-trigger grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-(--biu-color-bg-hover)${
+            open || hasNonDefaultView ? ' is-active' : ''
           }`}
-          style={open || hasNonDefaultView ? { color: BRIGHT_EMPHASIS_COLOR } : undefined}
           onClick={(event) => event.stopPropagation()}
         >
           <FilterLinesGlyph />
@@ -312,10 +296,10 @@ export function SidebarFilterMenu({
         role="menu"
         data-testid={`${testId}-popover`}
         data-sidebar-flyout-keep=""
-        className="w-[236px] rounded-[12px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/98 p-1.5 text-(--biu-color-text) shadow-(--biu-shadow-popover) backdrop-blur-xl"
+        className="sidebar-filter-menu"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="space-y-0.5">
+        <div className="sidebar-filter-menu-group">
           {grouping ? renderSelectSection(grouping, false) : null}
           {ordering ? renderSelectSection(ordering, false) : null}
           {hasShows ? (
@@ -324,14 +308,14 @@ export function SidebarFilterMenu({
                 type="button"
                 data-testid={`${testId}-row-shows`}
                 aria-expanded={showsExpanded}
-                className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] border-0 bg-transparent px-2.5 text-[12.5px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                className={`sidebar-filter-menu-item${showsExpanded ? ' is-expanded' : ''}`}
                 onClick={() => setExpandedId((prev) => (prev === '__shows__' ? null : '__shows__'))}
               >
-                <span className="truncate">{t('sidebarFilter.show')}</span>
+                <span className="min-w-0 truncate">{t('sidebarFilter.show')}</span>
                 <ChevronRightGlyph open={showsExpanded} />
               </button>
               {showsExpanded ? (
-                <div className="my-0.5 space-y-0.5 rounded-[8px] bg-(--biu-color-bg-muted)/55 p-1">
+                <div className="sidebar-filter-menu-sublist">
                   {shows!.map((item) => (
                     <button
                       key={item.id}
@@ -339,10 +323,10 @@ export function SidebarFilterMenu({
                       data-testid={`${testId}-show-${item.id}`}
                       role="menuitemcheckbox"
                       aria-checked={item.checked}
-                      className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border-0 bg-transparent px-2 text-left text-[12px] text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                      className={`sidebar-filter-menu-item${item.checked ? ' is-active' : ''}`}
                       onClick={() => item.onChange(!item.checked)}
                     >
-                      <span className="truncate">{item.label}</span>
+                      <span className="min-w-0 truncate">{item.label}</span>
                       {item.checked ? <CheckGlyph /> : null}
                     </button>
                   ))}
@@ -354,19 +338,15 @@ export function SidebarFilterMenu({
 
         {hasFilters ? (
           <>
-            <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
-            <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle)">
+            <div className="sidebar-filter-menu-sep" />
+            <div className="sidebar-filter-menu-head">
               <span>{t('sidebarFilter.filter')}</span>
               {onResetFilters ? (
                 <button
                   type="button"
                   data-testid={`${testId}-reset`}
                   disabled={!hasNonDefaultView}
-                  className={`border-0 bg-transparent p-0 text-[11px] transition-colors ${
-                    hasNonDefaultView
-                      ? 'cursor-pointer text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                      : 'cursor-default text-(--biu-color-text-subtle)/50'
-                  }`}
+                  className="sidebar-filter-menu-reset"
                   onClick={() => {
                     onResetFilters()
                     setExpandedId(null)
@@ -376,7 +356,7 @@ export function SidebarFilterMenu({
                 </button>
               ) : null}
             </div>
-            <div className="space-y-0.5">
+            <div className="sidebar-filter-menu-group">
               {filters!.map((filter) => renderSelectSection(filter, true))}
             </div>
           </>
@@ -384,16 +364,12 @@ export function SidebarFilterMenu({
 
         {action ? (
           <>
-            <div className="my-1.5 h-px bg-(--biu-color-border)/60" />
+            <div className="sidebar-filter-menu-sep" />
             <button
               type="button"
               data-testid={`${testId}-action-${action.id}`}
               disabled={action.disabled}
-              className={`flex h-8 w-full items-center rounded-[8px] border-0 bg-transparent px-2.5 text-left text-[12.5px] transition-colors ${
-                action.disabled
-                  ? 'cursor-default text-(--biu-color-text-subtle)/50'
-                  : 'cursor-pointer text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)'
-              }`}
+              className="sidebar-filter-menu-item"
               onClick={() => {
                 if (action.disabled) return
                 action.onSelect()

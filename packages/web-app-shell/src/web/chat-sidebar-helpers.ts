@@ -168,7 +168,9 @@ export function filterSessionsByPrefs(
   prefs: Pick<AgentSidebarPrefs, 'orderBy' | 'starred' | 'status'>,
 ): SessionListItem[] {
   const filtered = sessions.filter((item) => {
-    const active = isAgentStateActive(agentStates[item.id])
+    const state = agentStates[item.id] ?? 'idle'
+    const active = isAgentStateActive(state)
+    if (prefs.status === 'nonIdle' && state === 'idle') return false
     if (prefs.status === 'busy' && !active) return false
     if (prefs.status === 'idle' && active) return false
     if (prefs.starred === 'starred' && !item.pinned) return false
