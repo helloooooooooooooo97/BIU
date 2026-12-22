@@ -185,6 +185,8 @@ export class SessionsService extends Service {
               ? store.hydrateLastTurnEnds(items)
               : Promise.resolve(new Map())
           },
+          getReviewedAt: (id) => this.getReviewedAt(id),
+          hydrateReviewedAts: (ids) => this.hydrateReviewedAts(ids),
           rename: (id, title) => this.rename(id, title),
           patchConfig: (id, patch) => this.patchConfig(id, patch),
           delete: (id) => this.delete(id),
@@ -442,6 +444,31 @@ export class SessionsService extends Service {
 
   listPage(query: CollectionListPageQuery) {
     return this.lifecycle.listPage(query)
+  }
+
+  getReviewedAt(id: string, accountId?: string): number | undefined {
+    return this.ctx.sessionStore.getReviewedAt?.(id, accountId)
+  }
+
+  getReviewedAtAsync(id: string, accountId?: string): Promise<number | undefined> {
+    if (typeof this.ctx.sessionStore.getReviewedAtAsync === 'function') {
+      return this.ctx.sessionStore.getReviewedAtAsync(id, accountId)
+    }
+    return Promise.resolve(this.ctx.sessionStore.getReviewedAt?.(id, accountId))
+  }
+
+  hydrateReviewedAts(ids: ReadonlyArray<string>, accountId?: string): Promise<Map<string, number>> {
+    if (typeof this.ctx.sessionStore.hydrateReviewedAts === 'function') {
+      return this.ctx.sessionStore.hydrateReviewedAts(ids, accountId)
+    }
+    return Promise.resolve(new Map())
+  }
+
+  markReviewed(id: string, reviewedAt = Date.now(), accountId?: string): Promise<number> {
+    if (typeof this.ctx.sessionStore.markReviewed === 'function') {
+      return this.ctx.sessionStore.markReviewed(id, reviewedAt, accountId)
+    }
+    return Promise.resolve(Number.isFinite(reviewedAt) && reviewedAt > 0 ? Math.floor(reviewedAt) : Date.now())
   }
 
   listSummaries(): Promise<SessionSummary[]> {

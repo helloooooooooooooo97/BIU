@@ -131,3 +131,14 @@ CREATE TABLE IF NOT EXISTS account_chat_configs (
   updated_at INTEGER NOT NULL
 );
 `
+
+export const CREATE_AGENT_READ_CURSORS_SQL = `
+CREATE TABLE IF NOT EXISTS agent_read_cursors (
+  account_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  reviewed_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS agent_read_cursors_agent ON agent_read_cursors(agent_id);
+`

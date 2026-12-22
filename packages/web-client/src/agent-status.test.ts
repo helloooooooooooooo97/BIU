@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import {
+  REVIEW_SYNC_DEBOUNCE_MS,
   applyHostAgentState,
   clearAgentStatusesForTests,
   deriveAgentActivityState,
   deriveAgentStatesRecord,
+  flushAgentReviewedSync,
   formatAgentActivitySummary,
   getAgentEngine,
   getAgentStatus,
@@ -14,6 +16,8 @@ import {
   hydrateHostAgentStates,
   isAgentBusy,
   markAgentReviewed,
+  mergeAgentReviewedFromServer,
+  readAgentReviewedAt,
   resetAgentStateRevisions,
   resetAgentStatuses,
   subscribeAgentStatuses,
@@ -337,4 +341,110 @@ test('Host restart (revision dropping 50 -> 3) still surfaces brand-new review a
     }),
   )
   assert.equal(getAgentStatus('restart-review')?.state, 'idle')
+})
+
+test('server reviewedAt merges monotonically with localStorage and syncs debounced writes without clearing unreviewed errors on dwell', async () => {
+  vi.useFakeTimers()
+  try {
+    callApiResultMock.mockResolvedValue({ ok: true, status: 200, data: { ok: true, agentId: 'sync-1', reviewedAt: 5000 } })
+
+    // 1. Hydrating with server reviewedAt >= lastTurnEndedAt clears review immediately
+    hydrateHostAgentStates([
+      {
+        id: 'sync-1',
+        reviewedAt: 5000,
+        agentState: makeHostState('sync-1', {
+          revision: 2,
+          state: 'idle',
+          lastCompletedRevision: 2,
+          lastTurnEndedAt: 4000,
+          lastTurnEndReason: 'complete',
+          updatedAt: 4000,
+        }),
+      },
+    ])
+    assert.equal(getAgentStatus('sync-1')?.state, 'idle')
+    assert.equal(readAgentReviewedAt('sync-1'), 5000)
+    // Server already had 5000; no redundant POST
+    await vi.advanceTimersByTimeAsync(REVIEW_SYNC_DEBOUNCE_MS + 50)
+    assert.equal(callApiResultMock.mock.calls.length, 0)
+
+    // 2. Older server reviewedAt never regresses a newer local cursor
+    assert.equal(mergeAgentReviewedFromServer('sync-1', 2000), false)
+    assert.equal(readAgentReviewedAt('sync-1'), 5000)
+
+    // 3. New turn completes -> review; markAgentReviewed updates optimistically and coalesces POST
+    applyHostAgentState(
+      makeHostState('sync-1', {
+        revision: 3,
+        state: 'idle',
+        lastCompletedRevision: 3,
+        lastTurnEndedAt: 8000,
+        lastTurnEndReason: 'complete',
+        updatedAt: 8000,
+      }),
+    )
+    assert.equal(getAgentStatus('sync-1')?.state, 'review')
+    markAgentReviewed('sync-1')
+    markAgentReviewed('sync-1')
+    assert.equal(getAgentStatus('sync-1')?.state, 'idle')
+    assert.equal(callApiResultMock.mock.calls.length, 0)
+    await vi.advanceTimersByTimeAsync(REVIEW_SYNC_DEBOUNCE_MS + 50)
+    assert.equal(callApiResultMock.mock.calls.length, 1)
+    assert.equal(callApiResultMock.mock.calls[0]?.[0], SESSION_CONTRACTS.markReviewed)
+    assert.deepEqual(callApiResultMock.mock.calls[0]?.[1], {
+      params: { id: 'sync-1' },
+      body: { reviewedAt: 8000 },
+    })
+
+    // 4. Same-revision hydrate with higher server reviewedAt clears review from another device
+    applyHostAgentState(
+      makeHostState('sync-2', {
+        revision: 1,
+        state: 'idle',
+        lastCompletedRevision: 1,
+        lastTurnEndedAt: 9000,
+        lastTurnEndReason: 'complete',
+        updatedAt: 9000,
+      }),
+    )
+    assert.equal(getAgentStatus('sync-2')?.state, 'review')
+    hydrateHostAgentStates([
+      {
+        id: 'sync-2',
+        reviewedAt: 9500,
+        agentState: makeHostState('sync-2', {
+          revision: 1,
+          state: 'idle',
+          lastCompletedRevision: 1,
+          lastTurnEndedAt: 9000,
+          lastTurnEndReason: 'complete',
+          updatedAt: 9000,
+        }),
+      },
+    ])
+    assert.equal(getAgentStatus('sync-2')?.state, 'idle')
+
+    // 5. Local cursor ahead of server on hydrate gets pushed back up
+    callApiResultMock.mockClear()
+    markAgentReviewed('sync-3', { includeError: true })
+    flushAgentReviewedSync('sync-3')
+    callApiResultMock.mockClear()
+    applyHostAgentState(
+      makeHostState('sync-4', {
+        revision: 2,
+        state: 'error',
+        errorReason: 'rate_limit',
+        lastTurnEndedAt: 10000,
+        lastTurnEndReason: 'rate_limit',
+        updatedAt: 10000,
+      }),
+    )
+    // Dwell call with includeError: false must NOT push server cursor that would clear unreviewed error
+    markAgentReviewed('sync-4', { includeError: false })
+    await vi.advanceTimersByTimeAsync(REVIEW_SYNC_DEBOUNCE_MS + 50)
+    assert.equal(callApiResultMock.mock.calls.length, 0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -422,6 +422,21 @@ END $$;
 `.trim()
     },
   },
+  {
+    version: 10,
+    name: 'agent_read_cursors_table',
+    buildSql: (qSchema) =>
+      `
+CREATE TABLE IF NOT EXISTS ${qSchema}.agent_read_cursors (
+  account_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  reviewed_at BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS agent_read_cursors_agent ON ${qSchema}.agent_read_cursors(agent_id);
+`.trim(),
+  },
 ] as const
 
 export const LATEST_PG_SCHEMA_VERSION = PG_CORE_MIGRATIONS[PG_CORE_MIGRATIONS.length - 1]!.version

@@ -695,6 +695,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           items.map((item) => item.project?.path ?? '').filter(Boolean),
         )
       : null
+    const sessionsWithCursors = ctx.sessions as typeof ctx.sessions & {
+      hydrateReviewedAts?: (ids: ReadonlyArray<string>, accountId?: string) => Promise<Map<string, number>>
+    }
+    const reviewedCursorMap =
+      typeof sessionsWithCursors.hydrateReviewedAts === 'function'
+        ? await sessionsWithCursors.hydrateReviewedAts(
+            items.map((item) => item.id),
+            accountId || undefined,
+          )
+        : new Map<string, number>()
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
@@ -704,6 +714,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           lastTurnEndedAt: itemWithEnd.lastTurnEndedAt,
           lastTurnEndReason: itemWithEnd.lastTurnEndReason,
         })
+        const reviewedAt = reviewedCursorMap.get(item.id)
         const project =
           item.project && gitInfoByPath
             ? applyGitWorktreeInfo(item.project, gitInfoByPath.get(item.project.path.trim()) ?? null)
@@ -716,6 +727,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
           agentState,
+          ...(typeof reviewedAt === 'number' && reviewedAt > 0 ? { reviewedAt } : {}),
           ...(project ? { project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),
           ...(item.config?.tag ? { tag: item.config.tag } : {}),
@@ -1288,6 +1300,49 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     } catch (error) {
       route.send(400, { error: String(error) })
     }
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/review', async (route) => {
+    const id = route.params.id
+    if (getRuntimeCapabilities().isCloudMode && !currentAccountId().trim()) {
+      return route.send(401, { error: 'authentication required' })
+    }
+    const record = await visibleSession(id)
+    if (!record) {
+      return route.send(404, { error: 'unknown session' })
+    }
+    let raw: unknown = {}
+    try {
+      const parsedBody = await route.json()
+      if (parsedBody !== undefined && parsedBody !== null) raw = parsedBody
+    } catch {
+      raw = {}
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const rawReviewedAt = (raw as { reviewedAt?: unknown }).reviewedAt
+    let requestedTs = Date.now()
+    if (rawReviewedAt !== undefined) {
+      if (typeof rawReviewedAt !== 'number' || !Number.isFinite(rawReviewedAt) || rawReviewedAt <= 0) {
+        return route.send(400, { error: 'invalid reviewedAt: expected positive number' })
+      }
+      requestedTs = Math.min(Math.floor(rawReviewedAt), Date.now() + 60_000)
+    }
+    const accountId = currentAccountId().trim() || 'local'
+    const sessionsWithCursors = ctx.sessions as typeof ctx.sessions & {
+      markReviewed?: (agentId: string, reviewedAt: number, accountId?: string) => Promise<number>
+    }
+    const saved =
+      typeof sessionsWithCursors.markReviewed === 'function'
+        ? await sessionsWithCursors.markReviewed(id, requestedTs, accountId)
+        : requestedTs
+    route.send(200, {
+      ok: true,
+      agentId: id,
+      reviewedAt: saved,
+      agentState: readAgentStateSnapshot(ctx, id, { config: record.config }),
+    })
   })
 
   ctx.http.route('POST', '/api/agents/:id/cancel', async (route) => {

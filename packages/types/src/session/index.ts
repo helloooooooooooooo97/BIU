@@ -182,6 +182,29 @@ export type HostAgentState = 'idle' | 'working' | 'waiting' | 'error'
 export type AgentActivityState = HostAgentState | 'review'
 export type AgentWaitingSource = 'approval' | 'terminal-prompt'
 
+export const AGENT_ACTIVITY_STATE_ORDER: readonly AgentActivityState[] = [
+  'waiting',
+  'working',
+  'error',
+  'review',
+  'idle',
+]
+
+export const AGENT_ACTIVITY_STATE_RANK: Readonly<Record<AgentActivityState, number>> = {
+  waiting: 0,
+  working: 1,
+  error: 2,
+  review: 3,
+  idle: 4,
+}
+
+export function agentActivityStateRank(state: unknown): number {
+  if (typeof state === 'string' && Object.prototype.hasOwnProperty.call(AGENT_ACTIVITY_STATE_RANK, state)) {
+    return AGENT_ACTIVITY_STATE_RANK[state as AgentActivityState]
+  }
+  return AGENT_ACTIVITY_STATE_RANK.idle
+}
+
 export interface HostAgentStateSnapshot {
   agentId: string
   /** Strictly monotonic per-agent revision; clients drop updates with revision <= localRevision. */
@@ -1019,5 +1042,13 @@ export interface SessionStore {
   ): Promise<boolean> | boolean
   /** 可选：注入空间摘要过滤解析器。 */
   setWorkspaceFilterResolver?(resolver: (() => SessionSummaryFilter | undefined) | null): void
+  /** 可选：同步读取已缓存的按账号已读水位（reviewedAt）。 */
+  getReviewedAt?(agentId: string, accountId?: string): number | undefined
+  /** 可选：异步读取按账号已读水位（reviewedAt）并回填缓存。 */
+  getReviewedAtAsync?(agentId: string, accountId?: string): Promise<number | undefined>
+  /** 可选：批量预热当前账号下指定代理集合的已读水位。 */
+  hydrateReviewedAts?(agentIds: ReadonlyArray<string>, accountId?: string): Promise<Map<string, number>>
+  /** 可选：按账号单调递增持久化已读水位（MAX(existing, next)）。 */
+  markReviewed?(agentId: string, reviewedAt: number, accountId?: string): Promise<number>
   delete(id: string): Promise<boolean>
 }

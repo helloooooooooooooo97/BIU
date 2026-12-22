@@ -1143,6 +1143,16 @@ CREATE TABLE IF NOT EXISTS account_chat_configs (
   config_json TEXT NOT NULL,
   updated_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_read_cursors (
+  account_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  reviewed_at BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS agent_read_cursors_agent
+  ON agent_read_cursors(agent_id);
 `.trim()
 
 /**

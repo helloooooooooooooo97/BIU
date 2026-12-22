@@ -29,6 +29,8 @@ export interface SessionListItem {
   lastMessageAt?: number
   /** Host-authoritative state + engine snapshot. */
   agentState?: HostAgentStateSnapshot
+  /** Per-account server-persisted read cursor (epoch ms). */
+  reviewedAt?: number
   project?: SessionProjectSummary
   mascot?: { shape: string; color: string; eye?: number }
   tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }

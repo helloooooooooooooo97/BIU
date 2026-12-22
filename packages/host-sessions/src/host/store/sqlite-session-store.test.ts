@@ -1140,3 +1140,75 @@ test('lastTurnEndReason and lastTurnEndedAt survive service restart without full
     await driver2.close()
   }
 })
+
+test('AsyncSqlSessionStore persists monotonic per-account agent_read_cursors across restart and cleans up on delete', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-read-cursors-'))
+  dirs.push(dir)
+  const dbPath = join(dir, 'biu.sqlite')
+  const { runWithAccount } = await import('@biu/host-runtime/data-paths')
+  const { Context } = await import('cordis')
+  const sessionStorePlugin = await import('./index.ts')
+  const sessionsPlugin = await import('../index.ts')
+
+  const biuDb = openAndMigrateBiu(dbPath)
+  biuDb.close()
+
+  const driver1 = new SqliteAsyncDriver({ path: dbPath })
+  const store1 = new AsyncSqlSessionStore(driver1, false)
+  await store1.prepare()
+  await store1.save({
+    id: 'cur-1',
+    version: SESSION_FORMAT_VERSION,
+    events: [
+      { seq: 1, ts: 1000, type: 'turn/start', turn: 1 },
+      { seq: 2, ts: 5000, type: 'turn/end', turn: 1, reason: 'complete' },
+    ],
+  })
+  // Monotonic MAX: higher value wins, older value never regresses
+  assert.equal(await store1.markReviewed('cur-1', 3000, 'acc-a'), 3000)
+  assert.equal(await store1.markReviewed('cur-1', 6000, 'acc-a'), 6000)
+  assert.equal(await store1.markReviewed('cur-1', 2000, 'acc-a'), 6000)
+  assert.equal(await store1.markReviewed('cur-1', 4000, 'acc-b'), 4000)
+  store1.close()
+  await driver1.close()
+
+  // Restart with completely fresh driver + Context + SessionsService
+  const driver2 = new SqliteAsyncDriver({ path: dbPath })
+  const ctx2 = new Context()
+  const registeredSpecs: Array<ReturnType<typeof sessionsPlugin.sessionsCollection>> = []
+  ctx2.provide('database' as never)
+  ctx2.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsPlugin.sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx2.plugin(sessionStorePlugin, { driver: 'sqlite', sqlDriver: driver2, ownsSqlDriver: false })
+  await ctx2.plugin(sessionsPlugin)
+  try {
+    const spec = registeredSpecs[0]!
+    // acc-a reviewed at 6000 >= turn/end 5000 => idle
+    const recA = await runWithAccount('acc-a', () => spec.get?.('cur-1'))
+    assert.equal(recA?.activityState, 'idle')
+    // acc-b reviewed at 4000 < turn/end 5000 => review
+    const recB = await runWithAccount('acc-b', () => spec.get?.('cur-1'))
+    assert.equal(recB?.activityState, 'review')
+
+    // SQL pushdown refuses activityState sort (returns null so caller sorts in memory)
+    const noPush = await spec.listPage?.({
+      sortField: 'activityState',
+      sortDir: 'asc',
+      offset: 0,
+      limit: 20,
+    })
+    assert.equal(noPush, null)
+
+    // Delete cleans up agent_read_cursors
+    assert.equal(await ctx2.sessionStore.delete('cur-1'), true)
+    assert.equal(await ctx2.sessionStore.getReviewedAtAsync?.('cur-1', 'acc-a'), undefined)
+    assert.equal(await ctx2.sessionStore.getReviewedAtAsync?.('cur-1', 'acc-b'), undefined)
+  } finally {
+    await ctx2.fiber.dispose()
+    await driver2.close()
+  }
+})

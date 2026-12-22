@@ -21,6 +21,7 @@ import {
   moveList,
   sortRecordsBy,
 } from './query-logic.ts'
+import { groupListKeys, groupRecords } from './shared/fields.ts'
 
 test('legacy flat filters become an AND tree', () => {
   const tree = flatFiltersToTree({ status: 'open', '': '', $skip: 'x' })
@@ -244,4 +245,57 @@ test('custom tag attributes support nested records and flat list projections', (
   assert.deepEqual(readTagFieldValue({ id: 'a', [key]: ['机密计算'] }, key), ['机密计算'])
   assert.equal(readTagFieldValue({ ...nested, [key]: null }, key), null)
   assert.equal(readTagFieldValue({ ...nested, [key]: undefined }, key), undefined)
+})
+
+test('activityState sorts by semantic priority with updatedAt DESC tie-breaker and groups in priority order', () => {
+  const rows = [
+    { id: 'idle-old', activityState: 'idle', updatedAt: 10 },
+    { id: 'rev-1', activityState: 'review', updatedAt: 50 },
+    { id: 'err-1', activityState: 'error', updatedAt: 20 },
+    { id: 'work-old', activityState: 'working', updatedAt: 100 },
+    { id: 'wait-1', activityState: 'waiting', updatedAt: 5 },
+    { id: 'work-new', activityState: 'working', updatedAt: 200 },
+    { id: 'idle-new', activityState: 'idle', updatedAt: 90 },
+  ]
+  const asc = sortRecordsBy(rows, [{ id: 's1', field: 'activityState', dir: 'asc' }])
+  assert.deepEqual(
+    asc.map((r) => r.id),
+    ['wait-1', 'work-new', 'work-old', 'err-1', 'rev-1', 'idle-new', 'idle-old'],
+  )
+  const desc = sortRecordsBy(rows, [{ id: 's1', field: 'activityState', dir: 'desc' }])
+  assert.deepEqual(
+    desc.map((r) => r.id),
+    ['idle-new', 'idle-old', 'rev-1', 'err-1', 'work-new', 'work-old', 'wait-1'],
+  )
+  // Secondary sort key overrides default updatedAt tie-breaker
+  const withSecondary = sortRecordsBy(rows, [
+    { id: 's1', field: 'activityState', dir: 'asc' },
+    { id: 's2', field: 'id', dir: 'desc' },
+  ])
+  assert.deepEqual(
+    withSecondary.filter((r) => r.activityState === 'working').map((r) => r.id),
+    ['work-old', 'work-new'],
+  )
+
+  const agentsSchema: CollectionSchema = {
+    fields: {
+      ...REQUIRED_RECORD_FIELDS,
+      title: { type: 'string' as const, label: '标题', writable: true },
+      activityState: {
+        type: 'select' as const,
+        label: '状态',
+        enum: ['waiting', 'working', 'error', 'review', 'idle'],
+        computed: true,
+        writable: false,
+        sortable: true,
+      },
+    },
+  }
+  assert.deepEqual(
+    groupListKeys(agentsSchema, 'activityState').map((k) => k.key),
+    ['waiting', 'working', 'error', 'review', 'idle', ''],
+  )
+  const buckets = groupRecords(rows, agentsSchema, 'activityState')
+  assert.equal(buckets.find((b) => b.key === 'working')?.rows.length, 2)
+  assert.equal(buckets.find((b) => b.key === 'review')?.rows.length, 1)
 })

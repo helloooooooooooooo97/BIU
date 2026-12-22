@@ -17,6 +17,8 @@ import {
 } from '@biu/host-storage/sql-portable'
 import { attachRecordWarnings, recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
+  AGENT_ACTIVITY_STATE_ORDER,
+  agentActivityStateRank,
   formatAcpCommandLine,
   isAgentStateActive,
   isErrorTurnEndReason,
@@ -127,6 +129,7 @@ type SessionsLike = {
     items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
   ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
   getReviewedAt?: (id: string) => number | undefined
+  hydrateReviewedAts?: (ids: ReadonlyArray<string>) => Promise<Map<string, number>>
   inboxPending?: (id: string) => number
   /**
    * 同步读一条会话的轻量摘要（不碰 events）。
@@ -183,13 +186,19 @@ function applyLiveActivityFields(
   if (snapshot) {
     const active = isAgentStateActive(snapshot.state)
     const reviewedAt = hooks?.getReviewedAt?.(id)
+    const endedAt = snapshot.lastTurnEndedAt
     const activityState: SessionActivityState =
       snapshot.state === 'idle' &&
       reviewedAt !== undefined &&
-      snapshot.lastTurnEndedAt !== undefined &&
-      snapshot.lastTurnEndedAt > reviewedAt
+      endedAt !== undefined &&
+      endedAt > reviewedAt
         ? 'review'
-        : snapshot.state
+        : snapshot.state === 'error' &&
+            reviewedAt !== undefined &&
+            endedAt !== undefined &&
+            endedAt <= reviewedAt
+          ? 'idle'
+          : snapshot.state
     const next: DbRecord = { ...record, activityState, agentState: snapshot }
     if (!active && snapshot.lastTurnEndedAt) next.lastTurnEndedAt = snapshot.lastTurnEndedAt
     else delete next.lastTurnEndedAt
@@ -859,10 +868,16 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
   const toRecord = (row: SessionSummary) => asRecord(row, sessions)
   const list = async () => {
     const summaries = await sessions.listSummaries()
-    if (!summaries.length || typeof sessions.hydrateLastTurnEnds !== 'function') {
-      return summaries.map(toRecord)
-    }
-    const ends = await sessions.hydrateLastTurnEnds(summaries)
+    if (!summaries.length) return []
+    const [ends] = await Promise.all([
+      typeof sessions.hydrateLastTurnEnds === 'function'
+        ? sessions.hydrateLastTurnEnds(summaries)
+        : Promise.resolve(new Map<string, { endedAt: number; reason?: string } | undefined>()),
+      typeof sessions.hydrateReviewedAts === 'function'
+        ? sessions.hydrateReviewedAts(summaries.map((s) => s.id))
+        : Promise.resolve(new Map<string, number>()),
+    ])
+    if (!ends.size) return summaries.map(toRecord)
     return summaries.map((row) => {
       const end = ends.get(row.id)
       if (!end) return toRecord(row)
@@ -898,9 +913,10 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         activityState: {
           type: 'select',
           label: '状态',
-          enum: ['idle', 'working', 'waiting', 'review', 'error'],
+          enum: [...AGENT_ACTIVITY_STATE_ORDER],
           computed: true,
           writable: false,
+          sortable: true,
         },
         lastTurnEndedAt: { type: 'datetime', label: '最近回合结束', computed: true, writable: false },
         lastTurnEndReason: { type: 'string', label: '最近结束原因', computed: true, writable: false },
@@ -940,8 +956,11 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     list,
     listPage: async (query) => {
-      const enrichPage = (page: CollectionListPageResult | null): CollectionListPageResult | null => {
+      const enrichPage = async (page: CollectionListPageResult | null): Promise<CollectionListPageResult | null> => {
         if (!page) return null
+        if (page.rows.length && typeof sessions.hydrateReviewedAts === 'function') {
+          await sessions.hydrateReviewedAts(page.rows.map((r) => String(r.id ?? '')).filter(Boolean))
+        }
         return {
           ...page,
           rows: page.rows.map((row) => applyLiveActivityFields(row, sessions)),
@@ -979,13 +998,17 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         }
       }
       const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
-      const sortable = new Set(['updatedAt', 'createdAt', 'eventCount', 'title', 'id'])
+      const sortable = new Set(['updatedAt', 'createdAt', 'eventCount', 'title', 'id', 'activityState'])
       if (specs.some((s) => !sortable.has(s.field.trim() || 'updatedAt'))) return null
 
       const allowSet = new Set(query.ids)
       const q = String(query.q ?? '').trim().toLowerCase()
       const all = await sessions.listSummaries()
-      const matched = all.filter((item) => {
+      if (all.length && typeof sessions.hydrateReviewedAts === 'function') {
+        await sessions.hydrateReviewedAts(all.map((item) => item.id))
+      }
+      const projectedAll = all.map((item) => ({ item, record: toRecord(item) }))
+      const matched = projectedAll.filter(({ item, record }) => {
         if (!allowSet.has(item.id)) return false
         if (q) {
           const hay = `${item.id} ${item.title} ${item.project?.path ?? ''} ${item.config?.model ?? ''} ${item.config?.provider ?? ''}`.toLowerCase()
@@ -996,7 +1019,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (val === undefined || val === '' || key === 'tag') continue
             if (key === 'id' && item.id !== String(val)) return false
             if (key === 'title' && item.title !== String(val)) return false
-            if (key === 'activityState' && toRecord(item).activityState !== String(val)) return false
+            if (key === 'activityState' && record.activityState !== String(val)) return false
             if (key === 'runtime' && (item.config?.runtime === 'acp' ? 'acp' : 'native') !== String(val)) return false
             if (key === 'provider' && (item.config?.provider ?? '') !== String(val)) return false
             if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
@@ -1011,27 +1034,39 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       matched.sort((a, b) => {
         for (const spec of specs) {
           const field = spec.field.trim() || 'updatedAt'
-          const av = summarySortValue(a, field)
-          const bv = summarySortValue(b, field)
+          if (field === 'activityState') {
+            const cmp = agentActivityStateRank(a.record.activityState) - agentActivityStateRank(b.record.activityState)
+            if (cmp !== 0) return spec.dir === 'desc' ? -cmp : cmp
+            continue
+          }
+          const av = summarySortValue(a.item, field)
+          const bv = summarySortValue(b.item, field)
           const cmp =
             typeof av === 'number' && typeof bv === 'number'
               ? av - bv
               : String(av).localeCompare(String(bv), 'zh')
           if (cmp !== 0) return spec.dir === 'desc' ? -cmp : cmp
         }
-        return a.id.localeCompare(b.id)
+        if (specs.some((s) => s.field.trim() === 'activityState')) {
+          const uCmp = (Number(b.item.updatedAt) || 0) - (Number(a.item.updatedAt) || 0)
+          if (uCmp !== 0) return uCmp
+        }
+        return a.item.id.localeCompare(b.item.id)
       })
 
       const total = matched.length
       if (total === 0 || query.offset >= total) return { rows: [], total }
       return {
-        rows: matched.slice(query.offset, query.offset + query.limit).map(toRecord),
+        rows: matched.slice(query.offset, query.offset + query.limit).map((entry) => entry.record),
         total,
       }
     },
     get: async (id) => {
       // 只有真正要读正文（events）时才 require；列表投影只需要摘要字段。
       // 不要在这里 await list()：那是全表重列 + 逐条 mascot 迁移，会把表格卡住。
+      if (typeof sessions.hydrateReviewedAts === 'function') {
+        await sessions.hydrateReviewedAts([id])
+      }
       const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
       if (peeked) return toRecord(peeked)
       const row = (await list()).find((item) => item.id === id) ?? null
