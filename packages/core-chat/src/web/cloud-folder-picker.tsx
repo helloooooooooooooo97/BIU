@@ -103,6 +103,8 @@ async function runProjectFolderAction(action: () => Promise<unknown>, onError: (
   }
 }
 
+export type ProjectFolderBinder = Pick<ProjectViewService, 'bindFolderForSession' | 'unbindFolder'>
+
 export function CloudFolderPickerDialog({
   agentId,
   currentProjectPath,
@@ -113,7 +115,7 @@ export function CloudFolderPickerDialog({
   agentId: string
   currentProjectPath?: string
   busy: boolean
-  projectView: ProjectViewService
+  projectView: ProjectFolderBinder
   onClose: () => void
 }) {
   const t = useT(CHAT_I18N_NS)

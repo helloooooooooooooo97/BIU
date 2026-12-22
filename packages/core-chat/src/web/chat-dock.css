@@ -176,6 +176,28 @@ html.dark .chat-config-banner-action {
   color: var(--biu-color-text);
 }
 
+@container chat-dock (max-width: 320px) {
+  .chat-dock-toolbar-start,
+  .chat-dock-toolbar-end {
+    gap: 2px;
+  }
+
+  .dock-icon-btn,
+  .project-chip-icon-only {
+    width: 28px;
+    height: 28px;
+  }
+
+  .dock-icon-menu {
+    max-width: min(240px, calc(100cqi - 4px));
+  }
+
+  .dock-icon-menu.is-wide {
+    min-width: min(216px, calc(100cqi - 4px));
+    max-width: min(280px, calc(100cqi - 4px));
+  }
+}
+
 .dock-icon-wrap {
   position: relative;
   display: inline-flex;
@@ -185,6 +207,7 @@ html.dark .chat-config-banner-action {
 .dock-icon-btn {
   position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 32px;
@@ -269,8 +292,8 @@ html.dark .chat-config-banner-action {
 }
 
 .dock-icon-menu.is-wide {
-  min-width: 224px;
-  max-width: 280px;
+  min-width: min(224px, calc(100cqi - 4px));
+  max-width: min(280px, calc(100cqi - 4px));
 }
 
 .dock-icon-head {
