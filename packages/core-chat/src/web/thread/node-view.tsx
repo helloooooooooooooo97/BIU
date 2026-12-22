@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { parsePicks, pickDomAttrs, pickPreview, splitPickStream } from '@biu/core-pick/web'
 import { ContentEditsTable } from '../content-edits-table.tsx'
@@ -211,7 +212,15 @@ function NodeView({
         </div>
         {!streaming ? (
           <div className="chat-reply-actions-row">
-            <ReplyActions text={node.copyText} onFork={() => onFork(node.lastSeq)} />
+            <ReplyActions
+              text={node.copyText}
+              onFork={() => onFork(node.lastSeq)}
+              onHandoff={
+                agentId
+                  ? () => emitAppEvent('biu:open-handoff-dialog', { sourceAgentId: agentId, replyText: node.copyText })
+                  : undefined
+              }
+            />
           </div>
         ) : null}
       </div>

@@ -1,13 +1,68 @@
 import { t } from '@biu/public-i18n'
+import {
+  buildWorktreePipelines,
+  isPipelineNodeCompleted,
+  pipelineGroupKey,
+  type PipelineEdge,
+} from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
-import type { AgentActivityState } from './agent-activity-state.ts'
+import type { AgentActivityState, AgentStatusSnapshot } from './agent-activity-state.ts'
 import type { SessionListItem } from './index.ts'
+
+export { pipelineGroupKey }
 
 ensureSessionViewLocales()
 
 export const UNGROUPED_PROJECT_KEY = '__ungrouped__'
 
 export type SidebarGroupKind = 'project' | 'ungrouped'
+
+export interface SessionPipelineStep {
+  session: SessionListItem
+  /** 1-indexed topological layer (roots = 1, downstream = max(parent.layer) + 1). */
+  layer: number
+  /** Valid same-worktree upstream dependency IDs. */
+  dependsOn: string[]
+  /** Valid same-worktree downstream dependent IDs. */
+  dependents: string[]
+}
+
+export interface SessionPipelineGroup {
+  /** Collapse-store key (`pipeline:<worktreeKey>:<rootAgentId>`), disjoint from project/worktree/race keys. */
+  key: string
+  /** Normalized worktree (or project/ungrouped) key this pipeline belongs to. */
+  worktreeKey: string
+  /** Root agent ID (first node in topological order). */
+  rootAgentId: string
+  /** Display label (prefers explicit `pipelineTitle`, falls back to root agent title). */
+  label: string
+  /** Topologically ordered flat steps (rendered at 1 indent level, never nested). */
+  steps: SessionPipelineStep[]
+  /** Valid same-worktree directed edges (`from -> to`). */
+  edges: PipelineEdge[]
+  /** True when persisted data contained a cycle and defensive cycle breaking ran. */
+  hadCycle: boolean
+  updatedAt: number
+}
+
+export interface PipelineStepRuntimeStatus {
+  completed: boolean
+  blocked: boolean
+  ready: boolean
+  prereqCompleted: number
+  prereqTotal: number
+  rawState: AgentActivityState
+  /** Effective state for UI & aggregation: blocked downstream nodes never misreport working/error/waiting/review. */
+  effectiveState: AgentActivityState
+}
+
+export interface PipelineProgressSummary {
+  completedCount: number
+  totalCount: number
+  /** Aggregated status following 5-state priority (`waiting -> error -> working -> review -> idle`), excluding blocked nodes. */
+  status: AgentActivityState
+  stepStatuses: Map<string, PipelineStepRuntimeStatus>
+}
 
 export interface SessionWorktreeGroup {
   /** Collapse-store key (`worktree:<repoKey>:<worktreePath>`), disjoint from top-level and race keys. */
@@ -22,8 +77,10 @@ export interface SessionWorktreeGroup {
   branch?: string
   /** Resolved race topic when this worktree belongs to a Racing group (`race/<topic>/<variant>` or `raceId`). */
   raceTopic?: string
-  /** Sessions running inside this linked worktree. */
+  /** Standalone (isolated) sessions running inside this linked worktree. */
   sessions: SessionListItem[]
+  /** Same-worktree DAG pipeline sub-groups (components with >= 2 agents; omitted when none exist). */
+  pipelines?: SessionPipelineGroup[]
   updatedAt: number
 }
 
@@ -43,8 +100,10 @@ export interface SessionSidebarGroup {
   key: string
   label: string
   path?: string
-  /** Direct sessions under this group (main-repo sessions for git repos with linked worktrees). */
+  /** Direct standalone sessions under this group (main-repo sessions for git repos with linked worktrees). */
   sessions: SessionListItem[]
+  /** Same-worktree DAG pipelines directly under main repo / non-git folder / ungrouped (omitted when none exist). */
+  pipelines?: SessionPipelineGroup[]
   /** Racing sub-groups under this repository (`repo -> race -> worktree -> agent`; omitted when none exist). */
   races?: SessionRaceGroup[]
   /** Regular (non-racing) linked git worktree sub-groups (`repo -> worktree -> agent`; omitted when none exist). */
@@ -61,25 +120,104 @@ const RACE_STATUS_PRIORITY: Record<AgentActivityState, number> = {
   idle: 0,
 }
 
-/** 返回单个赛马组包含的全部代理数量（汇总其下所有 worktree 代理）。 */
-export function countRaceGroupSessions(race: Pick<SessionRaceGroup, 'worktrees'>): number {
-  let total = 0
-  for (const wt of race.worktrees) total += wt.sessions.length
+/** 返回单个 worktree 包含的全部代理数量（独立代理 + 流水线内代理）。 */
+export function countWorktreeGroupSessions(
+  wt: Pick<SessionWorktreeGroup, 'sessions' | 'pipelines'>,
+): number {
+  let total = wt.sessions.length
+  if (wt.pipelines) {
+    for (const p of wt.pipelines) total += p.steps.length
+  }
   return total
 }
 
-/** 返回该分组包含的全部代理数量（含主仓代理、赛马组代理与普通 linked worktree 代理）。 */
+/** 返回单个赛马组包含的全部代理数量（汇总其下所有 worktree 代理）。 */
+export function countRaceGroupSessions(race: Pick<SessionRaceGroup, 'worktrees'>): number {
+  let total = 0
+  for (const wt of race.worktrees) total += countWorktreeGroupSessions(wt)
+  return total
+}
+
+/** 返回该分组包含的全部代理数量（含主仓代理、流水线代理、赛马组代理与普通 linked worktree 代理）。 */
 export function countSidebarGroupSessions(
-  group: Pick<SessionSidebarGroup, 'sessions' | 'races' | 'worktrees'>,
+  group: Pick<SessionSidebarGroup, 'sessions' | 'pipelines' | 'races' | 'worktrees'>,
 ): number {
   let total = group.sessions.length
+  if (group.pipelines) {
+    for (const p of group.pipelines) total += p.steps.length
+  }
   if (group.races) {
     for (const race of group.races) total += countRaceGroupSessions(race)
   }
   if (group.worktrees) {
-    for (const wt of group.worktrees) total += wt.sessions.length
+    for (const wt of group.worktrees) total += countWorktreeGroupSessions(wt)
   }
   return total
+}
+
+/**
+ * 计算单条流水线的运行时进度、每步阻塞/就绪态与聚合 5 态：
+ * - 优先级：`waiting → error → working → review → idle`
+ * - 未解锁下游（前置未全部 complete）不会误触发 error / working / waiting / review。
+ */
+export function summarizePipelineProgress(
+  pipeline: Pick<SessionPipelineGroup, 'steps'>,
+  agentStates?: Readonly<Record<string, AgentActivityState>>,
+  statusSnapshots?: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>,
+): PipelineProgressSummary {
+  const completedById = new Map<string, boolean>()
+  const rawStateById = new Map<string, AgentActivityState>()
+
+  for (const step of pipeline.steps) {
+    const id = step.session.id
+    const snap = statusSnapshots?.get(id)
+    const rawState: AgentActivityState =
+      agentStates?.[id] ?? snap?.state ?? step.session.agentState?.state ?? 'idle'
+    const lastTurnEndReason =
+      snap?.lastTurnEndReason ??
+      step.session.agentState?.lastTurnEndReason ??
+      step.session.lastTurnEndReason
+    rawStateById.set(id, rawState)
+    completedById.set(id, isPipelineNodeCompleted({ state: rawState, lastTurnEndReason }))
+  }
+
+  let completedCount = 0
+  let bestStatus: AgentActivityState = 'idle'
+  let bestRank = 0
+  const stepStatuses = new Map<string, PipelineStepRuntimeStatus>()
+
+  for (const step of pipeline.steps) {
+    const id = step.session.id
+    const rawState = rawStateById.get(id) ?? 'idle'
+    const completed = completedById.get(id) === true
+    if (completed) completedCount += 1
+    const prereqTotal = step.dependsOn.length
+    const prereqCompleted = step.dependsOn.filter((depId) => completedById.get(depId) === true).length
+    const blocked = prereqTotal > 0 && prereqCompleted < prereqTotal
+    const ready = !blocked && !completed && rawState !== 'working' && rawState !== 'waiting'
+    const effectiveState: AgentActivityState = blocked ? 'idle' : rawState
+    stepStatuses.set(id, {
+      completed,
+      blocked,
+      ready,
+      prereqCompleted,
+      prereqTotal,
+      rawState,
+      effectiveState,
+    })
+    const rank = RACE_STATUS_PRIORITY[effectiveState] ?? 0
+    if (rank > bestRank) {
+      bestStatus = effectiveState
+      bestRank = rank
+    }
+  }
+
+  return {
+    completedCount,
+    totalCount: pipeline.steps.length,
+    status: bestStatus,
+    stepStatuses,
+  }
 }
 
 /**
@@ -106,12 +244,13 @@ export function aggregateSessionsStatus(
 }
 
 /**
- * 汇总赛马组下全部子 worktree 代理的聚合状态。
+ * 汇总赛马组下全部子 worktree 代理的聚合状态（含 worktree 内的流水线，未解锁下游不误报）。
  * 优先级：`waiting → error → working → review → idle`。
  */
 export function aggregateRaceGroupStatus(
   race: Pick<SessionRaceGroup, 'worktrees'>,
   agentStates?: Readonly<Record<string, AgentActivityState>>,
+  statusSnapshots?: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>,
 ): AgentActivityState {
   let best: AgentActivityState = 'idle'
   let bestRank = 0
@@ -122,6 +261,18 @@ export function aggregateRaceGroupStatus(
     if (rank > bestRank) {
       best = state
       bestRank = rank
+      if (bestRank === 4) break
+    }
+    if (wt.pipelines) {
+      for (const pipeline of wt.pipelines) {
+        const pState = summarizePipelineProgress(pipeline, agentStates, statusSnapshots).status
+        const pRank = RACE_STATUS_PRIORITY[pState] ?? 0
+        if (pRank > bestRank) {
+          best = pState
+          bestRank = pRank
+          if (bestRank === 4) break
+        }
+      }
       if (bestRank === 4) break
     }
   }
@@ -157,19 +308,95 @@ export function mostRecentAgentId(sessions: Array<{ id?: unknown; updatedAt?: un
   return best?.id
 }
 
+function comparePipelineGroups(a: SessionPipelineGroup, b: SessionPipelineGroup): number {
+  return b.updatedAt - a.updatedAt || a.label.localeCompare(b.label) || a.rootAgentId.localeCompare(b.rootAgentId)
+}
+
+function partitionWorktreePipelines(
+  sessions: SessionListItem[],
+  worktreeKey: string,
+): { pipelines: SessionPipelineGroup[] | undefined; standalone: SessionListItem[] } {
+  if (sessions.length < 2) return { pipelines: undefined, standalone: sessions }
+  const hasAnyDep = sessions.some((s) => Array.isArray(s.dependsOn) && s.dependsOn.length > 0)
+  if (!hasAnyDep) return { pipelines: undefined, standalone: sessions }
+
+  const wrapped = sessions.map((session) => ({
+    id: session.id,
+    title: session.title,
+    dependsOn: session.dependsOn,
+    pipelineTitle: session.pipelineTitle,
+    pipelinePrompt: session.pipelinePrompt,
+    handoffMode: session.handoffMode,
+    handoffTriggeredFrom: session.handoffTriggeredFrom,
+    projectPath: session.project?.path ?? null,
+    updatedAt: session.updatedAt,
+    lastMessageAt: session.lastMessageAt,
+    session,
+  }))
+
+  const { pipelines, standalone } = buildWorktreePipelines(wrapped, worktreeKey)
+  if (pipelines.length === 0) {
+    return { pipelines: undefined, standalone: sessions }
+  }
+
+  const groups: SessionPipelineGroup[] = pipelines.map((comp) => {
+    const steps: SessionPipelineStep[] = comp.nodes.map((node) => ({
+      session: node.item.session,
+      layer: node.layer,
+      dependsOn: node.dependsOn,
+      dependents: node.dependents,
+    }))
+    const updatedAt = steps.reduce((max, step) => Math.max(max, sessionActivityAt(step.session)), 0)
+    return {
+      key: comp.key,
+      worktreeKey: comp.worktreeKey,
+      rootAgentId: comp.rootAgentId,
+      label: comp.title,
+      steps,
+      edges: comp.edges,
+      hadCycle: comp.hadCycle,
+      updatedAt,
+    }
+  })
+  groups.sort(comparePipelineGroups)
+  return {
+    pipelines: groups,
+    standalone: standalone.map((w) => w.session),
+  }
+}
+
 function compareWorktreeGroups(a: SessionWorktreeGroup, b: SessionWorktreeGroup): number {
   return b.updatedAt - a.updatedAt || a.label.localeCompare(b.label) || a.path.localeCompare(b.path)
 }
 
 function sortWorktreeGroup(wt: SessionWorktreeGroup): number {
+  const partitioned = partitionWorktreePipelines(wt.sessions, wt.path)
+  wt.sessions = partitioned.standalone
+  if (partitioned.pipelines?.length) wt.pipelines = partitioned.pipelines
+  else delete wt.pipelines
   wt.sessions.sort(compareSessionRows)
-  wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  let updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  if (wt.pipelines?.length) {
+    for (const p of wt.pipelines) {
+      if (p.updatedAt > updatedAt) updatedAt = p.updatedAt
+    }
+  }
+  wt.updatedAt = updatedAt
   return wt.updatedAt
 }
 
 function sortGroupSessions(group: SessionSidebarGroup) {
+  const partitioned = partitionWorktreePipelines(group.sessions, group.key)
+  group.sessions = partitioned.standalone
+  if (partitioned.pipelines?.length) group.pipelines = partitioned.pipelines
+  else delete group.pipelines
   group.sessions.sort(compareSessionRows)
   let updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  if (group.pipelines?.length) {
+    for (const p of group.pipelines) {
+      if (p.updatedAt > updatedAt) updatedAt = p.updatedAt
+    }
+  }
   if (group.races?.length) {
     for (const race of group.races) {
       let raceUpdatedAt = 0

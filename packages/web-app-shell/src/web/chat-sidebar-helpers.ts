@@ -142,13 +142,26 @@ export function groupSessionsForSidebar(
               groups: sec.groups.map((g) => ({
                 ...g,
                 sessions: sortRows(g.sessions),
+                ...(g.pipelines
+                  ? {
+                      pipelines: [...g.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
+                    }
+                  : {}),
                 ...(g.races
                   ? {
                       races: [...g.races]
                         .map((race) => ({
                           ...race,
                           worktrees: [...race.worktrees]
-                            .map((wt) => ({ ...wt, sessions: sortRows(wt.sessions) }))
+                            .map((wt) => ({
+                              ...wt,
+                              sessions: sortRows(wt.sessions),
+                              ...(wt.pipelines
+                                ? {
+                                    pipelines: [...wt.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
+                                  }
+                                : {}),
+                            }))
                             .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
                         }))
                         .sort((a, b) => a.label.localeCompare(b.label, loc)),
@@ -157,7 +170,15 @@ export function groupSessionsForSidebar(
                 ...(g.worktrees
                   ? {
                       worktrees: [...g.worktrees]
-                        .map((wt) => ({ ...wt, sessions: sortRows(wt.sessions) }))
+                        .map((wt) => ({
+                          ...wt,
+                          sessions: sortRows(wt.sessions),
+                          ...(wt.pipelines
+                            ? {
+                                pipelines: [...wt.pipelines].sort((a, b) => a.label.localeCompare(b.label, loc)),
+                              }
+                            : {}),
+                        }))
                         .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
                     }
                   : {}),
@@ -216,28 +237,36 @@ export function flattenRailSessions(sections: SidebarSection[]): SessionListItem
     }
     if (section.groups) {
       for (const group of section.groups) {
-        for (const item of group.sessions) {
-          if (seen.has(item.id)) continue
+        const pushUnique = (item: SessionListItem) => {
+          if (seen.has(item.id)) return
           seen.add(item.id)
           flat.push(item)
+        }
+        for (const item of group.sessions) pushUnique(item)
+        if (group.pipelines) {
+          for (const pipeline of group.pipelines) {
+            for (const step of pipeline.steps) pushUnique(step.session)
+          }
         }
         if (group.races) {
           for (const race of group.races) {
             for (const wt of race.worktrees) {
-              for (const item of wt.sessions) {
-                if (seen.has(item.id)) continue
-                seen.add(item.id)
-                flat.push(item)
+              for (const item of wt.sessions) pushUnique(item)
+              if (wt.pipelines) {
+                for (const pipeline of wt.pipelines) {
+                  for (const step of pipeline.steps) pushUnique(step.session)
+                }
               }
             }
           }
         }
         if (group.worktrees) {
           for (const wt of group.worktrees) {
-            for (const item of wt.sessions) {
-              if (seen.has(item.id)) continue
-              seen.add(item.id)
-              flat.push(item)
+            for (const item of wt.sessions) pushUnique(item)
+            if (wt.pipelines) {
+              for (const pipeline of wt.pipelines) {
+                for (const step of pipeline.steps) pushUnique(step.session)
+              }
             }
           }
         }

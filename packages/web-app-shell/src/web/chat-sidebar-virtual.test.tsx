@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
+  pipelineGroupKey,
   raceGroupKey,
   useSidebarCollapseStore,
   worktreeGroupKey,
@@ -10,6 +11,7 @@ import {
   type SessionListItem,
   type SessionViewService,
 } from '@biu/web-session-view'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { applyHostAgentState, clearAgentStatusesForTests } from '@biu/web-client/agent-status'
 import { ChatSidebar, resolveSidebarGroupProjectPath } from './chat-sidebar.tsx'
 
@@ -1017,6 +1019,179 @@ test('ChatSidebar renders 4-level Racing tree coexisting with 3-level regular wo
     assert.equal(flatView.container.querySelectorAll('[data-testid="sidebar-worktree-group"]').length, 0)
     assert.equal(flatView.container.querySelectorAll('.chat-session-row').length, 6)
   } finally {
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar renders flat collapsible pipeline panels, blocked prereq hints (1/2), topology button without switching chat, and coexists with Racing', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  const wtNeon = {
+    name: 'race-pipe-neon',
+    path: '/Users/me/biu/.worktrees/race-pipe-neon',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'race-pipe-neon',
+    branch: 'race/pipe/neon',
+    boundAt: 1,
+  }
+  const sessions: SessionListItem[] = [
+    {
+      id: 'p-1',
+      title: '需求拆解',
+      eventCount: 4,
+      updatedAt: 450,
+      project: wtNeon,
+      pipelineTitle: '上线流水线',
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'p-2a',
+      title: '后端开发',
+      eventCount: 2,
+      updatedAt: 460,
+      project: wtNeon,
+      dependsOn: ['p-1'],
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'p-2b',
+      title: '前端开发',
+      eventCount: 2,
+      updatedAt: 470,
+      project: wtNeon,
+      dependsOn: ['p-1'],
+    },
+    {
+      id: 'p-3',
+      title: '联调验收',
+      eventCount: 1,
+      updatedAt: 480,
+      project: wtNeon,
+      dependsOn: ['p-2a', 'p-2b'],
+    },
+    {
+      id: 'solo-neon',
+      title: '临时排查',
+      eventCount: 1,
+      updatedAt: 400,
+      project: wtNeon,
+    },
+  ]
+
+  const state = {
+    sessions,
+    agentId: 'solo-neon',
+    agentStates: {
+      'p-1': 'idle',
+      'p-2a': 'idle',
+      'p-2b': 'working',
+      // Blocked downstream `p-3` has stale error state — must NOT pollute UI or header status!
+      'p-3': 'error',
+    } as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  const openedTabs: Array<Record<string, unknown>> = []
+  const openedAgents: Array<Record<string, unknown>> = []
+  const offPipe = onAppEvent('biu:open-pipeline-tab', (d) => openedTabs.push(d as unknown as Record<string, unknown>))
+  const offAgent = onAppEvent('biu:open-agent', (d) => openedAgents.push(d as unknown as Record<string, unknown>))
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="solo-neon" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // Coexists inside race -> worktree -> pipeline
+    const raceEl = view.container.querySelector('[data-testid="sidebar-race-group"]')!
+    assert.ok(raceEl)
+    assert.equal(raceEl.getAttribute('data-race-status'), 'working')
+    assert.equal(raceEl.querySelector(':scope > .sidebar-race-head .sidebar-chat-count')?.textContent, '5')
+
+    const pipeEl = raceEl.querySelector('[data-testid="sidebar-pipeline-group"]')!
+    assert.ok(pipeEl)
+    const expectedKey = pipelineGroupKey('/Users/me/biu/.worktrees/race-pipe-neon', 'p-1')
+    assert.equal(pipeEl.getAttribute('data-pipeline-key'), expectedKey)
+    assert.equal(pipeEl.getAttribute('data-pipeline-status'), 'working')
+    assert.equal(pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, '上线流水线')
+    assert.equal(pipeEl.querySelector('[data-testid="sidebar-pipeline-progress"]')?.textContent, '2/4')
+
+    // All 4 steps rendered flat inside ONE [data-testid="sidebar-pipeline-steps"] container (no recursive nesting)
+    const stepContainers = pipeEl.querySelectorAll('[data-testid="sidebar-pipeline-steps"]')
+    assert.equal(stepContainers.length, 1)
+    const stepRows = Array.from(stepContainers[0]!.querySelectorAll('[data-biu-kind="agent"]'))
+    assert.deepEqual(
+      stepRows.map((row) => ({
+        id: row.getAttribute('data-biu-id'),
+        layer: row.getAttribute('data-pipeline-layer'),
+        completed: row.getAttribute('data-pipeline-completed'),
+        blocked: row.getAttribute('data-pipeline-blocked'),
+      })),
+      [
+        { id: 'p-1', layer: '1', completed: 'true', blocked: null },
+        { id: 'p-2a', layer: '2', completed: 'true', blocked: null },
+        { id: 'p-2b', layer: '2', completed: null, blocked: null },
+        { id: 'p-3', layer: '3', completed: null, blocked: 'true' },
+      ],
+    )
+
+    // Blocked fan-in step p-3 displays `待前置 (1/2)` and does NOT display error badge
+    const p3Row = stepRows[3]!
+    assert.equal(p3Row.getAttribute('data-agent-status'), 'idle')
+    assert.equal(p3Row.querySelector('[data-testid="sidebar-pipeline-blocked"]')?.textContent, '待前置 (1/2)')
+    assert.equal(p3Row.querySelector('[data-testid="sidebar-session-status-hint"]'), null)
+
+    // Completed steps render checkmark ✓; active/blocked steps render layer number
+    const badges = Array.from(pipeEl.querySelectorAll('[data-testid="sidebar-pipeline-step-badge"]')).map(
+      (el) => el.textContent,
+    )
+    assert.deepEqual(badges, ['✓', '✓', '2', '3'])
+
+    // Clicking topology details button opens right workbench DAG tab without switching left main chat
+    const dagBtn = pipeEl.querySelector('[data-testid="sidebar-pipeline-open-dag"]') as HTMLButtonElement
+    assert.ok(dagBtn)
+    await act(async () => {
+      fireEvent.click(dagBtn)
+    })
+    assert.equal(openedTabs.length, 1)
+    assert.equal(openedTabs[0]!.rootAgentId, 'p-1')
+    assert.equal(openedTabs[0]!.pipelineKey, expectedKey)
+    assert.equal(openedAgents.length, 0, 'opening topology tab must not switch left chat')
+
+    // Collapsing pipeline hides its steps while keeping standalone session in the same worktree visible
+    await act(async () => {
+      fireEvent.click(pipeEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')!)
+    })
+    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedKey], true)
+    assert.equal(view.container.querySelector('[data-biu-id="p-1"]'), null)
+    assert.ok(view.container.querySelector('[data-biu-id="solo-neon"]'))
+
+    // Navigating to a step inside the collapsed pipeline auto-expands it
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="p-3" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(useSidebarCollapseStore.getState().collapsed[expectedKey], false)
+    assert.ok(view.container.querySelector('[data-biu-id="p-3"]'))
+  } finally {
+    offPipe()
+    offAgent()
     useSidebarCollapseStore.setState({ collapsed: {} })
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }

@@ -37,6 +37,7 @@ import {
 } from './chat-runtime.ts'
 import { registerChatHttpRoutes } from './chat-http-routes.ts'
 import { registerChatInspectorRoutes } from './inspector.ts'
+import { attachPipelineHandoffWatcher } from './pipeline-handoff.ts'
 
 export type {
   ChatProvider,
@@ -65,6 +66,27 @@ export {
   type ChatConfigPatch,
 } from './chat-config.ts'
 export { computeTurnStats, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
+export {
+  HANDOFF_GIT_MAX_CHARS,
+  HANDOFF_PREVIEW_REPLY_MAX_CHARS,
+  HANDOFF_REPLY_MAX_CHARS,
+  PipelineBlockedError,
+  PipelineCycleError,
+  attachPipelineHandoffWatcher,
+  buildHandoffPacket,
+  buildPipelineDagSummary,
+  collectWorktreeGitSummary,
+  extractLastAssistantReply,
+  triggerAgentHandoff,
+  validateAgentDependsOnCycle,
+  type HandoffPacketInput,
+  type HandoffUpstreamReply,
+  type PipelineDagNodeSummary,
+  type PipelineDagSummary,
+  type PipelineHandoffWatcherOptions,
+  type TriggerHandoffOptions,
+  type TriggerHandoffResult,
+} from './pipeline-handoff.ts'
 
 export class ChatService extends Service {
   private activeAccountId = ''
@@ -332,6 +354,12 @@ declare module 'cordis' {
 
 export function apply(ctx: Context) {
   const chat = new ChatService(ctx)
+  ctx.effect(() => {
+    const watcher = attachPipelineHandoffWatcher(ctx)
+    return () => {
+      watcher.dispose()
+    }
+  }, 'chat.pipeline-handoff')
   ctx.inject(['http'], (httpCtx) => {
     const { visibleSession } = registerChatHttpRoutes(httpCtx, chat)
     registerChatInspectorRoutes(httpCtx, visibleSession)

@@ -804,9 +804,76 @@ html.dark .fsdb-views {
   padding-left: 27px;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-3 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+  padding-left: 27px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-4 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
+  padding-left: 32px;
+}
+
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
   padding-left: 0;
+}
+
+.sidebar-pipeline-step-badge {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--biu-color-text) 7%, transparent);
+  color: var(--biu-color-text-muted);
+  font-size: 10px;
+  font-weight: var(--biu-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.sidebar-pipeline-step-badge.is-completed {
+  background: color-mix(in srgb, var(--biu-color-ok, #1f8a65) 16%, transparent);
+  color: var(--biu-color-ok, #1f8a65);
+}
+
+.sidebar-pipeline-step-badge.is-working {
+  background: color-mix(in srgb, var(--biu-color-emphasis, #38bdf8) 18%, transparent);
+  color: var(--biu-color-emphasis, #38bdf8);
+}
+
+.sidebar-pipeline-step-badge.is-waiting {
+  background: color-mix(in srgb, var(--biu-color-warning, #f59e0b) 18%, transparent);
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.sidebar-pipeline-step-badge.is-error {
+  background: color-mix(in srgb, var(--biu-color-danger, #ef4444) 18%, transparent);
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.sidebar-pipeline-step-badge.is-review {
+  background: color-mix(in srgb, var(--biu-color-ok, #22c55e) 16%, transparent);
+  color: var(--biu-color-ok, #22c55e);
+}
+
+.sidebar-pipeline-step-badge.is-blocked {
+  background: color-mix(in srgb, var(--biu-color-text) 5%, transparent);
+  color: var(--biu-color-text-subtle);
+  opacity: 0.72;
+}
+
+.is-pipeline-blocked .chat-session-row {
+  color: var(--biu-color-text-subtle);
+}
+
+.sidebar-pipeline-blocked-hint {
+  color: var(--biu-color-text-subtle);
+  opacity: 0.85;
+}
+
+.sidebar-pipeline-progress .sidebar-chat-count-num {
+  letter-spacing: -0.02em;
 }
 
 .sidebar-race-status-dot {

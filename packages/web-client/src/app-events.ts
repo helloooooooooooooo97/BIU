@@ -79,6 +79,18 @@ export interface OpenTerminalTabEventDetail {
   split?: 'right' | 'left' | 'down' | 'up'
 }
 
+export interface OpenPipelineTabEventDetail {
+  rootAgentId: string
+  pipelineKey?: string
+  title?: string
+  split?: 'right' | 'left' | 'down' | 'up'
+}
+
+export interface OpenHandoffDialogEventDetail {
+  sourceAgentId: string
+  replyText?: string
+}
+
 export interface WorkbenchRenameTabEventDetail {
   paneId: string
   label: string
@@ -181,6 +193,8 @@ export interface BiuEventMap {
   'biu:workbench-rename-tab': WorkbenchRenameTabEventDetail | undefined
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
   'biu:focus-terminal-tab': { paneId: string }
+  'biu:open-pipeline-tab': OpenPipelineTabEventDetail
+  'biu:open-handoff-dialog': OpenHandoffDialogEventDetail
   'biu:terminal-session-exit': TerminalSessionExitEventDetail
   'biu:layout-phase': LayoutPhaseEventDetail
   'biu:split-resize-end': undefined

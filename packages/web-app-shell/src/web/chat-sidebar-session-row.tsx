@@ -103,6 +103,54 @@ export function RaceFlagGlyph({ className }: { className?: string }) {
   )
 }
 
+export function PipelineFlowGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
+    >
+      <circle cx="3.25" cy="8" r="1.65" />
+      <circle cx="12.5" cy="4.25" r="1.65" />
+      <circle cx="12.5" cy="11.75" r="1.65" />
+      <path d="M4.9 7.35L10.85 4.9M4.9 8.65l5.95 2.45" />
+    </svg>
+  )
+}
+
+export function PipelineTopologyGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
+    >
+      <rect x="2" y="6" width="3.5" height="4" rx="1" />
+      <rect x="10.5" y="2.5" width="3.5" height="4" rx="1" />
+      <rect x="10.5" y="9.5" width="3.5" height="4" rx="1" />
+      <path d="M5.5 8h2c.8 0 1-.5 1-1.5v-1c0-.7.3-1 1-1h1M7.5 8c.8 0 1 .5 1 1.5v1c0 .7.3 1 1 1h1" />
+    </svg>
+  )
+}
+
+export interface SessionRowPipelineStepMeta {
+  layer: number
+  completed: boolean
+  blocked: boolean
+  prereqCompleted: number
+  prereqTotal: number
+}
+
 function buildBiuCliCommand(agentId?: string): string {
   const id = agentId?.trim() || ''
   return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
@@ -130,6 +178,7 @@ export const SessionRow = memo(function SessionRow({
   dancing,
   creator,
   showTime = true,
+  pipelineStep,
   rowMainProps,
   onDelete,
   onPin,
@@ -144,6 +193,7 @@ export const SessionRow = memo(function SessionRow({
   dancing: boolean
   creator?: ChatMemberInfo | null
   showTime?: boolean
+  pipelineStep?: SessionRowPipelineStepMeta
   rowMainProps: SessionRowMainProps
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
@@ -152,14 +202,32 @@ export const SessionRow = memo(function SessionRow({
   const { t, locale } = useI18n('shell')
   const pinned = Boolean(item.pinned)
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
-  const resolvedStatus = resolveMascotStatus(status, busy)
+  const isBlockedStep = Boolean(pipelineStep?.blocked)
+  const resolvedStatus = isBlockedStep ? 'idle' : resolveMascotStatus(status, busy)
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const acpBadge = acpRowBadgeLabel(item)
   const label = (
     <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
   )
+  const blockedHintText =
+    pipelineStep && pipelineStep.blocked
+      ? pipelineStep.prereqTotal > 1
+        ? t('sidebar.pipelineWaitingPrereqsCount', {
+            done: pipelineStep.prereqCompleted,
+            total: pipelineStep.prereqTotal,
+          })
+        : t('sidebar.pipelineWaitingPrereqs')
+      : ''
   const timeNode =
-    resolvedStatus === 'waiting' ? (
+    isBlockedStep ? (
+      <span
+        className="sidebar-session-time sidebar-pipeline-blocked-hint shrink-0 text-[11px] font-medium leading-none tabular-nums"
+        data-testid="sidebar-pipeline-blocked"
+        title={blockedHintText}
+      >
+        {blockedHintText}
+      </span>
+    ) : resolvedStatus === 'waiting' ? (
       <span
         className="sidebar-session-time is-status-waiting shrink-0 text-[11px] font-semibold leading-none tabular-nums"
         data-testid="sidebar-session-status-hint"
@@ -186,9 +254,38 @@ export const SessionRow = memo(function SessionRow({
       </span>
     ) : null
   const mascotSize = iconRail ? 18 : 16
+  const leadingGlyph =
+    pipelineStep && !iconRail ? (
+      <span
+        className={`sidebar-pipeline-step-badge${
+          pipelineStep.completed
+            ? ' is-completed'
+            : pipelineStep.blocked
+              ? ' is-blocked'
+              : resolvedStatus !== 'idle'
+                ? ` is-${resolvedStatus}`
+                : ''
+        }`}
+        data-testid="sidebar-pipeline-step-badge"
+        data-pipeline-layer={pipelineStep.layer}
+        aria-hidden
+        title={t('sidebar.pipelineStepLayer', { layer: pipelineStep.layer })}
+      >
+        {pipelineStep.completed ? '✓' : pipelineStep.layer}
+      </span>
+    ) : (
+      <SessionRowMascot
+        item={item}
+        displayTitle={displayTitle}
+        size={mascotSize}
+        status={resolvedStatus}
+        busy={isBlockedStep ? false : busy}
+        dancing={dancing}
+      />
+    )
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
+      {leadingGlyph}
       {label}
       {timeNode}
     </button>
@@ -207,7 +304,7 @@ export const SessionRow = memo(function SessionRow({
       }}
       data-dock-tip={displayTitle}
     >
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
+      {leadingGlyph}
       {label}
       {timeNode}
     </Link>
@@ -278,7 +375,7 @@ export const SessionRow = memo(function SessionRow({
   ) : null
   const rowActive = active
   return (
-    <div className="min-w-0">
+    <div className={`min-w-0${isBlockedStep ? ' is-pipeline-blocked' : ''}`}>
       <SidebarRow
         active={rowActive}
         pinned={pinned}
@@ -300,6 +397,9 @@ export const SessionRow = memo(function SessionRow({
           'data-agent-status': resolvedStatus,
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
+          ...(pipelineStep ? { 'data-pipeline-layer': String(pipelineStep.layer) } : {}),
+          ...(pipelineStep?.blocked ? { 'data-pipeline-blocked': 'true' } : {}),
+          ...(pipelineStep?.completed ? { 'data-pipeline-completed': 'true' } : {}),
         }}
       />
     </div>
@@ -363,6 +463,26 @@ export const RaceFoldGlyph = memo(function RaceFoldGlyph({
     <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
       <span className="sidebar-group-fold-face">
         <RaceFlagGlyph className={chromeIconClass()} />
+      </span>
+      <span className="sidebar-group-fold-chevron">
+        <ChevronRightIcon
+          className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+        />
+      </span>
+    </span>
+  )
+})
+
+/** 流水线折叠头的「DAG 节点图标 + 折叠箭头」：与一级目录和 worktree 图标尺寸/交互风格一致。 */
+export const PipelineFoldGlyph = memo(function PipelineFoldGlyph({
+  collapsed,
+}: {
+  collapsed: boolean
+}) {
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        <PipelineFlowGlyph className={chromeIconClass()} />
       </span>
       <span className="sidebar-group-fold-chevron">
         <ChevronRightIcon
