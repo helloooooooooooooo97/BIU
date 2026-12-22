@@ -26,6 +26,7 @@ export type AgentSidebarPrefs = {
   status: string
   starred: string
   showTime: boolean
+  showTreeGuides: boolean
 }
 
 export function resolveSidebarGroupProjectPath(

@@ -437,6 +437,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     status: 'all',
     starred: 'all',
     showTime: true,
+    showTreeGuides: false,
   })
   const filteredSessions = useMemo(() => {
     if (!locale) return []
@@ -855,8 +856,11 @@ export const ChatSidebar = memo(function ChatSidebar({
       </div>
       <div
         ref={scrollHostRef}
-        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-3"
+        className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-3${
+          agentPrefs.showTreeGuides ? ' has-tree-guides' : ''
+        }`}
         data-chat-scroll=""
+        data-tree-guides={agentPrefs.showTreeGuides ? 'true' : 'false'}
       >
         {iconRail ? (
           <div className="min-w-0">

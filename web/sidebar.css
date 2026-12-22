@@ -998,6 +998,39 @@ html.dark .fsdb-views {
   padding-left: 60px;
 }
 
+/* 可选层级引导线：默认关闭，仅在显示菜单开启「层级引导线」(.has-tree-guides) 且非窄栏时渲染；位置严格对齐 12px 倍数下每层 16px 图标中心线 */
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch > .sidebar-fold-inner {
+  position: relative;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-open > .sidebar-fold-inner::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 4px;
+  left: 16px;
+  width: 1px;
+  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-depth-2.is-open > .sidebar-fold-inner::before {
+  left: 28px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-depth-3.is-open > .sidebar-fold-inner::before {
+  left: 40px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch.is-depth-4.is-open > .sidebar-fold-inner::before {
+  left: 52px;
+}
+
+.app-side-bar.is-narrow .has-tree-guides .sidebar-tree-branch > .sidebar-fold-inner::before {
+  display: none;
+}
+
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-pipeline-steps .chat-session-row > .chat-session-row-main,
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'] {

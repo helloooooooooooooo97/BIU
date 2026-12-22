@@ -639,6 +639,7 @@ export const enUS: Record<string, string> = {
   'sidebar.orderUpdated': 'Recently active',
   'sidebar.orderName': 'Name',
   'sidebar.showTime': 'Show time',
+  'sidebar.showTreeGuides': 'Tree guides',
   'sidebar.status': 'Status',
   'sidebar.statusAll': 'All',
   'sidebar.statusNonIdle': 'Non-idle',

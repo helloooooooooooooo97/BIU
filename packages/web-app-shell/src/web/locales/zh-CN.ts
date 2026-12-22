@@ -639,6 +639,7 @@ export const zhCN: Record<string, string> = {
   'sidebar.orderUpdated': '最近活跃',
   'sidebar.orderName': '名称',
   'sidebar.showTime': '显示时间',
+  'sidebar.showTreeGuides': '层级引导线',
   'sidebar.status': '状态',
   'sidebar.statusAll': '全部',
   'sidebar.statusNonIdle': '非空闲',

@@ -569,6 +569,12 @@ export const AgentSectionActions = memo(function AgentSectionActions({
             checked: agentPrefs.showTime,
             onChange: (checked) => onPatchPrefs({ showTime: checked }),
           },
+          {
+            id: 'showTreeGuides',
+            label: t('sidebar.showTreeGuides'),
+            checked: agentPrefs.showTreeGuides,
+            onChange: (checked) => onPatchPrefs({ showTreeGuides: checked }),
+          },
         ]}
         filters={[
           {
