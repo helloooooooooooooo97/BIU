@@ -44,6 +44,7 @@ export function slotEntryToHomeWidget(entry: SlotEntry): HomeWidgetDefinition {
     meta.category === 'workspace' ||
     meta.category === 'activity' ||
     meta.category === 'navigation' ||
+    meta.category === 'wellness' ||
     meta.category === 'plugin'
       ? (meta.category as HomeWidgetCategory)
       : 'plugin'

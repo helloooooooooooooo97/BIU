@@ -19,12 +19,14 @@ import {
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { useI18n } from '@biu/public-i18n/react'
 import {
+  ArrowUpCircleIcon,
   BellIcon,
   CalendarDaysIcon,
   ClockIcon,
   DocumentTextIcon,
   EyeIcon,
   FireIcon,
+  HeartIcon,
   PencilSquareIcon,
   SparklesIcon,
   Squares2X2Icon,
@@ -53,9 +55,16 @@ import { HomeWidgetPointerSensor } from '../home-widget-library.tsx'
 import {
   HomeActivityHeatmapWidget,
   HomeClockWidget,
-  HomePomodoroWidget,
   HomeQuickNoteWidget,
 } from '../home-builtin-widgets.tsx'
+import {
+  HomeMoveWidget,
+  HomePomodoroWidget,
+  HomeStandWidget,
+  HomeWaterWidget,
+  WaterDropIcon,
+} from '../home-wellness/widgets.tsx'
+import { STAND_WIDGET_ID, WATER_WIDGET_ID } from '../home-wellness/state.ts'
 import {
   loadHomeBackdrop,
   resolveHomeBackdrop,
@@ -77,6 +86,9 @@ import type { HomeDataState } from './use-home-data.ts'
 const MemoClockWidget = memo(HomeClockWidget)
 const MemoHeatmapWidget = memo(HomeActivityHeatmapWidget)
 const MemoPomodoroWidget = memo(HomePomodoroWidget)
+const MemoWaterWidget = memo(HomeWaterWidget)
+const MemoStandWidget = memo(HomeStandWidget)
+const MemoMoveWidget = memo(HomeMoveWidget)
 const MemoQuickNoteWidget = memo(HomeQuickNoteWidget)
 
 export interface UseHomeWidgetBoardOptions {
@@ -367,7 +379,7 @@ export function useHomeWidgetBoard({
         id: 'pomodoro',
         title: t('workbench.home.widgets.pomodoroTitle'),
         description: t('workbench.home.widgets.descPomodoro'),
-        category: 'workspace',
+        category: 'wellness',
         icon: FireIcon,
         tone: 'orange',
         defaultSpan: 1,
@@ -376,6 +388,48 @@ export function useHomeWidgetBoard({
         framed: false,
         order: 65,
         render: () => <MemoPomodoroWidget />,
+      },
+      {
+        id: WATER_WIDGET_ID,
+        title: t('workbench.home.widgets.waterTitle'),
+        description: t('workbench.home.widgets.descWater'),
+        category: 'wellness',
+        icon: WaterDropIcon,
+        tone: 'blue',
+        defaultSpan: 1,
+        resizable: true,
+        defaultVisible: false,
+        framed: false,
+        order: 66,
+        render: () => <MemoWaterWidget />,
+      },
+      {
+        id: STAND_WIDGET_ID,
+        title: t('workbench.home.widgets.standTitle'),
+        description: t('workbench.home.widgets.descStand'),
+        category: 'wellness',
+        icon: ArrowUpCircleIcon,
+        tone: 'green',
+        defaultSpan: 1,
+        resizable: true,
+        defaultVisible: false,
+        framed: false,
+        order: 67,
+        render: () => <MemoStandWidget />,
+      },
+      {
+        id: 'move-stretch',
+        title: t('workbench.home.widgets.moveTitle'),
+        description: t('workbench.home.widgets.descMove'),
+        category: 'wellness',
+        icon: HeartIcon,
+        tone: 'pink',
+        defaultSpan: 1,
+        resizable: true,
+        defaultVisible: false,
+        framed: false,
+        order: 68,
+        render: () => <MemoMoveWidget />,
       },
       {
         id: 'quick-note',

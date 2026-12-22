@@ -334,6 +334,7 @@ const CATEGORY_TABS: Array<{ id: 'all' | HomeWidgetCategory; labelKey: string }>
   { id: 'workspace', labelKey: 'workbench.home.widgets.catWorkspace' },
   { id: 'activity', labelKey: 'workbench.home.widgets.catActivity' },
   { id: 'navigation', labelKey: 'workbench.home.widgets.catNavigation' },
+  { id: 'wellness', labelKey: 'workbench.home.widgets.catWellness' },
   { id: 'plugin', labelKey: 'workbench.home.widgets.catPlugin' },
 ]
 

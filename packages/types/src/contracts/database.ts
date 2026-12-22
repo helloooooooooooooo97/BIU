@@ -281,10 +281,35 @@ export const FSDB_CONTRACTS = {
   }),
 } as const
 
+const noticeLevelSchema = z.enum(['info', 'success', 'warning', 'error'])
+const noticeChannelSchema = z.enum(['toast', 'inbox', 'both'])
+const noticeKindSchema = z.enum(['system', 'task', 'session', 'channel'])
+
 export const NOTICE_CONTRACTS = {
   markAllRead: defineApiContract({
     method: 'POST',
     path: '/api/db/notices/read-all',
     response: z.record(z.string(), z.unknown()),
+  }),
+  /** Send a notice to the current user (toast and/or inbox). Mirrors the `notify` tool / `biu notify`. */
+  notify: defineApiContract({
+    method: 'POST',
+    path: '/api/db/notices/notify',
+    body: z.object({
+      title: z.string(),
+      body: z.optional(z.string()),
+      level: z.optional(noticeLevelSchema),
+      kind: z.optional(noticeKindSchema),
+      channel: z.optional(noticeChannelSchema),
+      href: z.optional(z.string()),
+      durationMs: z.optional(z.number()),
+    }),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      id: z.optional(z.string()),
+      channel: z.optional(z.string()),
+      level: z.optional(z.string()),
+      noticeId: z.optional(z.string()),
+    }),
   }),
 } as const

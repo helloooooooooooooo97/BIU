@@ -1596,6 +1596,532 @@
   height: 9px;
 }
 
+/* Focus & Health widgets — shared primitives (ring, header actions, settings view) */
+.workbench-home-well-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.workbench-home-well-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.workbench-home-well-icon-btn:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-icon-btn.is-active {
+  background: var(--biu-color-emphasis-muted);
+  color: var(--biu-color-emphasis);
+}
+
+.workbench-home-well-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.workbench-home-well-icon-btn:focus-visible,
+.workbench-home-well-primary:focus-visible,
+.workbench-home-well-ghost:focus-visible,
+.workbench-home-well-chip:focus-visible,
+.workbench-home-well-stepper-btn:focus-visible,
+.workbench-home-well-switch-row:focus-visible,
+.workbench-home-well-done:focus-visible,
+.workbench-home-move-chip:focus-visible {
+  outline: 2px solid var(--biu-color-emphasis-border);
+  outline-offset: 1px;
+}
+
+.workbench-home-well-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--well-ring-size, 112px);
+  height: var(--well-ring-size, 112px);
+}
+
+.workbench-home-well-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  overflow: visible;
+}
+
+.workbench-home-well-ring-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--biu-color-text) 8%, transparent);
+}
+
+.workbench-home-well-ring-arc {
+  fill: none;
+  stroke: var(--biu-color-emphasis);
+  stroke-linecap: round;
+  opacity: 0;
+  transition: stroke-dashoffset 600ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 160ms ease;
+}
+
+.workbench-home-well-ring.has-progress .workbench-home-well-ring-arc {
+  opacity: 1;
+}
+
+.workbench-home-well-ring-center {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 12px;
+  text-align: center;
+}
+
+.workbench-home-well-ring-value {
+  font-size: 24px;
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--biu-color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-well-ring-caption {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+  color: var(--biu-color-text-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-home-well-card {
+  container-type: inline-size;
+  container-name: well-card;
+}
+
+.workbench-home-well-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 152px;
+  padding: 10px 18px 18px;
+}
+
+.workbench-home-well-divider {
+  display: none;
+  width: 1px;
+  height: 56px;
+  flex: none;
+  background: var(--biu-color-border);
+}
+
+.workbench-home-well-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  text-align: center;
+}
+
+.workbench-home-well-kicker {
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-well-figure {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.workbench-home-well-figure-value {
+  font-size: 28px;
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.02em;
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-figure-unit {
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-well-sub {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.3;
+  color: var(--biu-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-well-sub-sep {
+  opacity: 0.6;
+}
+
+.workbench-home-well-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.workbench-home-well-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-text);
+  color: var(--biu-color-bg);
+  font-size: 12.5px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.workbench-home-well-primary:hover {
+  opacity: 0.88;
+}
+
+.workbench-home-well-primary:active {
+  transform: scale(0.97);
+}
+
+.workbench-home-well-primary.is-attention {
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis);
+}
+
+.workbench-home-well-ghost {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.workbench-home-well-ghost:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-ghost:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.workbench-home-well-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-well-note svg {
+  color: var(--biu-color-emphasis);
+}
+
+@container well-card (min-width: 340px) {
+  .workbench-home-well-body {
+    flex-direction: row;
+    justify-content: center;
+    gap: 24px;
+    padding: 12px 24px 20px;
+  }
+
+  .workbench-home-well-divider {
+    display: block;
+  }
+
+  .workbench-home-well-readout {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
+/* Settings view (swaps in place of the widget body) */
+.workbench-home-well-settings {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 152px;
+  padding: 4px 14px 14px;
+}
+
+.workbench-home-well-settings-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.workbench-home-well-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 0;
+}
+
+.workbench-home-well-field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-field-range {
+  font-size: 10.5px;
+  font-weight: var(--biu-font-weight-regular);
+  color: var(--biu-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-well-field-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.workbench-home-well-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+}
+
+.workbench-home-well-chip {
+  min-width: 26px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.workbench-home-well-chip:hover {
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-chip.is-active {
+  background: var(--biu-color-bg-elevated);
+  color: var(--biu-color-text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+}
+
+.workbench-home-well-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 3px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-bg-elevated);
+  box-shadow: inset 0 0 0 var(--biu-stroke-width) var(--biu-color-border);
+  transition: box-shadow 140ms ease;
+}
+
+.workbench-home-well-stepper:focus-within {
+  box-shadow: inset 0 0 0 var(--biu-stroke-width) var(--biu-color-emphasis-border);
+}
+
+.workbench-home-well-stepper-btn {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.workbench-home-well-stepper-btn:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.workbench-home-well-stepper-input {
+  width: 3.2em;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: var(--biu-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+.workbench-home-well-stepper-unit {
+  padding-right: 2px;
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  white-space: nowrap;
+}
+
+.workbench-home-well-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  border-radius: var(--biu-radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workbench-home-well-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.workbench-home-well-switch-label {
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+}
+
+.workbench-home-well-switch-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--biu-color-text-subtle);
+}
+
+.workbench-home-well-switch {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 16%, transparent);
+  transition: background-color 160ms ease;
+}
+
+.workbench-home-well-switch.is-on {
+  background: var(--biu-color-emphasis);
+}
+
+.workbench-home-well-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-bg-elevated);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--biu-color-text) 22%, transparent);
+  transition: transform 160ms ease;
+}
+
+.workbench-home-well-switch.is-on .workbench-home-well-switch-knob {
+  transform: translateX(12px);
+  background: var(--biu-color-on-emphasis);
+}
+
+.workbench-home-well-settings-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
+}
+
+.workbench-home-well-done {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text);
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.workbench-home-well-done:hover {
+  background: var(--biu-color-bg-hover);
+}
+
 /* Focus Timer (Pomodoro) */
 .workbench-home-pomo-card {
   container-type: inline-size;
@@ -1649,52 +2175,45 @@
 
 .workbench-home-pomo-body {
   display: flex;
+  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 14px;
-  padding: 16px 18px 20px;
   min-height: 152px;
-  flex: 1;
+  padding: 10px 18px 18px;
 }
 
-.workbench-home-pomo-display {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  max-width: 184px;
+.workbench-home-pomo-ring {
+  --well-ring-size: 124px;
 }
 
 .workbench-home-pomo-time {
-  font-size: 38px;
+  font-size: 28px;
   font-weight: var(--biu-font-weight-semibold);
   letter-spacing: -0.03em;
   line-height: 1;
   color: var(--biu-color-text);
   font-variant-numeric: tabular-nums;
+  transition: color 140ms ease;
 }
 
-.workbench-home-pomo-progress {
-  width: 100%;
-  height: 3px;
-  border-radius: var(--biu-radius-full);
-  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
-  overflow: hidden;
+.workbench-home-pomo-time.is-long {
+  font-size: 22px;
 }
 
-.workbench-home-pomo-progress-fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--biu-color-emphasis);
-  transition: width 320ms linear;
+.workbench-home-pomo-card.is-paused .workbench-home-pomo-time {
+  color: var(--biu-color-text-muted);
+}
+
+.workbench-home-pomo-card.is-paused .workbench-home-well-ring-arc {
+  stroke: color-mix(in srgb, var(--biu-color-emphasis) 55%, var(--biu-color-text-subtle));
 }
 
 .workbench-home-pomo-divider {
   display: none;
   width: 1px;
-  height: 48px;
+  height: 56px;
   flex: none;
   background: var(--biu-color-border);
 }
@@ -1730,11 +2249,15 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
 
 .workbench-home-pomo-primary:hover {
   opacity: 0.88;
+}
+
+.workbench-home-pomo-primary:active {
+  transform: scale(0.97);
 }
 
 .workbench-home-pomo-primary.is-running {
@@ -1790,25 +2313,36 @@
   background: var(--biu-color-emphasis);
 }
 
-@container pomo-card (min-width: 520px) {
-  .workbench-home-pomo-seg-btn {
-    padding: 0 11px;
-  }
+.workbench-home-pomo-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-emphasis-muted);
+  color: var(--biu-color-emphasis);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+}
 
+.workbench-home-pomo-hint > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container pomo-card (min-width: 340px) {
   .workbench-home-pomo-body {
     flex-direction: row;
     justify-content: center;
-    gap: 32px;
-    padding: 18px 28px 22px;
+    gap: 26px;
+    padding: 12px 24px 20px;
   }
 
-  .workbench-home-pomo-display {
-    width: auto;
-    min-width: 168px;
-  }
-
-  .workbench-home-pomo-time {
-    font-size: 42px;
+  .workbench-home-pomo-ring {
+    --well-ring-size: 120px;
   }
 
   .workbench-home-pomo-divider {
@@ -1817,6 +2351,260 @@
 
   .workbench-home-pomo-controls {
     align-items: flex-start;
+  }
+}
+
+@container pomo-card (min-width: 520px) {
+  .workbench-home-pomo-seg-btn {
+    padding: 0 11px;
+  }
+
+  .workbench-home-pomo-body {
+    gap: 34px;
+  }
+
+  .workbench-home-pomo-ring {
+    --well-ring-size: 132px;
+  }
+
+  .workbench-home-pomo-time {
+    font-size: 30px;
+  }
+
+  .workbench-home-pomo-time.is-long {
+    font-size: 24px;
+  }
+}
+
+/* Hydration */
+.workbench-home-water-vessel {
+  position: relative;
+  flex: none;
+  width: 54px;
+  height: 88px;
+  overflow: hidden;
+  border-radius: 12px 12px 18px 18px;
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  box-shadow: inset 0 0 0 var(--biu-stroke-width) color-mix(in srgb, var(--biu-color-text) 8%, transparent);
+  isolation: isolate;
+}
+
+.workbench-home-water-fill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--biu-color-emphasis) 60%, transparent),
+    color-mix(in srgb, var(--biu-color-emphasis) 86%, transparent)
+  );
+  transition: height 520ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.workbench-home-water-fill::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--biu-color-emphasis) 45%, var(--biu-color-bg-elevated));
+}
+
+.workbench-home-water-marks {
+  position: absolute;
+  top: 0;
+  right: 7px;
+  bottom: 0;
+  width: 8px;
+  background: repeating-linear-gradient(
+    to top,
+    transparent 0 calc(25% - 1px),
+    color-mix(in srgb, var(--biu-color-text) 14%, transparent) calc(25% - 1px) 25%
+  );
+  pointer-events: none;
+}
+
+.workbench-home-water-check {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  color: var(--biu-color-on-emphasis);
+  transform: translate(-50%, -50%);
+}
+
+/* Stand Reminder */
+.workbench-home-stand-ring,
+.workbench-home-move-ring {
+  --well-ring-size: 108px;
+}
+
+.workbench-home-stand-card.is-due .workbench-home-well-ring-value,
+.workbench-home-stand-card.is-due .workbench-home-well-ring-caption {
+  color: var(--biu-color-emphasis);
+}
+
+.workbench-home-stand-card.is-paused .workbench-home-well-ring-value {
+  color: var(--biu-color-text-muted);
+}
+
+.workbench-home-stand-dots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  max-width: 132px;
+}
+
+.workbench-home-stand-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--biu-radius-full);
+  background: color-mix(in srgb, var(--biu-color-text) 14%, transparent);
+  transition: background-color 200ms ease;
+}
+
+.workbench-home-stand-dot.is-on {
+  background: var(--biu-color-emphasis);
+}
+
+@container well-card (min-width: 340px) {
+  .workbench-home-stand-dots {
+    justify-content: flex-start;
+  }
+}
+
+/* Move & Stretch */
+.workbench-home-move-side {
+  gap: 9px;
+  width: 100%;
+  max-width: 300px;
+}
+
+.workbench-home-move-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.workbench-home-move-chip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--biu-color-bg-elevated);
+  box-shadow: inset 0 0 0 var(--biu-stroke-width) color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+
+.workbench-home-move-chip:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.workbench-home-move-chip:active {
+  transform: scale(0.97);
+}
+
+.workbench-home-move-chip-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-home-move-chip-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.workbench-home-move-chip-min {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.workbench-home-move-chip-count {
+  font-size: 10.5px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-emphasis);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-home-move-chip.is-flash {
+  animation: workbench-home-move-flash 900ms ease-out;
+}
+
+.workbench-home-move-pop {
+  position: absolute;
+  top: 6px;
+  right: 9px;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-emphasis);
+  pointer-events: none;
+  animation: workbench-home-move-pop 900ms ease-out forwards;
+}
+
+@keyframes workbench-home-move-flash {
+  0% {
+    background: var(--biu-color-emphasis-muted);
+    box-shadow: inset 0 0 0 var(--biu-stroke-width) var(--biu-color-emphasis-border);
+  }
+
+  100% {
+    background: var(--biu-color-bg-elevated);
+  }
+}
+
+@keyframes workbench-home-move-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  20% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+
+@container well-card (min-width: 340px) {
+  .workbench-home-move-side {
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-home-well-ring-arc,
+  .workbench-home-water-fill {
+    transition: none;
+  }
+
+  .workbench-home-move-chip.is-flash,
+  .workbench-home-move-pop {
+    animation: none;
   }
 }
 

@@ -6,7 +6,7 @@ import type { SessionHint } from './shell-search.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 
 export type HomeWidgetSpan = 1 | 2
-export type HomeWidgetCategory = 'workspace' | 'activity' | 'navigation' | 'plugin'
+export type HomeWidgetCategory = 'workspace' | 'activity' | 'navigation' | 'wellness' | 'plugin'
 export type HomeWidgetTone = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red' | 'emphasis'
 
 export interface HomeWidgetPageSummary {
@@ -273,6 +273,20 @@ export function saveHomeWidgetLayout(layout: readonly HomeWidgetLayoutItem[]): v
     })
   } catch {
     /* ignore storage failures */
+  }
+}
+
+/**
+ * Whether the user has explicitly placed widget `id` on their Home canvas (saved layout, visible).
+ * Used by opt-in widgets (e.g. reminders) to stay silent once hidden from Home.
+ */
+export function isHomeWidgetVisibleInSavedLayout(id: string): boolean {
+  try {
+    const raw = readStorageString(HOME_WIDGET_LAYOUT_STORAGE_KEY, { area: 'local', scope: 'workspace' })
+    if (!raw) return false
+    return normalizeStoredHomeWidgetLayout(JSON.parse(raw)).some((item) => item.id === id && item.visible)
+  } catch {
+    return false
   }
 }
 

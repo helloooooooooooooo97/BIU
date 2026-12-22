@@ -176,6 +176,10 @@ describe('@biu/types/api-contracts', () => {
     assert.equal(API_CONTRACTS.diagnostics.getSnapshot.path, '/api/ops/diagnostics')
     assert.equal(API_CONTRACTS.authz.decideAccessRequest.path, '/api/account/access-requests/:id/decide')
     assert.equal(API_CONTRACTS.notices.markAllRead.path, '/api/db/notices/read-all')
+    assert.equal(API_CONTRACTS.notices.notify.path, '/api/db/notices/notify')
+    assert.equal(API_CONTRACTS.notices.notify.method, 'POST')
+    assert.equal(safeParse(NOTICE_CONTRACTS.notify.body!, { title: '专注完成', level: 'success', channel: 'both' }).ok, true)
+    assert.equal(safeParse(NOTICE_CONTRACTS.notify.body!, { title: 'x', level: 'loud' }).ok, false)
     assert.equal(API_CONTRACTS.workbench.ack.path, '/api/workbench/ack')
     assert.equal(API_CONTRACTS.workbench.reportLiveState.path, '/api/workbench/live-state')
     assert.equal(API_CONTRACTS.workbench.catalog.path, '/api/workbench/catalog')
@@ -190,6 +194,7 @@ describe('@biu/types/api-contracts', () => {
       DIAGNOSTICS_CONTRACTS.getSnapshot,
       AUTHZ_CONTRACTS.grantRecordAccess,
       NOTICE_CONTRACTS.markAllRead,
+      NOTICE_CONTRACTS.notify,
       WORKBENCH_CONTRACTS.ack,
       WORKBENCH_CONTRACTS.reportLiveState,
       WORKBENCH_CONTRACTS.catalog,
