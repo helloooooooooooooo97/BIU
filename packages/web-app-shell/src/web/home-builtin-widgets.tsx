@@ -435,10 +435,8 @@ export function HomePomodoroWidget() {
   }, [preset, running])
 
   const total = POMODORO_SECONDS[preset]
-  const progress = total > 0 ? (total - remaining) / total : 0
-  const radius = 26
-  const circumference = 2 * Math.PI * radius
-  const dashOffset = circumference * (1 - progress)
+  const progress = total > 0 ? Math.min(1, Math.max(0, (total - remaining) / total)) : 0
+  const progressPct = Math.round(progress * 100)
 
   const selectPreset = (next: PomodoroPreset) => {
     setPreset(next)
@@ -447,20 +445,23 @@ export function HomePomodoroWidget() {
   }
 
   return (
-    <div className="workbench-home-widget workbench-home-pomo-card" data-testid="workbench-home-pomodoro-widget">
+    <div
+      className={`workbench-home-widget workbench-home-pomo-card${running ? ' is-running' : ''}`}
+      data-testid="workbench-home-pomodoro-widget"
+    >
       <div className="workbench-home-widget-head">
         <span className="workbench-home-section-label">
           <FireIcon className="size-3.5 shrink-0" />
           <span>{t('workbench.home.widgets.pomodoroTitle')}</span>
         </span>
-        <div className="workbench-home-widget-tabs" role="tablist">
+        <div className="workbench-home-pomo-seg" role="tablist" aria-label={t('workbench.home.widgets.pomodoroTitle')}>
           {(['focus', 'short', 'long'] as const).map((id) => (
             <button
               key={id}
               type="button"
               role="tab"
               aria-selected={preset === id}
-              className={`workbench-home-widget-tab${preset === id ? ' is-active' : ''}`}
+              className={`workbench-home-pomo-seg-btn${preset === id ? ' is-active' : ''}`}
               onClick={() => selectPreset(id)}
             >
               {t(`workbench.home.widgets.pomo_${id}`)}
@@ -469,27 +470,30 @@ export function HomePomodoroWidget() {
         </div>
       </div>
       <div className="workbench-home-pomo-body">
-        <div className="workbench-home-pomo-ring-wrap">
-          <svg className="workbench-home-pomo-ring" viewBox="0 0 64 64" aria-hidden>
-            <circle className="workbench-home-pomo-track" cx="32" cy="32" r={radius} />
-            <circle
-              className="workbench-home-pomo-progress"
-              cx="32"
-              cy="32"
-              r={radius}
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-            />
-          </svg>
+        <div className="workbench-home-pomo-display">
           <span className="workbench-home-pomo-time" data-testid="workbench-home-pomodoro-time">
             {pad2(Math.floor(remaining / 60))}:{pad2(remaining % 60)}
           </span>
+          <div
+            className="workbench-home-pomo-progress"
+            role="progressbar"
+            aria-label={t('workbench.home.widgets.pomodoroTitle')}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progressPct}
+          >
+            <div
+              className="workbench-home-pomo-progress-fill"
+              style={{ width: `${progress * 100}%` }}
+            />
+          </div>
         </div>
+        <span className="workbench-home-pomo-divider" aria-hidden />
         <div className="workbench-home-pomo-controls">
           <div className="workbench-home-pomo-btns">
             <button
               type="button"
-              className="workbench-home-pomo-primary"
+              className={`workbench-home-pomo-primary${running ? ' is-running' : ''}`}
               data-testid="workbench-home-pomodoro-toggle"
               onClick={() => {
                 if (remaining === 0) setRemaining(total)
@@ -501,7 +505,8 @@ export function HomePomodoroWidget() {
             </button>
             <button
               type="button"
-              className="workbench-home-subtle-btn"
+              className="workbench-home-pomo-reset"
+              title={t('workbench.home.widgets.reset')}
               aria-label={t('workbench.home.widgets.reset')}
               onClick={() => {
                 setRunning(false)
@@ -511,8 +516,12 @@ export function HomePomodoroWidget() {
               <ArrowPathIcon className="size-3.5 shrink-0" />
             </button>
           </div>
-          <span className="workbench-home-pomo-meta">
-            {t('workbench.home.widgets.pomoDoneToday', { count: doneToday })}
+          <span
+            className={`workbench-home-pomo-meta${doneToday > 0 || running ? ' has-activity' : ''}`}
+            data-testid="workbench-home-pomodoro-meta"
+          >
+            <span className="workbench-home-pomo-meta-dot" aria-hidden />
+            <span>{t('workbench.home.widgets.pomoDoneToday', { count: doneToday })}</span>
           </span>
         </div>
       </div>

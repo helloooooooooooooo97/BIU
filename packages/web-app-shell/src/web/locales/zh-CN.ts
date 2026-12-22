@@ -904,7 +904,7 @@ export const zhCN: Record<string, string> = {
   'workbench.home.widgets.pomo_long': '长休',
   'workbench.home.widgets.pomoStart': '开始',
   'workbench.home.widgets.pomoPause': '暂停',
-  'workbench.home.widgets.pomoDoneToday': '今日已完成 {count} 次专注',
+  'workbench.home.widgets.pomoDoneToday': '今日已完成 {count} 次',
   'workbench.home.widgets.quickNoteTitle': '随手记',
   'workbench.home.widgets.descQuickNote': '首页临时便签，自动保存并可一键新建为页面',
   'workbench.home.widgets.quickNotePlaceholder': '随手记下想法、待办或会议要点…',

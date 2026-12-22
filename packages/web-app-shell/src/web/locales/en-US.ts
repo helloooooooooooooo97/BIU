@@ -904,7 +904,7 @@ export const enUS: Record<string, string> = {
   'workbench.home.widgets.pomo_long': 'Long',
   'workbench.home.widgets.pomoStart': 'Start',
   'workbench.home.widgets.pomoPause': 'Pause',
-  'workbench.home.widgets.pomoDoneToday': '{count} focus sessions today',
+  'workbench.home.widgets.pomoDoneToday': '{count} completed today',
   'workbench.home.widgets.quickNoteTitle': 'Quick Note',
   'workbench.home.widgets.descQuickNote': 'Auto-saved scratchpad that promotes to a page in one click',
   'workbench.home.widgets.quickNotePlaceholder': 'Jot down a thought, todo, or quick snippet…',
