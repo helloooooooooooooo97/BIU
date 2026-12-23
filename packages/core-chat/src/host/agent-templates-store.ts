@@ -67,6 +67,8 @@ export interface ViewTemplatesBackend {
     templates: ViewRecordTemplate[],
     opts?: { accountId?: string; workspaceId?: string; systemMigration?: boolean },
   ): Promise<ViewTemplateSource>
+  /** Optional monotonic version token for `/views` so `hydrateAsync()` invalidates immediately on view changes. */
+  viewsVersion?: (opts?: { accountId?: string; workspaceId?: string }) => string | number
 }
 
 export interface AgentTemplateScopeOverride {
@@ -74,6 +76,13 @@ export interface AgentTemplateScopeOverride {
   viewId?: string
   accountId?: string
 }
+
+export interface AgentTemplateHydrateOptions extends AgentTemplateScopeOverride {
+  force?: boolean
+}
+
+const DEFAULT_HYDRATE_CACHE_TTL_MS = 15_000
+const MAX_HYDRATE_CACHE_ENTRIES = 256
 
 export interface CreateAgentTemplateInput {
   id?: string
@@ -272,11 +281,21 @@ export class AgentTemplatesStore {
   private cache = new Map<string, Map<string, AgentTemplate>>()
   /** Per-workspace warm cache indexed by `${viewId}::${id}` for view-qualified lookups. */
   private qualifiedCache = new Map<string, Map<string, AgentTemplate>>()
+  /** Short-lived hydrateAsync() cache keyed by `(workspaceId, accountId, viewId, viewsVersion)`. */
+  private hydrateCache = new Map<string, { custom: AgentTemplate[]; expiresAt: number }>()
+  private inflightHydrates = new Map<string, Promise<AgentTemplate[]>>()
+  private hydrateCacheTtlMs = DEFAULT_HYDRATE_CACHE_TTL_MS
   private migratedWorkspaces = new Set<string>()
   private inflightMigrations = new Map<string, Promise<number>>()
   private lastTs = 0
 
-  constructor(driver?: SqlDriverPort | null, opts?: { ownsDriver?: boolean; viewBackend?: ViewTemplatesBackend | null }) {
+  constructor(
+    driver?: SqlDriverPort | null,
+    opts?: { ownsDriver?: boolean; viewBackend?: ViewTemplatesBackend | null; hydrateCacheTtlMs?: number },
+  ) {
+    if (typeof opts?.hydrateCacheTtlMs === 'number' && Number.isFinite(opts.hydrateCacheTtlMs) && opts.hydrateCacheTtlMs >= 0) {
+      this.hydrateCacheTtlMs = opts.hydrateCacheTtlMs
+    }
     if (driver) {
       this.attachSqlDriver(driver, opts)
     }
@@ -300,6 +319,8 @@ export class AgentTemplatesStore {
     this.viewBackend = backend
     this.cache.clear()
     this.qualifiedCache.clear()
+    this.hydrateCache.clear()
+    this.inflightHydrates.clear()
     this.migratedWorkspaces.clear()
     this.inflightMigrations.clear()
     return this
@@ -320,12 +341,52 @@ export class AgentTemplatesStore {
     this.ownsDriver = Boolean(driver && opts?.ownsDriver)
     this.cache.clear()
     this.qualifiedCache.clear()
+    this.hydrateCache.clear()
+    this.inflightHydrates.clear()
     this.migratedWorkspaces.clear()
     this.inflightMigrations.clear()
     if (prev && owned) {
       void prev.close().catch(() => undefined)
     }
     return this
+  }
+
+  /** Invalidate cached `hydrateAsync()` results (for one workspace or all workspaces). */
+  invalidateCache(workspaceId?: string): void {
+    if (!workspaceId) {
+      this.hydrateCache.clear()
+      this.inflightHydrates.clear()
+      return
+    }
+    const prefix = `${normalizeWorkspaceKey(workspaceId)}\0`
+    for (const key of [...this.hydrateCache.keys()]) {
+      if (key.startsWith(prefix)) this.hydrateCache.delete(key)
+    }
+    for (const key of [...this.inflightHydrates.keys()]) {
+      if (key.startsWith(prefix)) this.inflightHydrates.delete(key)
+    }
+  }
+
+  private hydrateCacheKey(workspaceKey: string, override?: AgentTemplateScopeOverride): string {
+    const accountId = this.resolveAccountId(override)
+    const wantViewId = override?.viewId?.trim() ?? ''
+    const wsRaw = rawWorkspaceId(workspaceKey)
+    const viewsVer = this.viewBackend?.viewsVersion?.({ accountId, workspaceId: wsRaw })
+    const verStr = viewsVer === undefined || viewsVer === null ? '' : String(viewsVer)
+    return `${workspaceKey}\0${accountId}\0${wantViewId}\0${verStr}`
+  }
+
+  private setHydrateCache(key: string, custom: AgentTemplate[]): void {
+    if (this.hydrateCache.has(key)) {
+      this.hydrateCache.delete(key)
+    } else if (this.hydrateCache.size >= MAX_HYDRATE_CACHE_ENTRIES) {
+      const oldest = this.hydrateCache.keys().next().value
+      if (oldest !== undefined) this.hydrateCache.delete(oldest)
+    }
+    this.hydrateCache.set(key, {
+      custom: custom.map((t) => structuredClone(t)),
+      expiresAt: Date.now() + this.hydrateCacheTtlMs,
+    })
   }
 
   sqlDriverPort(): SqlDriverPort | null {
@@ -487,6 +548,7 @@ export class AgentTemplatesStore {
             [...currentTarget, ...toAdd],
             { accountId: '', workspaceId: wsRaw, systemMigration: true },
           )
+          this.invalidateCache(workspaceKey)
         }
         await this.deleteLegacyCollabKeysAsync(workspaceKey, keys)
         this.migratedWorkspaces.add(workspaceKey)
@@ -583,6 +645,7 @@ export class AgentTemplatesStore {
           p.params,
         )
         this.setCached(workspaceKey, tpl)
+        this.invalidateCache(workspaceKey)
         return
       } catch {
         // Fall through to in-memory map
@@ -590,6 +653,7 @@ export class AgentTemplatesStore {
     }
     this.memory.set(key, structuredClone(tpl))
     this.setCached(workspaceKey, tpl)
+    this.invalidateCache(workspaceKey)
   }
 
   private async deleteOneFromFallbackAsync(workspaceKey: string, id: string): Promise<boolean> {
@@ -604,27 +668,70 @@ export class AgentTemplatesStore {
           p.params,
         )
         this.deleteCached(workspaceKey, id)
+        this.invalidateCache(workspaceKey)
         return Number(res.changes) > 0
       } catch {
         // Fall through to in-memory map
       }
     }
     this.deleteCached(workspaceKey, id)
+    this.invalidateCache(workspaceKey)
     return this.memory.delete(key)
   }
 
   /** Warm the in-memory workspace cache from view storage so synchronous peek() sees persisted custom templates. */
-  async hydrateAsync(override?: AgentTemplateScopeOverride): Promise<AgentTemplate[]> {
+  async hydrateAsync(override?: AgentTemplateHydrateOptions): Promise<AgentTemplate[]> {
     const workspaceKey = this.resolveWorkspaceId(override)
-    const custom = await this.readAllCustomFromBackendAsync(workspaceKey, override)
-    if (!override?.viewId) {
-      const wsMap = new Map<string, AgentTemplate>()
-      for (const tpl of custom) {
-        wsMap.set(tpl.id, structuredClone(tpl))
+    const cacheEnabled =
+      !override?.force &&
+      this.hydrateCacheTtlMs > 0 &&
+      process.env.BIU_AGENT_TEMPLATES_CACHE !== '0'
+    const cacheKey = this.hydrateCacheKey(workspaceKey, override)
+
+    if (cacheEnabled) {
+      const hit = this.hydrateCache.get(cacheKey)
+      if (hit && hit.expiresAt > Date.now()) {
+        if (!override?.viewId && !this.cache.has(workspaceKey)) {
+          const wsMap = new Map<string, AgentTemplate>()
+          for (const tpl of hit.custom) wsMap.set(tpl.id, structuredClone(tpl))
+          this.cache.set(workspaceKey, wsMap)
+        }
+        return sortAgentTemplates([
+          ...listBuiltinAgentTemplates(),
+          ...hit.custom.map((tpl) => structuredClone(tpl)),
+        ])
       }
-      this.cache.set(workspaceKey, wsMap)
+      const pending = this.inflightHydrates.get(cacheKey)
+      if (pending) {
+        const res = await pending
+        return res.map((tpl) => structuredClone(tpl))
+      }
     }
-    return sortAgentTemplates([...listBuiltinAgentTemplates(), ...custom])
+
+    const task = (async () => {
+      const custom = await this.readAllCustomFromBackendAsync(workspaceKey, override)
+      if (!override?.viewId) {
+        const wsMap = new Map<string, AgentTemplate>()
+        for (const tpl of custom) {
+          wsMap.set(tpl.id, structuredClone(tpl))
+        }
+        this.cache.set(workspaceKey, wsMap)
+      }
+      if (cacheEnabled) {
+        this.setHydrateCache(cacheKey, custom)
+      }
+      return sortAgentTemplates([...listBuiltinAgentTemplates(), ...custom])
+    })().finally(() => {
+      if (this.inflightHydrates.get(cacheKey) === task) {
+        this.inflightHydrates.delete(cacheKey)
+      }
+    })
+
+    if (cacheEnabled) {
+      this.inflightHydrates.set(cacheKey, task)
+    }
+    const result = await task
+    return result.map((tpl) => structuredClone(tpl))
   }
 
   /** Synchronous read from built-in defs + warm workspace cache (no I/O). */
@@ -795,6 +902,7 @@ export class AgentTemplatesStore {
         throw mapViewMutationError(err)
       }
       this.setCached(workspaceKey, tpl)
+      this.invalidateCache(workspaceKey)
       return structuredClone(tpl)
     }
 
@@ -944,6 +1052,7 @@ export class AgentTemplatesStore {
           throw mapViewMutationError(err)
         }
         this.setCached(workspaceKey, next)
+        this.invalidateCache(workspaceKey)
         return structuredClone(next)
       }
       throw httpError(404, `unknown template: ${clean}`)
@@ -991,6 +1100,7 @@ export class AgentTemplatesStore {
           throw mapViewMutationError(err)
         }
         this.deleteCached(workspaceKey, clean, view.id)
+        this.invalidateCache(workspaceKey)
         return true
       }
       throw httpError(404, `unknown template: ${clean}`)
@@ -1042,6 +1152,7 @@ export class AgentTemplatesStore {
     const prefix = legacyStoragePrefix(ws)
     this.cache.delete(ws)
     this.qualifiedCache.delete(ws)
+    this.invalidateCache(ws)
     this.migratedWorkspaces.delete(ws)
     for (const key of [...this.memory.keys()]) {
       if (key.startsWith(prefix)) this.memory.delete(key)
@@ -1071,6 +1182,8 @@ export class AgentTemplatesStore {
     this.memory.clear()
     this.cache.clear()
     this.qualifiedCache.clear()
+    this.hydrateCache.clear()
+    this.inflightHydrates.clear()
     this.migratedWorkspaces.clear()
     this.inflightMigrations.clear()
     if (prev && owned) {

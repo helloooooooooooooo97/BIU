@@ -741,3 +741,108 @@ describe('Effective config resolution, HTTP routes & backward compatibility (AC-
     expect(seenSchemas).toEqual(['db_list', 'db_read', 'web_search'])
   })
 })
+
+describe('PERF-09: AgentTemplatesStore hydrateAsync cache & invalidation', () => {
+  test('caches hydrateAsync by (workspaceId, accountId, viewsVersion), deduplicates concurrent calls, and invalidates on mutation/version/TTL', async () => {
+    let listCalls = 0
+    let viewsVer = 1
+    const { backend: inner, views } = createInMemoryViewBackend()
+    const countingBackend: ViewTemplatesBackend = {
+      listAgentViewsAsync: async (opts) => {
+        listCalls += 1
+        return inner.listAgentViewsAsync(opts)
+      },
+      saveAgentViewTemplatesAsync: async (viewId, templates, opts) => {
+        const saved = await inner.saveAgentViewTemplatesAsync(viewId, templates, opts)
+        viewsVer += 1
+        return saved
+      },
+      viewsVersion: () => viewsVer,
+    }
+
+    const store = new AgentTemplatesStore(null, { viewBackend: countingBackend, hydrateCacheTtlMs: 60_000 })
+
+    // 1. Concurrent hydrateAsync() calls share one backend read
+    const [a, b, c] = await Promise.all([
+      store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' }),
+      store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' }),
+      store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' }),
+    ])
+    expect(listCalls).toBe(1)
+    expect(a.length).toBe(b.length)
+    expect(b.length).toBe(c.length)
+
+    // 2. Repeated sequential hydrateAsync() calls hit cache with 0 backend queries (simulating repeated /inspector calls)
+    for (let i = 0; i < 5; i += 1) {
+      await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    }
+    expect(listCalls).toBe(1)
+
+    // 3. Different workspaceId or accountId uses distinct cache key
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-2' })
+    expect(listCalls).toBe(2)
+    await store.hydrateAsync({ workspaceId: 'ws-b', accountId: 'acc-1' })
+    expect(listCalls).toBe(3)
+
+    // 4. Bumping viewsVersion invalidates immediately without waiting for TTL
+    viewsVer += 1
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    expect(listCalls).toBe(4)
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    expect(listCalls).toBe(4)
+
+    // 5. Mutation via createAsync invalidates cache so next hydrateAsync sees new template
+    const created = await store.createAsync(
+      { title: '缓存测试模板', baseMode: 'file' },
+      { workspaceId: 'ws-a', accountId: 'acc-1' },
+    )
+    const afterCreateCalls = listCalls
+    const hydratedAfterCreate = await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    expect(hydratedAfterCreate.some((t) => t.id === created.id)).toBe(true)
+    expect(listCalls).toBe(afterCreateCalls + 1)
+
+    // Subsequent hydrateAsync hits cache again
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    expect(listCalls).toBe(afterCreateCalls + 1)
+
+    // 6. Explicit invalidateCache() and force: true bypass cache
+    store.invalidateCache('ws-a')
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+    expect(listCalls).toBe(afterCreateCalls + 2)
+    await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1', force: true })
+    expect(listCalls).toBe(afterCreateCalls + 3)
+
+    // 7. Rollback env BIU_AGENT_TEMPLATES_CACHE=0 disables cache
+    const prevEnv = process.env.BIU_AGENT_TEMPLATES_CACHE
+    process.env.BIU_AGENT_TEMPLATES_CACHE = '0'
+    try {
+      const beforeRollback = listCalls
+      await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+      await store.hydrateAsync({ workspaceId: 'ws-a', accountId: 'acc-1' })
+      expect(listCalls).toBe(beforeRollback + 2)
+    } finally {
+      if (prevEnv === undefined) delete process.env.BIU_AGENT_TEMPLATES_CACHE
+      else process.env.BIU_AGENT_TEMPLATES_CACHE = prevEnv
+    }
+
+    // 8. Short TTL expires and refreshes external view change even without viewsVersion bump
+    const shortStore = new AgentTemplatesStore(null, {
+      viewBackend: {
+        listAgentViewsAsync: async (opts) => {
+          listCalls += 1
+          return inner.listAgentViewsAsync(opts)
+        },
+        saveAgentViewTemplatesAsync: inner.saveAgentViewTemplatesAsync,
+      },
+      hydrateCacheTtlMs: 30,
+    })
+    const beforeShort = listCalls
+    await shortStore.hydrateAsync({ workspaceId: 'ws-ttl' })
+    await shortStore.hydrateAsync({ workspaceId: 'ws-ttl' })
+    expect(listCalls).toBe(beforeShort + 1)
+    await new Promise((r) => setTimeout(r, 45))
+    expect(views.size).toBeGreaterThan(0)
+    await shortStore.hydrateAsync({ workspaceId: 'ws-ttl' })
+    expect(listCalls).toBe(beforeShort + 2)
+  })
+})

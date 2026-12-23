@@ -8,6 +8,7 @@ import {
   applyGitWorktreeInfo,
   clearGitWorktreeCache,
   enrichSessionProject,
+  getGitWorktreeStats,
   invalidateGitWorktreeCache,
   listGitWorktreeTargetCandidates,
   parseGitHeadBranch,
@@ -505,4 +506,120 @@ test('resolveGitWorktreeInfo serves stale delivery status during SWR background 
   // Removed worktree still transitions explicitly to `removed`
   const removed = applyGitWorktreeInfo(persisted, null, { removed: true })
   assert.equal(removed.worktreeStatus, 'removed')
+}, 60_000)
+
+test('PERF-03: shared repo-level ref cache runs for-each-ref once across multiple worktrees of the same repo', async () => {
+  const root = await makeTempDir('biu-wt-repo-ref-cache-')
+  const mainRepo = join(root, 'repo')
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init'])
+
+  const worktrees: string[] = []
+  for (let i = 1; i <= 4; i += 1) {
+    const wt = join(mainRepo, '.worktrees', `wt-${i}`)
+    git(mainRepo, ['worktree', 'add', '-b', `feat/wt-${i}`, wt, 'main'])
+    worktrees.push(wt)
+  }
+
+  clearGitWorktreeCache()
+  const batch = await resolveGitWorktreeInfoBatch(worktrees)
+  assert.equal(batch.size, 4)
+  for (const wt of worktrees) {
+    assert.equal(batch.get(wt)?.worktreeStatus, 'clean')
+    assert.equal(batch.get(wt)?.targetBranch, 'main')
+  }
+  const stats = getGitWorktreeStats()
+  assert.equal(stats.repoRefCacheSize, 1)
+  assert.equal(stats.forEachRefCount, 1, 'for-each-ref must run once per repo across 4 worktrees')
+}, 60_000)
+
+test('PERF-03: batch fast mode skips Wave 3/4 (cherry + commit-tree) while single-worktree deep mode upgrades squash detection', async () => {
+  const root = await makeTempDir('biu-wt-fast-deep-')
+  const mainRepo = join(root, 'repo')
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init'])
+
+  const wtSquash = join(mainRepo, '.worktrees', 'wt-squash-fast')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/squash-fast', wtSquash, 'main'])
+  await writeFile(join(wtSquash, 'sq.txt'), 'line 1\n', 'utf8')
+  git(wtSquash, ['add', '.'])
+  git(wtSquash, ['commit', '-m', 'feat: part 1'])
+  await writeFile(join(wtSquash, 'sq.txt'), 'line 1\nline 2\n', 'utf8')
+  git(wtSquash, ['add', '.'])
+  git(wtSquash, ['commit', '-m', 'feat: part 2'])
+
+  await writeFile(join(mainRepo, 'other.txt'), 'other\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'chore: advance main'])
+  git(mainRepo, ['merge', '--squash', 'feat/squash-fast'])
+  git(mainRepo, ['commit', '-m', 'feat: squash merged'])
+
+  clearGitWorktreeCache()
+  // Default batch mode is 'fast': runs Wave 1 + Wave 2 only, skips Wave 3 (cherry) & Wave 4 (commit-tree)
+  const fastMap = await resolveGitWorktreeInfoBatch([wtSquash])
+  const fastInfo = fastMap.get(wtSquash)
+  assert.equal(fastInfo?.worktreeStatus, 'unmerged')
+  assert.equal(fastInfo?.aheadCount, 2)
+  assert.equal(getGitWorktreeStats().cherryCount, 0, 'fast mode must skip git cherry')
+  assert.equal(getGitWorktreeStats().commitTreeCount, 0, 'fast mode must skip git commit-tree')
+
+  // Single-worktree deep check upgrades past the cached fast 'unmerged' entry and detects squash merge
+  const deepInfo = await resolveGitWorktreeInfo(wtSquash)
+  assert.equal(deepInfo?.worktreeStatus, 'merged')
+  assert.equal(deepInfo?.targetBranch, 'main')
+  assert.ok(getGitWorktreeStats().commitTreeCount >= 1, 'deep mode runs squash virtual commit check')
+}, 60_000)
+
+test('PERF-03: nonBlocking cold miss returns pure-fs info with 0 git forks and populates delivery status in background; BIU_GIT_WORKTREE_SWR=0 rolls back to blocking', async () => {
+  const root = await makeTempDir('biu-wt-nonblocking-')
+  const mainRepo = join(root, 'repo')
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init'])
+
+  const wt = join(mainRepo, '.worktrees', 'wt-nb')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/nb', wt, 'main'])
+
+  clearGitWorktreeCache()
+  const coldMap = await resolveGitWorktreeInfoBatch([wt], { nonBlocking: true })
+  const coldInfo = coldMap.get(wt)
+  assert.equal(coldInfo?.isWorktree, true)
+  assert.equal(coldInfo?.branch, 'feat/nb')
+  assert.equal(coldInfo?.worktreeName, 'wt-nb')
+  assert.equal(coldInfo?.worktreeStatus, undefined, 'cold nonBlocking miss returns pure-fs metadata immediately')
+  assert.equal(getGitWorktreeStats().gitExecCount, 0, 'cold nonBlocking miss must not block on git forks')
+
+  // Wait for background delivery probe to complete and warm the cache
+  let warmed = coldInfo
+  for (let i = 0; i < 40; i += 1) {
+    await new Promise((r) => setTimeout(r, 50))
+    const hit = (await resolveGitWorktreeInfoBatch([wt], { nonBlocking: true })).get(wt)
+    if (hit?.worktreeStatus === 'clean') {
+      warmed = hit
+      break
+    }
+  }
+  assert.equal(warmed?.worktreeStatus, 'clean')
+  assert.equal(warmed?.targetBranch, 'main')
+
+  // Rollback switch BIU_GIT_WORKTREE_SWR=0 forces blocking probe even when nonBlocking: true
+  const prevSwr = process.env.BIU_GIT_WORKTREE_SWR
+  process.env.BIU_GIT_WORKTREE_SWR = '0'
+  try {
+    clearGitWorktreeCache()
+    const blockingMap = await resolveGitWorktreeInfoBatch([wt], { nonBlocking: true })
+    assert.equal(blockingMap.get(wt)?.worktreeStatus, 'clean')
+    assert.ok(getGitWorktreeStats().gitExecCount > 0)
+  } finally {
+    if (prevSwr === undefined) delete process.env.BIU_GIT_WORKTREE_SWR
+    else process.env.BIU_GIT_WORKTREE_SWR = prevSwr
+  }
 }, 60_000)

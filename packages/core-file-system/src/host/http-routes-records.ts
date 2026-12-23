@@ -220,33 +220,14 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
     const columns = Array.isArray(opts.columns) ? opts.columns.filter((c): c is string => typeof c === 'string') : undefined
     const includeSchema = opts.includeSchema !== false
 
-    let sharedSchema: unknown
-    const buckets: Array<{ key: string; items: unknown[]; total: number }> = []
-    for (const group of groups) {
-      const res = (await db.list(path, group.filter && Object.keys(group.filter).length ? group.filter : undefined, {
-        q,
-        sortField,
-        sortDir,
-        sorts,
-        limit: typeof group.limit === 'number' ? group.limit : undefined,
-        offset: typeof group.offset === 'number' ? group.offset : undefined,
-        columns,
-      })) as { items?: unknown[]; total?: number; schema?: unknown }
-      if (includeSchema && sharedSchema === undefined && res.schema !== undefined) {
-        sharedSchema = res.schema
-      }
-      buckets.push({
-        key: String(group.key ?? ''),
-        items: Array.isArray(res.items) ? res.items : [],
-        total: typeof res.total === 'number' ? res.total : Array.isArray(res.items) ? res.items.length : 0,
-      })
-    }
-    return {
-      kind: 'grouped' as const,
-      path,
-      ...(includeSchema && sharedSchema !== undefined ? { schema: sharedSchema } : {}),
-      buckets,
-    }
+    return db.groupedList(path, groups, {
+      q,
+      sortField,
+      sortDir,
+      sorts,
+      columns,
+      includeSchema,
+    })
   }
 
   ctx.http.route('POST', '/api/db/grouped-list', async (route) => {

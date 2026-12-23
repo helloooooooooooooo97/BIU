@@ -37,6 +37,8 @@ export type OverlayPrefetchFrame = {
   tags?: Map<string, SchemaFieldValue | null>
   meta?: Map<string, RecordMetaSnapshot | null>
   banners?: Map<string, PageBanner | null>
+  /** When true, nested `withPrefetchedOverlaysAsync` calls populate this frame in-place so scan + decorate share one prefetch pass. */
+  shared?: boolean
 }
 
 export type TagListCacheEntry = {

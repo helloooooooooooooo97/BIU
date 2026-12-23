@@ -32,14 +32,25 @@ export async function recordTagsBatchAsync(
   collection: string,
   recordIds: readonly string[],
 ): Promise<Map<string, SchemaFieldValue | null>> {
-  const driver = state.ensureDriver()
   const out = new Map<string, SchemaFieldValue | null>()
   const unique = [...new Set(recordIds.filter(Boolean))]
   if (!unique.length) return out
-  for (const id of unique) out.set(id, null)
+  const asyncFrame = state.asyncPrefetchAls.getStore()
+  const missing: string[] = []
+  for (const id of unique) {
+    const key = `${collection}\0${id}`
+    if (asyncFrame?.tags && asyncFrame.tags.has(key)) {
+      out.set(id, asyncFrame.tags.get(key) ?? null)
+    } else {
+      out.set(id, null)
+      missing.push(id)
+    }
+  }
+  if (!missing.length) return out
+  const driver = state.ensureDriver()
   const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
-  for (let i = 0; i < unique.length; i += chunkSize) {
-    const slice = unique.slice(i, i + chunkSize)
+  for (let i = 0; i < missing.length; i += chunkSize) {
+    const slice = missing.slice(i, i + chunkSize)
     const p = createSqlParams(driver.dialect)
     const colPh = p.add(collection)
     const inClause = p.inList(slice)
@@ -52,6 +63,11 @@ export async function recordTagsBatchAsync(
       out.set(row.record_id, normalizeSchemaValue(row.tag_json))
     }
   }
+  if (asyncFrame?.shared && asyncFrame.tags) {
+    for (const id of missing) {
+      asyncFrame.tags.set(`${collection}\0${id}`, out.get(id) ?? null)
+    }
+  }
   return out
 }
 
@@ -60,15 +76,26 @@ export async function recordMetasBatchAsync(
   collection: string,
   recordIds: readonly string[],
 ): Promise<Map<string, RecordMetaSnapshot | null>> {
-  const driver = state.ensureDriver()
-  await state.metaStore.ensureTablesAsync(driver)
   const out = new Map<string, RecordMetaSnapshot | null>()
   const unique = [...new Set(recordIds.filter(Boolean))]
   if (!unique.length) return out
-  for (const id of unique) out.set(id, null)
+  const asyncFrame = state.asyncPrefetchAls.getStore()
+  const missing: string[] = []
+  for (const id of unique) {
+    const key = `${collection}\0${id}`
+    if (asyncFrame?.meta && asyncFrame.meta.has(key)) {
+      out.set(id, asyncFrame.meta.get(key) ?? null)
+    } else {
+      out.set(id, null)
+      missing.push(id)
+    }
+  }
+  if (!missing.length) return out
+  const driver = state.ensureDriver()
+  await state.metaStore.ensureTablesAsync(driver)
   const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
-  for (let i = 0; i < unique.length; i += chunkSize) {
-    const slice = unique.slice(i, i + chunkSize)
+  for (let i = 0; i < missing.length; i += chunkSize) {
+    const slice = missing.slice(i, i + chunkSize)
     const p = createSqlParams(driver.dialect)
     const colPh = p.add(collection)
     const inClause = p.inList(slice)
@@ -82,6 +109,11 @@ export async function recordMetasBatchAsync(
       out.set(row.record_id, parseMetaRow(row))
     }
   }
+  if (asyncFrame?.shared && asyncFrame.meta) {
+    for (const id of missing) {
+      asyncFrame.meta.set(`${collection}\0${id}`, out.get(id) ?? null)
+    }
+  }
   return out
 }
 
@@ -90,14 +122,25 @@ export async function recordBannersBatchAsync(
   collection: string,
   recordIds: readonly string[],
 ): Promise<Map<string, PageBanner | null>> {
-  const driver = state.ensureDriver()
   const out = new Map<string, PageBanner | null>()
   const unique = [...new Set(recordIds.filter(Boolean))]
   if (!unique.length) return out
-  for (const id of unique) out.set(id, null)
+  const asyncFrame = state.asyncPrefetchAls.getStore()
+  const missing: string[] = []
+  for (const id of unique) {
+    const key = `${collection}\0${id}`
+    if (asyncFrame?.banners && asyncFrame.banners.has(key)) {
+      out.set(id, asyncFrame.banners.get(key) ?? null)
+    } else {
+      out.set(id, null)
+      missing.push(id)
+    }
+  }
+  if (!missing.length) return out
+  const driver = state.ensureDriver()
   const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
-  for (let i = 0; i < unique.length; i += chunkSize) {
-    const slice = unique.slice(i, i + chunkSize)
+  for (let i = 0; i < missing.length; i += chunkSize) {
+    const slice = missing.slice(i, i + chunkSize)
     const p = createSqlParams(driver.dialect)
     const colPh = p.add(collection)
     const inClause = p.inList(slice)
@@ -110,6 +153,11 @@ export async function recordBannersBatchAsync(
       if (typeof row.html === 'string' && row.html.trim()) {
         out.set(row.record_id, parseStoredBanner(row.kind, row.html))
       }
+    }
+  }
+  if (asyncFrame?.shared && asyncFrame.banners) {
+    for (const id of missing) {
+      asyncFrame.banners.set(`${collection}\0${id}`, out.get(id) ?? null)
     }
   }
   return out
@@ -130,6 +178,7 @@ export async function withPrefetchedOverlaysAsync<T>(
     banners?: boolean
     warmList?: boolean
     warmDeletedCollections?: readonly string[]
+    sharedScope?: boolean
   },
   fn: () => T | Promise<T>,
 ): Promise<T> {
@@ -139,6 +188,17 @@ export async function withPrefetchedOverlaysAsync<T>(
   if (opts.warmDeletedCollections?.length && state.hasSqlDriver()) {
     const cols = [...new Set(opts.warmDeletedCollections.filter(Boolean))]
     await Promise.all(cols.map((col) => deletedIdsAsync(state, col)))
+  }
+  const parent = state.asyncPrefetchAls.getStore()
+  if (opts.sharedScope && (!pairs.length || (!opts.tags && !opts.meta && !opts.banners))) {
+    if (parent?.shared) return fn()
+    const sharedFrame: OverlayPrefetchFrame = {
+      tags: parent?.tags ? new Map(parent.tags) : new Map(),
+      meta: parent?.meta ? new Map(parent.meta) : new Map(),
+      banners: parent?.banners ? new Map(parent.banners) : new Map(),
+      shared: true,
+    }
+    return state.asyncPrefetchAls.run(sharedFrame, fn)
   }
   if (!pairs.length || (!opts.tags && !opts.meta && !opts.banners)) {
     return fn()
@@ -154,16 +214,21 @@ export async function withPrefetchedOverlaysAsync<T>(
     list.push(pair.recordId)
   }
   if (!byCol.size) return fn()
-  const parent = state.asyncPrefetchAls.getStore()
-  const frame: OverlayPrefetchFrame = {
-    tags: parent?.tags ? new Map(parent.tags) : undefined,
-    meta: parent?.meta ? new Map(parent.meta) : undefined,
-    banners: parent?.banners ? new Map(parent.banners) : undefined,
-  }
+  const reuseParent = Boolean(parent?.shared)
+  const frame: OverlayPrefetchFrame = reuseParent
+    ? parent!
+    : {
+        tags: parent?.tags ? new Map(parent.tags) : undefined,
+        meta: parent?.meta ? new Map(parent.meta) : undefined,
+        banners: parent?.banners ? new Map(parent.banners) : undefined,
+        ...(opts.sharedScope ? { shared: true } : {}),
+      }
   if (opts.tags) {
     const map = frame.tags ?? new Map<string, SchemaFieldValue | null>()
     for (const [col, ids] of byCol) {
-      const batch = await recordTagsBatchAsync(state, col, ids)
+      const missingIds = ids.filter((id) => !map.has(`${col}\0${id}`))
+      if (!missingIds.length) continue
+      const batch = await recordTagsBatchAsync(state, col, missingIds)
       for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
     }
     frame.tags = map
@@ -171,7 +236,9 @@ export async function withPrefetchedOverlaysAsync<T>(
   if (opts.meta) {
     const map = frame.meta ?? new Map<string, RecordMetaSnapshot | null>()
     for (const [col, ids] of byCol) {
-      const batch = await recordMetasBatchAsync(state, col, ids)
+      const missingIds = ids.filter((id) => !map.has(`${col}\0${id}`))
+      if (!missingIds.length) continue
+      const batch = await recordMetasBatchAsync(state, col, missingIds)
       for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
     }
     frame.meta = map
@@ -179,11 +246,14 @@ export async function withPrefetchedOverlaysAsync<T>(
   if (opts.banners) {
     const map = frame.banners ?? new Map<string, PageBanner | null>()
     for (const [col, ids] of byCol) {
-      const batch = await recordBannersBatchAsync(state, col, ids)
+      const missingIds = ids.filter((id) => !map.has(`${col}\0${id}`))
+      if (!missingIds.length) continue
+      const batch = await recordBannersBatchAsync(state, col, missingIds)
       for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
     }
     frame.banners = map
   }
+  if (reuseParent) return fn()
   return state.asyncPrefetchAls.run(frame, fn)
 }
 

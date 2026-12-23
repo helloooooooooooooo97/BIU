@@ -758,27 +758,8 @@ export async function queryAgentsListPageAsync(
     whereParams.push(...vals)
   }
 
-  let hasMeta = true
-  let anyDeleted = false
-  try {
-    const hit = await queryOneNativeOrFallback<{ ok?: number }>(
-      driver,
-      `SELECT 1 AS ok FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL LIMIT 1`,
-    )
-    anyDeleted = Boolean(hit)
-  } catch {
-    hasMeta = false
-  }
-
-  if (query.trash) {
-    if (!hasMeta) return { rows: [], total: 0 }
-    addJoin(`INNER JOIN record_meta rm ON rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL`)
-  } else if (hasMeta && anyDeleted) {
-    addWhere(
-      `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL)`,
-    )
-  }
-
+  // Validate filter & sort SQL pushdown eligibility FIRST (0 SQL) so ineligible queries
+  // (e.g. grouped-list filtering by computed `activityState`) return null without hitting `record_meta`.
   if (query.tagId) {
     addJoin(`INNER JOIN tag_stamps ts ON ts.collection = '/agents' AND ts.record_id = a.id AND ts.tag_id = ?`, query.tagId)
   }
@@ -895,6 +876,27 @@ export async function queryAgentsListPageAsync(
   }
   const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
   orderTerms.push(`a.id ${tieDir}`)
+
+  let hasMeta = true
+  let anyDeleted = false
+  try {
+    const hit = await queryOneNativeOrFallback<{ ok?: number }>(
+      driver,
+      `SELECT 1 AS ok FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL LIMIT 1`,
+    )
+    anyDeleted = Boolean(hit)
+  } catch {
+    hasMeta = false
+  }
+
+  if (query.trash) {
+    if (!hasMeta) return { rows: [], total: 0 }
+    addJoin(`INNER JOIN record_meta rm ON rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL`)
+  } else if (hasMeta && anyDeleted) {
+    addWhere(
+      `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL)`,
+    )
+  }
 
   // Render portable placeholders in exact left-to-right textual order: joins -> where -> ids -> limit/offset
   const p = createSqlParams(dialect)
@@ -1043,9 +1045,12 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     list,
     listPage: async (query) => {
-      const enrichPage = async (page: CollectionListPageResult | null): Promise<CollectionListPageResult | null> => {
+      const enrichPage = async (
+        page: CollectionListPageResult | null,
+        alreadyHydratedReviewedAts: boolean,
+      ): Promise<CollectionListPageResult | null> => {
         if (!page) return null
-        if (page.rows.length && typeof sessions.hydrateReviewedAts === 'function') {
+        if (!alreadyHydratedReviewedAts && page.rows.length && typeof sessions.hydrateReviewedAts === 'function') {
           await sessions.hydrateReviewedAts(page.rows.map((r) => String(r.id ?? '')).filter(Boolean))
         }
         return {
@@ -1054,11 +1059,12 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         }
       }
       if (typeof sessions.listPage === 'function') {
-        return enrichPage(await sessions.listPage(query))
+        // session-lifecycle's listPage already hydrates reviewedAts alongside lastTurnEnds.
+        return enrichPage(await sessions.listPage(query), true)
       }
       const driver = sessions.sqlDriver?.()
       if (driver) {
-        return enrichPage(await queryAgentsListPageAsync(driver, query))
+        return enrichPage(await queryAgentsListPageAsync(driver, query), false)
       }
       // Without direct SQLite access, only push down pre-authorized ID-scoped requests (trash already resolved by RBAC)
       if (!query.ids?.length || query.trash || query.tagId) return null

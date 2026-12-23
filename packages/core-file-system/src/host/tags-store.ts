@@ -189,6 +189,7 @@ export class TagStore {
       banners?: boolean
       warmList?: boolean
       warmDeletedCollections?: readonly string[]
+      sharedScope?: boolean
     },
     fn: () => T | Promise<T>,
   ): Promise<T> {
