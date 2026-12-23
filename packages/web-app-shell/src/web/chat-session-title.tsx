@@ -39,12 +39,7 @@ import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
 import { BiuImportTrigger, getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
-import {
-  PinGlyph,
-  PinOffGlyph,
-  toggleAgentNavPinned,
-  useNavPinnedAgentIds,
-} from './sidebar-nav-pins.tsx'
+import { PinGlyph, PinOffGlyph } from './chat-sidebar-session-row.tsx'
 
 export async function requestModelSessionRename(
   agentId: string,
@@ -704,8 +699,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   const [shareOpen, setShareOpen] = useState(false)
   const [naming, setNaming] = useState(false)
   const importBiuRef = useRef<(() => void) | null>(null)
-  const navPinnedIds = useNavPinnedAgentIds()
-  const isNavPinned = Boolean(agentId && navPinnedIds.includes(agentId))
+  const isPinned = Boolean(activeSession?.pinned)
 
   const handleAutoName = () => {
     if (!agentId || naming) return
@@ -813,13 +807,13 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
                   className="inspector-tab-context-item"
-                  data-testid="chat-more-nav-pin"
+                  data-testid="chat-more-pin"
                   onSelect={() => {
-                    if (agentId) toggleAgentNavPinned(agentId)
+                    if (agentId) void sessionView.setSessionPinned(agentId, !isPinned)
                   }}
                 >
-                  {isNavPinned ? <PinOffGlyph className="size-3.5" /> : <PinGlyph className="size-3.5" />}
-                  <span>{isNavPinned ? t('sidebar.unpinFromNav') : t('sidebar.pinToNav')}</span>
+                  {isPinned ? <PinOffGlyph className="size-3.5" /> : <PinGlyph className="size-3.5" />}
+                  <span>{isPinned ? t('sidebar.unpin') : t('sidebar.pin')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="inspector-tab-context-sep" />
                 <DropdownMenu.Item

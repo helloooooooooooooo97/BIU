@@ -30,7 +30,6 @@ import {
   subscribeChatOverlay,
 } from './chat-overlay.ts'
 import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
-import { ShellNavPinnedAgents } from './shell-nav-pinned-agents.tsx'
 
 const ChatSidebar = lazy(() => import('./chat-sidebar.tsx').then((m) => ({ default: m.ChatSidebar })))
 const ShellSearchPanel = lazy(() => import('./shell-search.tsx').then((m) => ({ default: m.ShellSearchPanel })))
@@ -243,16 +242,6 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
       onSearch={onSearch}
       searchOpen={searchOpen}
       inspectorOpen={inspectorOpen}
-      navPinnedSlot={
-        <ShellNavPinnedAgents
-          routeAgentId={routeAgentId}
-          routeChannelId={routeChannelId}
-          useSessionView={useSessionView}
-          sessionView={sessionView}
-          iconRail={sidebarIconRail}
-          onOpenAgent={drawerOpen ? onDrawerClose : undefined}
-        />
-      }
     >
       <div className="app-stage">
         <div

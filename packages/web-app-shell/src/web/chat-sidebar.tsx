@@ -50,10 +50,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 import {
-  toggleAgentNavPinned,
-  useNavPinnedAgentIds,
-} from './sidebar-nav-pins.tsx'
-import {
+  consumeLegacyNavPinnedAgentIds,
   filterSessionsByPrefs,
   flattenRailSessions,
   groupSessionsForSidebar,
@@ -116,8 +113,6 @@ type WindowedSessionListProps = {
   onRename?: (item: SessionListItem, nextTitle: string) => void
   onAutoName?: (item: SessionListItem) => void
   namingIds?: Record<string, boolean>
-  navPinnedIdSet?: ReadonlySet<string>
-  onToggleNavPin?: (item: SessionListItem) => void
   iconRail?: boolean
 }
 
@@ -137,8 +132,6 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   onRename,
   onAutoName,
   namingIds,
-  navPinnedIdSet,
-  onToggleNavPin,
   iconRail,
 }: WindowedSessionListProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -216,8 +209,6 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
               onRename={onRename}
               onAutoName={onAutoName}
               autoNaming={Boolean(namingIds?.[item.id])}
-              navPinned={navPinnedIdSet?.has(item.id) ?? false}
-              onToggleNavPin={onToggleNavPin}
             />
           </div>
         )
@@ -243,8 +234,6 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     onRename,
     onAutoName,
     namingIds,
-    navPinnedIdSet,
-    onToggleNavPin,
     iconRail,
   } = props
 
@@ -283,8 +272,6 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           onRename={onRename}
           onAutoName={onAutoName}
           autoNaming={Boolean(namingIds?.[item.id])}
-          navPinned={navPinnedIdSet?.has(item.id) ?? false}
-          onToggleNavPin={onToggleNavPin}
         />
       ))}
     </div>
@@ -316,8 +303,6 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onRename,
   onAutoName,
   autoNaming,
-  navPinned,
-  onToggleNavPin,
 }: {
   item: SessionListItem
   active: boolean
@@ -343,8 +328,6 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onRename?: (item: SessionListItem, nextTitle: string) => void
   onAutoName?: (item: SessionListItem) => void
   autoNaming?: boolean
-  navPinned?: boolean
-  onToggleNavPin?: (item: SessionListItem) => void
 }) {
   const handleToggleHandoffMode = useCallback(() => {
     if (!onToggleHandoffMode) return
@@ -387,8 +370,6 @@ const PipelineStepRow = memo(function PipelineStepRow({
       onRename={onRename}
       onAutoName={onAutoName}
       autoNaming={autoNaming}
-      navPinned={navPinned}
-      onToggleNavPin={onToggleNavPin}
     />
   )
 })
@@ -526,15 +507,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   })
   const filteredSessions = useMemo(() => {
     if (!locale) return []
-    const base = filterSessionsByPrefs(sessions, agentStates, agentPrefs)
-    if (activeQuickFilter === 'all') return base
-    return base.filter((item) => {
-      const st = resolveMascotStatus(agentStates[item.id], false)
-      if (activeQuickFilter === 'attention') {
-        return st === 'waiting' || st === 'error' || st === 'review'
-      }
-      return st === 'working'
-    })
+    return filterSessionsByPrefs(sessions, agentStates, agentPrefs, activeQuickFilter)
   }, [activeQuickFilter, agentPrefs, agentStates, locale, sessions])
   const sections = useMemo(
     () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
@@ -699,11 +672,18 @@ export const ChatSidebar = memo(function ChatSidebar({
     [sessionView],
   )
 
-  const navPinnedIds = useNavPinnedAgentIds()
-  const navPinnedIdSet = useMemo(() => new Set(navPinnedIds), [navPinnedIds])
-  const toggleNavPinChat = useCallback((item: SessionListItem) => {
-    toggleAgentNavPinned(item.id)
-  }, [])
+  useEffect(() => {
+    if (sessions.length === 0) return
+    const legacyIds = consumeLegacyNavPinnedAgentIds()
+    if (legacyIds.length === 0) return
+    const byId = new Map(sessions.map((item) => [item.id, item]))
+    for (const id of legacyIds) {
+      const hit = byId.get(id)
+      if (hit && !hit.pinned) {
+        void Promise.resolve(sessionView.setSessionPinned(id, true)).catch(() => undefined)
+      }
+    }
+  }, [sessionView, sessions])
 
   const [namingIds, setNamingIds] = useState<Record<string, boolean>>({})
   const namingIdsRef = useRef(new Set<string>())
@@ -782,8 +762,6 @@ export const ChatSidebar = memo(function ChatSidebar({
       onRename={renameChat}
       onAutoName={autoNameChat}
       namingIds={namingIds}
-      navPinnedIdSet={navPinnedIdSet}
-      onToggleNavPin={toggleNavPinChat}
       iconRail={iconRail}
     />
   )
@@ -1115,8 +1093,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                                       onRename={renameChat}
                                       onAutoName={autoNameChat}
                                       autoNaming={Boolean(namingIds[step.session.id])}
-                                      navPinned={navPinnedIdSet.has(step.session.id)}
-                                      onToggleNavPin={toggleNavPinChat}
                                     />
                                   )
                                 })}
@@ -1159,8 +1135,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                           onRename={renameChat}
                           onAutoName={autoNameChat}
                           autoNaming={Boolean(namingIds[step.session.id])}
-                          navPinned={navPinnedIdSet.has(step.session.id)}
-                          onToggleNavPin={toggleNavPinChat}
                         />
                       )
                     })}
@@ -1276,8 +1250,6 @@ export const ChatSidebar = memo(function ChatSidebar({
               onRename={renameChat}
               onAutoName={autoNameChat}
               namingIds={namingIds}
-              navPinnedIdSet={navPinnedIdSet}
-              onToggleNavPin={toggleNavPinChat}
               iconRail
             />
           </div>
@@ -1287,9 +1259,8 @@ export const ChatSidebar = memo(function ChatSidebar({
             {sections.map((section) => {
               const sectionCollapsed = Boolean(collapsedProjects[`chat.section.${section.kind}`])
               const count =
-                section.sessions?.length ??
-                section.groups?.reduce((sum, group) => sum + countSidebarGroupSessions(group), 0) ??
-                0
+                (section.sessions?.length ?? 0) +
+                (section.groups?.reduce((sum, group) => sum + countSidebarGroupSessions(group), 0) ?? 0)
               return (
                 <section key={section.kind} className="min-w-0">
                   <div className="sidebar-section-head min-w-0">
@@ -1402,9 +1373,20 @@ export const ChatSidebar = memo(function ChatSidebar({
 
                   <SidebarFold open={!sectionCollapsed}>
                     <div className="sidebar-section-rows flex min-w-0 flex-col pt-0.5">
-                      {!sectionCollapsed && section.sessions
-                        ? list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions)
-                        : null}
+                      {!sectionCollapsed && section.sessions?.length ? (
+                        section.groups ? (
+                          <div
+                            className={`sidebar-pinned-sessions min-w-0${
+                              section.groups.length > 0 ? ' has-following-groups' : ''
+                            }`}
+                            data-testid="sidebar-pinned-agents"
+                          >
+                            {list(section, 'pinned', section.sessions)}
+                          </div>
+                        ) : (
+                          list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions)
+                        )
+                      ) : null}
                       {section.groups?.map((group) => {
                         const collapsed = Boolean(collapsedProjects[group.key])
                         const isTimeGroup = group.key.startsWith('time:')

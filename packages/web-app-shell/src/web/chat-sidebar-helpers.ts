@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getLocale, t } from '@biu/public-i18n'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
+import { readStorageString, removeStorageKey } from '@biu/web-client/client-storage'
 import { hydrateWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { TIME_BUCKET_ORDER, timeBucketForTimestamp } from '@biu/biu-ui/sidebar-filter-menu'
 import './locales/index.ts'
@@ -9,14 +10,48 @@ import { getAccountMe, readAccountToken } from './shell-account-api.ts'
 import {
   buildSidebarSections,
   compareSessionRows,
+  filterSidebarSessions,
   folderNameFromPath,
-  isAgentStateActive,
   sessionActivityAt,
   type AgentActivityState,
   type SessionListItem,
   type SessionSidebarGroup,
   type SidebarSection,
+  type SidebarSessionQuickFilter,
 } from '@biu/web-session-view'
+
+export const LEGACY_NAV_PINNED_AGENTS_STORAGE_KEY = 'biu.sidebar.navPinnedAgents'
+
+/**
+ * 一次性读取并清理历史「固定到导航」本地存储，用于平滑迁移为统一的代理 `pinned` 状态。
+ */
+export function consumeLegacyNavPinnedAgentIds(): string[] {
+  const raw = readStorageString(LEGACY_NAV_PINNED_AGENTS_STORAGE_KEY, {
+    area: 'local',
+    scope: 'workspace',
+  })
+  if (!raw) return []
+  removeStorageKey(LEGACY_NAV_PINNED_AGENTS_STORAGE_KEY, {
+    area: 'local',
+    scope: 'workspace',
+  })
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue
+      const id = item.trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      out.push(id)
+    }
+    return out
+  } catch {
+    return []
+  }
+}
 
 export type ChatMemberInfo = { id: string; name: string; avatar?: string }
 
@@ -167,20 +202,20 @@ export function filterSessionsByPrefs(
   sessions: SessionListItem[],
   agentStates: Record<string, AgentActivityState>,
   prefs: Pick<AgentSidebarPrefs, 'orderBy' | 'starred' | 'status'>,
+  quickFilter: SidebarSessionQuickFilter = 'all',
 ): SessionListItem[] {
-  const filtered = sessions.filter((item) => {
-    const state = agentStates[item.id] ?? 'idle'
-    const active = isAgentStateActive(state)
-    if (prefs.status === 'nonIdle' && state === 'idle') return false
-    if (prefs.status === 'busy' && !active) return false
-    if (prefs.status === 'idle' && active) return false
-    if (prefs.starred === 'starred' && !item.pinned) return false
-    return true
+  const filtered = filterSidebarSessions(sessions, agentStates, {
+    status: prefs.status,
+    starred: prefs.starred,
+    quickFilter,
   })
   if (prefs.orderBy === 'name') {
     const loc = getLocale()
     return [...filtered].sort(
-      (a, b) => a.title.localeCompare(b.title, loc) || sessionActivityAt(b) - sessionActivityAt(a),
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        a.title.localeCompare(b.title, loc) ||
+        sessionActivityAt(b) - sessionActivityAt(a),
     )
   }
   return filtered
@@ -194,7 +229,12 @@ export function groupSessionsForSidebar(
   const loc = getLocale()
   const sortRows = (rows: SessionListItem[]) =>
     prefs.orderBy === 'name'
-      ? [...rows].sort((a, b) => a.title.localeCompare(b.title, loc) || a.id.localeCompare(b.id))
+      ? [...rows].sort(
+          (a, b) =>
+            Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+            a.title.localeCompare(b.title, loc) ||
+            a.id.localeCompare(b.id),
+        )
       : [...rows].sort(compareSessionRows)
   if (prefs.groupBy === 'project') {
     if (prefs.orderBy === 'name') {
@@ -238,18 +278,14 @@ export function groupSessionsForSidebar(
     }
     return base
   }
-  const out: SidebarSection[] = []
-  const pinnedSec = base.find((sec) => sec.kind === 'pinned')
-  if (pinnedSec) {
-    out.push({ ...pinnedSec, sessions: sortRows(pinnedSec.sessions ?? []) })
-  }
   if (prefs.groupBy === 'none') {
-    out.push({ kind: 'project', label: t('shell:sidebar.agents'), sessions: sortRows(filteredSessions) })
-    return out
+    return [{ kind: 'project', label: t('shell:sidebar.agents'), sessions: sortRows(filteredSessions) }]
   }
+  const pinnedSessions = sortRows(filteredSessions.filter((item) => Boolean(item.pinned)))
+  const unpinnedSessions = filteredSessions.filter((item) => !item.pinned)
   const now = Date.now()
   const bucketMap = new Map<string, SessionListItem[]>()
-  for (const item of filteredSessions) {
+  for (const item of unpinnedSessions) {
     const bucket = timeBucketForTimestamp(sessionActivityAt(item), now)
     const list = bucketMap.get(bucket) ?? []
     list.push(item)
@@ -269,8 +305,14 @@ export function groupSessionsForSidebar(
       },
     ]
   })
-  out.push({ kind: 'project', label: t('shell:sidebar.agents'), groups })
-  return out
+  return [
+    {
+      kind: 'project',
+      label: t('shell:sidebar.agents'),
+      ...(pinnedSessions.length > 0 ? { sessions: pinnedSessions } : {}),
+      groups,
+    },
+  ]
 }
 
 export function flattenRailSessions(sections: SidebarSection[]): SessionListItem[] {
