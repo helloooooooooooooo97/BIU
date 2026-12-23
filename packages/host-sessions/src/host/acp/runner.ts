@@ -23,6 +23,7 @@ import {
   type SessionConfig,
   type SessionEvent,
   type SessionEventBody,
+  type SessionRecord,
 } from '@biu/types/session'
 import type { AgentRunner, AgentTurn, ClaimedInput, PreStepReq } from '@biu/types/agent-loop'
 import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
@@ -245,6 +246,8 @@ interface PooledAcpEntry {
   turnTokenSeq: number
   /** 当前活跃回合令牌；0 表示无活跃回合 */
   activeTurnToken: number
+  /** 热会话缓存的上一次回合编号，避免续聊时全量扫描 events */
+  lastTurnNumber?: number
 }
 
 interface TrackedToolCall {
@@ -1409,10 +1412,53 @@ export class AcpAgentRunner implements AgentRunner {
     const session = this.ctx.sessions
     if (this.signal.aborted) throw new Error('cancelled')
 
-    const record = await session.get(this.agentId)
-    const priorEvents: SessionEvent[] = record?.events ? [...record.events] : []
-    const priorLatestSeq = priorEvents.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1)
-    const turn = record ? record.events.filter((e) => e.type === 'turn/start').length + 1 : 1
+    const sessionsWithFastRead = session as typeof session & {
+      getMeta?: (id: string) => Promise<{
+        id: string
+        eventCount: number
+        config?: SessionRecord['config']
+        project?: SessionRecord['project']
+      } | undefined>
+      getEventsAfter?: (id: string, afterSeq: number) => Promise<{ events: SessionEvent[] } | undefined>
+    }
+    const pooledBefore = this.pool.get(this.agentId)
+    const meta =
+      typeof sessionsWithFastRead.getMeta === 'function'
+        ? await sessionsWithFastRead.getMeta(this.agentId)
+        : undefined
+
+    let loadedRecord: SessionRecord | undefined
+    let priorEvents: SessionEvent[] | null = null
+    let priorLatestSeq: number
+    let turn: number
+    const canSkipFullLoad =
+      meta !== undefined &&
+      (meta.eventCount === 0 ||
+        Boolean(
+          pooledBefore &&
+            !pooledBefore.freshSession &&
+            pooledBefore.lastTurnNumber !== undefined &&
+            pooledBefore.syncedEventSeq >= meta.eventCount - 1,
+        ))
+
+    if (canSkipFullLoad && meta) {
+      priorEvents = meta.eventCount === 0 ? [] : null
+      priorLatestSeq = meta.eventCount - 1
+      turn = meta.eventCount === 0 ? 1 : (pooledBefore?.lastTurnNumber ?? 0) + 1
+    } else {
+      loadedRecord = await session.get(this.agentId)
+      priorEvents = loadedRecord?.events ? [...loadedRecord.events] : []
+      priorLatestSeq = priorEvents.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1)
+      turn = loadedRecord ? loadedRecord.events.filter((e) => e.type === 'turn/start').length + 1 : 1
+    }
+    const recordMeta = meta ?? loadedRecord
+    const ensurePriorEvents = async (): Promise<SessionEvent[]> => {
+      if (priorEvents !== null) return priorEvents
+      const full = await session.get(this.agentId)
+      loadedRecord = full
+      priorEvents = full?.events ? [...full.events] : []
+      return priorEvents
+    }
     await session.append(this.agentId, { type: 'turn/start', turn })
 
     let req: PreStepReq = { agentId: this.agentId, messages: claimed }
@@ -1439,7 +1485,7 @@ export class AcpAgentRunner implements AgentRunner {
       claimedLocale ??
       normalizePromptLocale((live as ({ locale?: string | null } | undefined))?.locale) ??
       currentPromptLocale() ??
-      normalizePromptLocale(record?.config?.locale)
+      normalizePromptLocale(recordMeta?.config?.locale)
     const liveContextText = live ? formatLiveUiContext(live, promptLocale ?? null) : ''
     const lastUserIndex = req.messages.length - 1
 
@@ -1456,7 +1502,7 @@ export class AcpAgentRunner implements AgentRunner {
       { type: 'step/start' as const, turn, step: 0 },
     ])
 
-    const acpConfig = record?.config?.acp
+    const acpConfig = recordMeta?.config?.acp
     if (!getRuntimeCapabilities().allowLocalDiskState) {
       const msg = '当前处于云端多租户模式，不允许直接拉起本地 ACP CLI 进程（请在桌面端使用）。'
       return this.finishWithError(turn, msg)
@@ -1466,7 +1512,7 @@ export class AcpAgentRunner implements AgentRunner {
       return this.finishWithError(turn, msg)
     }
 
-    const cwd = record?.project?.path?.trim() || process.cwd()
+    const cwd = recordMeta?.project?.path?.trim() || process.cwd()
     const workspaceId = await this.resolveWorkspaceId()
     const mcpEndpoint = await this.resolveBiuMcpEndpoint(workspaceId)
     const effectiveWorkspaceId = mcpEndpoint?.workspaceId?.trim() || workspaceId
@@ -1476,8 +1522,8 @@ export class AcpAgentRunner implements AgentRunner {
       : chatPort?.resolveEffective?.(this.agentId)
     const templateBaseMode =
       normalizeTemplateBaseMode(effectiveChat?.effective?.agentMode) ??
-      normalizeTemplateBaseMode(record?.config?.agentMode)
-    const effectiveSystemPrompt = effectiveChat?.effective?.systemPrompt ?? record?.config?.systemPrompt
+      normalizeTemplateBaseMode(recordMeta?.config?.agentMode)
+    const effectiveSystemPrompt = effectiveChat?.effective?.systemPrompt ?? recordMeta?.config?.systemPrompt
     const mcpMode = resolveAcpBiuMcpMode()
     // Read-only plan agents do not attach the shared local MCP endpoint (which lacks per-agent token isolation);
     // they retain read-only access through their bound `plan`-mode `biu` CLI token.
@@ -1501,7 +1547,7 @@ export class AcpAgentRunner implements AgentRunner {
           mcpServers: biuMcpServers,
           workspaceId: effectiveWorkspaceId,
           resolveCliEnv: () =>
-            this.resolveBiuCliEnv(effectiveWorkspaceId, mcpEndpoint, record?.config, templateBaseMode),
+            this.resolveBiuCliEnv(effectiveWorkspaceId, mcpEndpoint, recordMeta?.config, templateBaseMode),
         },
       )
     } catch (error) {
@@ -1800,28 +1846,31 @@ export class AcpAgentRunner implements AgentRunner {
           })
         }
         handoffPrefix = buildAcpHandoffPrefix({
-          priorEvents,
+          priorEvents: await ensurePriorEvents(),
           biuMcpAttached: entry.biuMcpAttached,
           biuCliAttached: entry.biuCliAttached,
           locale: promptLocale,
           mode: 'full',
           systemPrompt: effectiveSystemPrompt,
-          goal: record?.config?.goal,
+          goal: recordMeta?.config?.goal,
           ...(templateSkills?.length ? { templateSkills } : {}),
         })
         entry.handoffInjected = true
         entry.freshSession = false
       } else if (entry.syncedEventSeq >= 0 && entry.syncedEventSeq < Number.MAX_SAFE_INTEGER) {
-        const hasUnseenEvents = priorEvents.some((ev) => ev.seq > entry.syncedEventSeq)
-        if (hasUnseenEvents) {
-          handoffPrefix = buildAcpHandoffPrefix({
-            priorEvents,
-            biuMcpAttached: entry.biuMcpAttached,
-            biuCliAttached: entry.biuCliAttached,
-            locale: promptLocale,
-            mode: 'delta',
-            sinceSeq: entry.syncedEventSeq,
-          })
+        const mayHaveUnseenEvents = priorLatestSeq > entry.syncedEventSeq
+        if (mayHaveUnseenEvents) {
+          const loadedPrior = await ensurePriorEvents()
+          if (loadedPrior.some((ev) => ev.seq > entry.syncedEventSeq)) {
+            handoffPrefix = buildAcpHandoffPrefix({
+              priorEvents: loadedPrior,
+              biuMcpAttached: entry.biuMcpAttached,
+              biuCliAttached: entry.biuCliAttached,
+              locale: promptLocale,
+              mode: 'delta',
+              sinceSeq: entry.syncedEventSeq,
+            })
+          }
         }
       }
       const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage, handoffPrefix)
@@ -1880,12 +1929,29 @@ export class AcpAgentRunner implements AgentRunner {
         { type: 'turn/end', turn, reason: endReason },
       ]
       await this.appendMany(tailEvents)
-      const afterTurn = await session.get(this.agentId).catch(() => undefined)
-      const latestSeq = afterTurn?.events?.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1) ?? -1
-      const liveAcpConfig = afterTurn?.config?.acp
+      entry.lastTurnNumber = turn
+      let afterTurnMeta: { eventCount: number; config?: SessionRecord['config'] } | undefined
+      let afterTurnFull: SessionRecord | undefined
+      let turnEvents: SessionEvent[] | undefined
+      if (
+        typeof sessionsWithFastRead.getMeta === 'function' &&
+        typeof sessionsWithFastRead.getEventsAfter === 'function'
+      ) {
+        afterTurnMeta = await sessionsWithFastRead.getMeta(this.agentId).catch(() => undefined)
+        const slice = await sessionsWithFastRead.getEventsAfter(this.agentId, priorLatestSeq).catch(() => undefined)
+        turnEvents = slice?.events
+      }
+      if (!afterTurnMeta || !turnEvents) {
+        afterTurnFull = await session.get(this.agentId).catch(() => undefined)
+      }
+      const latestSeq = afterTurnFull
+        ? (afterTurnFull.events?.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1) ?? -1)
+        : (turnEvents?.reduce((max, ev) => (ev.seq > max ? ev.seq : max), afterTurnMeta ? afterTurnMeta.eventCount - 1 : -1) ??
+            (afterTurnMeta ? afterTurnMeta.eventCount - 1 : -1))
+      const liveAcpConfig = (afterTurnFull?.config ?? afterTurnMeta?.config)?.acp
       const sameEngine = !liveAcpConfig || isSameAcpEngine(liveAcpConfig, acpConfig)
       const compactedDuringTurn = Boolean(
-        afterTurn?.events?.some((ev) => ev.seq > priorLatestSeq && isSessionCompactPoint(ev)),
+        (afterTurnFull?.events ?? turnEvents)?.some((ev) => ev.seq > priorLatestSeq && isSessionCompactPoint(ev)),
       )
       const remoteClearedExternally = Boolean(liveAcpConfig && sameEngine && !liveAcpConfig.remoteSessionId?.trim())
 
@@ -1898,7 +1964,7 @@ export class AcpAgentRunner implements AgentRunner {
         let autoCompacted = false
         if (endReason === 'complete' && !this.signal.aborted && usage && usage.inputTokens > 0) {
           try {
-            const effectiveConfig = afterTurn?.config ?? record?.config
+            const effectiveConfig = afterTurnFull?.config ?? afterTurnMeta?.config ?? recordMeta?.config
             const contextWindow = resolveAcpContextWindowTokens(liveAcpConfig ?? entry.acp, {
               currentModelId: entry.models?.currentModelId,
               reportedWindowTokens: reportedContextWindowTokens,
@@ -1916,7 +1982,9 @@ export class AcpAgentRunner implements AgentRunner {
                 toolCalls: turnToolCalls,
               })
             ) {
-              const summary = buildAcpCompactSummary(afterTurn?.events ?? priorEvents)
+              const eventsForCompact =
+                afterTurnFull?.events ?? (await session.get(this.agentId).catch(() => undefined))?.events ?? (await ensurePriorEvents())
+              const summary = buildAcpCompactSummary(eventsForCompact)
               await session.append(this.agentId, { type: 'system/compact', text: summary })
               const resetPatch = buildResetAcpRemoteSessionPatch(effectiveConfig)
               if (resetPatch) {

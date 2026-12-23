@@ -2,9 +2,8 @@ import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import {
   applyHostAgentState,
   getAgentStatus,
-  getAgentStatusesSnapshot,
   isAgentStateActive,
-  subscribeAgentStatuses,
+  useAgentStatus,
   type HostAgentStateSnapshot,
 } from '@biu/web-client/agent-status'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
@@ -68,6 +67,7 @@ const EMBED_PREFETCH_TOP_PX = 240
 
 export type SessionSnapshotBus = {
   onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+  subscribeAgent?: (agentId: string) => () => void
 }
 
 function sessionMascot(record: DbRecord) {
@@ -84,11 +84,7 @@ function sessionMascot(record: DbRecord) {
 
 function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number }) {
   const agentId = String(record.id)
-  const statusSnap = useSyncExternalStore(
-    subscribeAgentStatuses,
-    () => getAgentStatusesSnapshot().get(agentId),
-    () => undefined,
-  )
+  const statusSnap = useAgentStatus(agentId)
   const status = statusSnap?.state
   const busy = isAgentStateActive(status)
   const identity = resolveSessionMascot(agentId, sessionMascot(record))
@@ -420,12 +416,8 @@ export function SessionRecordChat({
   const [localHasMoreOlder, setLocalHasMoreOlder] = useState(false)
   const [localLoadingOlder, setLocalLoadingOlder] = useState(false)
 
-  const agentStatuses = useSyncExternalStore(
-    subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
-  )
-  const storeActive = isAgentStateActive(agentStatuses.get(agentId)?.state)
+  const agentStatus = useAgentStatus(agentId)
+  const storeActive = isAgentStateActive(agentStatus?.state)
   const shown = live?.agentId === agentId ? live.nodes : nodes
   const isLiveSession = live?.agentId === agentId
   const pending = isLiveSession ? storeActive : localPending || storeActive
@@ -673,6 +665,7 @@ export function SessionRecordChat({
         return next
       })
     }
+    const offSub = snapshot.subscribeAgent?.(agentId)
     const offSession = snapshot.onMessage('session', (payload) => {
       const detail = payload as { agentId?: string; event?: SessionEvent } | undefined
       if (!detail || detail.agentId !== agentId || !detail.event) return
@@ -710,6 +703,7 @@ export function SessionRecordChat({
     return () => {
       cancelFrame()
       pendingEvents = []
+      offSub?.()
       offSession()
       offAgentState()
       offInbox()
