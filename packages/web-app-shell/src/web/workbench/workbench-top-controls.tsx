@@ -204,7 +204,6 @@ function WorkbenchSwitcherMenu({
           <span className="workbench-switcher-row-name">
             {(agentId && sessionLabel.trim()) || t('workbench.switcher.followAgent')}
           </span>
-          <span className="workbench-switcher-row-desc">{t('workbench.switcher.followDesc')}</span>
         </span>
         {inspectorMode === 'follow' ? <CheckIcon aria-hidden className="workbench-switcher-check-icon" /> : null}
       </button>
