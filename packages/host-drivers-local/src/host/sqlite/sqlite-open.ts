@@ -8,9 +8,10 @@ type DatabaseSync = import('node:sqlite').DatabaseSync
 export { SQLITE_DESKTOP_ONLY_ERROR, assertSqliteAllowed }
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000
-export const SQLITE_WAL_AUTOCHECKPOINT = 1000
-export const SQLITE_CACHE_SIZE_KB = 16_384
-export const SQLITE_MMAP_SIZE_BYTES = 64 * 1024 * 1024
+export const SQLITE_WAL_AUTOCHECKPOINT = 0
+export const SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
+export const SQLITE_CACHE_SIZE_KB = 8_192
+export const SQLITE_MMAP_SIZE_BYTES = 32 * 1024 * 1024
 
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -27,9 +28,11 @@ export function configureSqlite(db: DatabaseSync, opts?: { foreignKeys?: boolean
   const prefix = opts?.schema ? `${opts.schema}.` : ''
   const cacheKb = positiveIntEnv('BIU_SQLITE_CACHE_KB', SQLITE_CACHE_SIZE_KB)
   const mmapBytes = positiveIntEnv('BIU_SQLITE_MMAP_BYTES', SQLITE_MMAP_SIZE_BYTES)
+  const journalSizeLimit = positiveIntEnv('BIU_SQLITE_JOURNAL_SIZE_LIMIT_BYTES', SQLITE_JOURNAL_SIZE_LIMIT_BYTES)
   const walAutocheckpoint = positiveIntEnv('BIU_SQLITE_WAL_AUTOCHECKPOINT', SQLITE_WAL_AUTOCHECKPOINT)
   db.exec(`PRAGMA ${prefix}journal_mode = WAL`)
   db.exec(`PRAGMA ${prefix}synchronous = NORMAL`)
+  if (journalSizeLimit > 0) db.exec(`PRAGMA ${prefix}journal_size_limit = ${journalSizeLimit}`)
   if (cacheKb > 0) db.exec(`PRAGMA ${prefix}cache_size = -${cacheKb}`)
   if (mmapBytes > 0) {
     try {

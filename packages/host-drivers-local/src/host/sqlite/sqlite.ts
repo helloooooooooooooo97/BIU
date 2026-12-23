@@ -9,6 +9,7 @@ export {
   quoteSqlitePath,
   SQLITE_BUSY_TIMEOUT_MS,
   SQLITE_WAL_AUTOCHECKPOINT,
+  SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
   SQLITE_CACHE_SIZE_KB,
   SQLITE_MMAP_SIZE_BYTES,
   getSchemaVersion,
@@ -21,6 +22,7 @@ export {
   unwrapSqliteHandle,
   isPostgresHandle,
   openPooledSqlite,
+  checkpointTruncatePooledSqlite,
   sharedSqlitePoolStats,
   sharedSqliteStmtCacheStats,
   closeSharedSqliteConnectionsByPrefix,
@@ -28,6 +30,27 @@ export {
   closeAllSharedSqliteConnections,
   type SqliteObserver,
 } from './sqlite-pool.ts'
+export {
+  SqliteWalCheckpointer,
+  WAL_CHECKPOINT_INTERVAL_MS,
+  WAL_PASSIVE_THRESHOLD_BYTES,
+  WAL_IDLE_TRUNCATE_MS,
+  WAL_IDLE_TRUNCATE_BYTES,
+  WAL_HARD_CAP_BYTES,
+  defaultWalCheckpointer,
+  registerWalDb,
+  unregisterWalDb,
+  touchWalDbWrite,
+  enforceWalHardCap,
+  runWalCheckpointPass,
+  getWalCheckpointerStats,
+  stopWalCheckpointer,
+  type WalCheckpointMode,
+  type WalCheckpointResult,
+  type WalCheckpointerOptions,
+  type WalCheckpointerPassSummary,
+  type WalCheckpointerStats,
+} from './wal-checkpointer.ts'
 export { BIU_SQLITE, EVENTS_SQLITE, adoptTwoSqlite } from './sqlite-two.ts'
 export {
   ensureBiuAssetSchema,

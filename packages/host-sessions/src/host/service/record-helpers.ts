@@ -20,8 +20,58 @@ export const DEFAULT_MAX_SESSION_CACHE = 256
 export const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
 export const DEFAULT_MAX_SUMMARY_CACHE = 2048
 export const STREAM_PERSIST_MS = isVitestRuntime() ? 80 : 400
+export const WINDOW_MAX_EVENTS = 120
+export const RAM_TOOL_RESULT_TRUNCATE_BYTES = 4096
+export const DEFAULT_SESSION_CACHE_IDLE_TTL_MS = 5 * 60 * 1000
 export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
 export const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
+export const SESSION_WORKSPACE_ID = Symbol.for('biu.session.workspaceId')
+export const SESSION_SUMMARY_SCOPE = Symbol.for('biu.session.summaryScope')
+export const SESSION_WINDOW_STATE = Symbol.for('biu.session.windowState')
+
+export interface TruncatedToolDetailPlaceholder {
+  _truncated: true
+  bytes: number
+  seq: number
+}
+
+export function isTruncatedToolDetail(detail: unknown): detail is TruncatedToolDetailPlaceholder {
+  return (
+    typeof detail === 'object' &&
+    detail !== null &&
+    (detail as { _truncated?: unknown })._truncated === true &&
+    typeof (detail as { bytes?: unknown }).bytes === 'number' &&
+    typeof (detail as { seq?: unknown }).seq === 'number'
+  )
+}
+
+export interface SessionWindowState {
+  /** Number of persisted historical events trimmed from the head of `record.events`. */
+  trimmedHeadCount: number
+  /** Lowest persisted seq currently retained in `record.events` (-1 when empty). */
+  windowStartSeq: number
+  /** Set of persisted event seqs whose `tool/result.detail` is currently a RAM placeholder. */
+  truncatedDetailSeqs: Set<number>
+  /** Preserved timestamp of event[0] before head trimming. */
+  firstEventAt: number
+  /** Preserved max user/message timestamp from trimmed head. */
+  lastMessageAt: number
+}
+
+export interface SessionMeta extends Omit<SessionRecord, 'events'> {
+  eventCount: number
+  updatedAt: number
+  lastMessageAt?: number
+  title?: string
+}
+
+export interface SessionTailResult {
+  meta: SessionMeta
+  events: SessionEvent[]
+  totalEvents: number
+  latestSeq: number
+  hasMore: boolean
+}
 
 export type SessionViewAccessFn = (id: string, record?: { id?: unknown }) => boolean
 export const DEFAULT_VIEW_ACCESS: SessionViewAccessFn = (_id, _record) => false
@@ -124,6 +174,7 @@ export function markForceReplace(record: SessionRecord) {
   const carrier = record as SessionRecord & {
     [SESSION_DIRTY_SEQS]?: Set<number>
     [SESSION_FORCE_REPLACE]?: boolean
+    [SESSION_WINDOW_STATE]?: SessionWindowState
   }
   Object.defineProperty(carrier, SESSION_FORCE_REPLACE, {
     value: true,
@@ -132,6 +183,54 @@ export function markForceReplace(record: SessionRecord) {
     writable: true,
   })
   carrier[SESSION_DIRTY_SEQS]?.clear()
+  delete carrier[SESSION_WINDOW_STATE]
+}
+
+export function setRecordWorkspaceCache(record: SessionRecord, workspaceId: string, summaryScope: string): void {
+  Object.defineProperty(record, SESSION_WORKSPACE_ID, {
+    value: workspaceId,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+  Object.defineProperty(record, SESSION_SUMMARY_SCOPE, {
+    value: summaryScope,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+}
+
+export function getRecordWorkspaceId(record: SessionRecord): string | undefined {
+  const value = (record as SessionRecord & { [SESSION_WORKSPACE_ID]?: unknown })[SESSION_WORKSPACE_ID]
+  return typeof value === 'string' ? value : undefined
+}
+
+export function getRecordSummaryScope(record: SessionRecord): string | undefined {
+  const value = (record as SessionRecord & { [SESSION_SUMMARY_SCOPE]?: unknown })[SESSION_SUMMARY_SCOPE]
+  return typeof value === 'string' ? value : undefined
+}
+
+export function getRecordWindowState(record: SessionRecord): SessionWindowState | undefined {
+  return (record as SessionRecord & { [SESSION_WINDOW_STATE]?: SessionWindowState })[SESSION_WINDOW_STATE]
+}
+
+export function setRecordWindowState(record: SessionRecord, state: SessionWindowState | undefined): void {
+  if (!state) {
+    delete (record as SessionRecord & { [SESSION_WINDOW_STATE]?: SessionWindowState })[SESSION_WINDOW_STATE]
+    return
+  }
+  Object.defineProperty(record, SESSION_WINDOW_STATE, {
+    value: state,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+}
+
+export function isRecordCompactedInRam(record: SessionRecord): boolean {
+  const state = getRecordWindowState(record)
+  return Boolean(state && (state.trimmedHeadCount > 0 || state.truncatedDetailSeqs.size > 0))
 }
 
 export function estimateEventBytes(event: SessionEvent): number {
@@ -161,9 +260,11 @@ export function estimateEventBytes(event: SessionEvent): number {
     case 'tool/call':
       bytes += (event.name.length + event.arguments.length + event.id.length) * 2
       break
-    case 'tool/result':
-      bytes += (event.name.length + event.detail.length + event.id.length) * 2
+    case 'tool/result': {
+      const detailLen = isTruncatedToolDetail(event.detail) ? 32 : typeof event.detail === 'string' ? event.detail.length : 0
+      bytes += (event.name.length + detailLen + event.id.length) * 2
       break
+    }
     case 'content/edits':
       bytes += event.files.length * 160
       break

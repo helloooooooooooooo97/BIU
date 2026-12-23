@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { assertSqliteAllowed, openSqlite } from './sqlite-open.ts'
+import { registerWalDb, touchWalDbWrite, unregisterWalDb } from './wal-checkpointer.ts'
 import {
   getSqlObserver,
   registerSqlitePoolStatsProvider,
@@ -51,6 +52,32 @@ function extractSqliteErrorCode(err: unknown): string | number | undefined {
 }
 
 const observedStmtCache = new WeakMap<StatementSync, StatementSync>()
+const writeTrackedStmtCache = new WeakMap<StatementSync, StatementSync>()
+
+const WRITE_EXEC_RE = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|COMMIT|END|VACUUM)\b/i
+
+function wrapWriteTrackedStatement(
+  stmt: StatementSync,
+  onWrite: () => void,
+): StatementSync {
+  const existing = writeTrackedStmtCache.get(stmt)
+  if (existing) return existing
+  const origRun = stmt.run
+  const wrappedRun = (...args: unknown[]) => {
+    const res = (origRun as (...a: unknown[]) => unknown).apply(stmt, args)
+    onWrite()
+    return res
+  }
+  const proxy = new Proxy(stmt, {
+    get(target, prop) {
+      if (prop === 'run') return wrappedRun
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  writeTrackedStmtCache.set(stmt, proxy)
+  return proxy
+}
 
 function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync {
   const existing = observedStmtCache.get(stmt)
@@ -237,6 +264,7 @@ function createStmtPreparer(
   target: DatabaseSync,
   stmtCache: Map<string, ReturnType<DatabaseSync['prepare']>>,
   maxStmts = MAX_SHARED_STMTS,
+  onWrite?: () => void,
 ) {
   return (sql: string) => {
     let cached = stmtCache.get(sql)
@@ -244,7 +272,8 @@ function createStmtPreparer(
       // LRU touch so dynamic IN (...) queries never permanently starve hot statements.
       stmtCache.delete(sql)
       stmtCache.set(sql, cached)
-      return getSqlObserver() ? wrapObservedStatement(cached, sql) : cached
+      const tracked = onWrite ? wrapWriteTrackedStatement(cached, onWrite) : cached
+      return getSqlObserver() ? wrapObservedStatement(tracked, sql) : tracked
     }
     cached = target.prepare(sql)
     if (maxStmts > 0) {
@@ -254,7 +283,8 @@ function createStmtPreparer(
       }
       stmtCache.set(sql, cached)
     }
-    return getSqlObserver() ? wrapObservedStatement(cached, sql) : cached
+    const tracked = onWrite ? wrapWriteTrackedStatement(cached, onWrite) : cached
+    return getSqlObserver() ? wrapObservedStatement(tracked, sql) : tracked
   }
 }
 
@@ -290,7 +320,10 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
       throw new Error(`database is not open: ${entry.resolvedPath}`)
     }
   }
-  const rawPrepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS)
+  const onWrite = () => {
+    touchWalDbWrite(entry.resolvedPath, entry.raw)
+  }
+  const rawPrepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS, onWrite)
   const rawExec = createObservedExec(entry.raw)
   const prepare = (sql: string) => {
     assertOpen()
@@ -298,7 +331,11 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
   }
   const exec = (sql: string) => {
     assertOpen()
-    return rawExec(sql)
+    const res = rawExec(sql)
+    if (WRITE_EXEC_RE.test(sql)) {
+      onWrite()
+    }
+    return res
   }
   return new Proxy(entry.raw, {
     get(target, prop, receiver) {
@@ -313,6 +350,7 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
           entry.refCount = Math.max(0, entry.refCount - 1)
           if (entry.refCount === 0) {
             if (sharedPool.get(entry.key) === entry) sharedPool.delete(entry.key)
+            unregisterWalDb(entry.resolvedPath)
             entry.stmtCache.clear()
             try {
               target.close()
@@ -367,6 +405,24 @@ export function sharedWorkspaceShardCount(): number {
   return count
 }
 
+/**
+ * Runs `PRAGMA wal_checkpoint(TRUNCATE)` on a currently pooled SQLite handle (if open and not in transaction).
+ * Used before evicting/closing idle workspace shard DBs to reclaim `-wal` disk space.
+ */
+export function checkpointTruncatePooledSqlite(dbPath: string): boolean {
+  if (!dbPath || dbPath === ':memory:' || dbPath.includes('mode=memory')) return false
+  const resolved = resolve(dbPath)
+  const entry = sharedPool.get(resolved)
+  if (!entry) return false
+  try {
+    if ((entry.raw as unknown as { isTransaction?: boolean }).isTransaction) return false
+    entry.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Closes all pooled SQLite connections located at or under `prefixPath` (e.g. when deleting a workspace shard). */
 export function closeSharedSqliteConnectionsByPrefix(prefixPath: string): number {
   const normalized = resolve(prefixPath)
@@ -375,6 +431,7 @@ export function closeSharedSqliteConnectionsByPrefix(prefixPath: string): number
   for (const [key, entry] of [...sharedPool.entries()]) {
     if (entry.resolvedPath !== normalized && !entry.resolvedPath.startsWith(dirPrefix)) continue
     sharedPool.delete(key)
+    unregisterWalDb(entry.resolvedPath)
     migratedInodes.delete(entry.resolvedPath)
     migratedInodes.delete(key)
     entry.stmtCache.clear()
@@ -390,6 +447,7 @@ export function closeSharedSqliteConnectionsByPrefix(prefixPath: string): number
 
 export function closeAllSharedSqliteConnections() {
   for (const entry of sharedPool.values()) {
+    unregisterWalDb(entry.resolvedPath)
     entry.stmtCache.clear()
     try {
       entry.raw.close()
@@ -437,6 +495,7 @@ export function openPooledSqlite(
 
   if (existing) {
     sharedPool.delete(poolKey)
+    unregisterWalDb(existing.resolvedPath)
     existing.stmtCache.clear()
     try {
       existing.raw.close()
@@ -475,5 +534,6 @@ export function openPooledSqlite(
     stmtCache: new Map(),
   }
   sharedPool.set(poolKey, entry)
+  registerWalDb(resolvedPath, raw)
   return wrapSharedHandle(entry)
 }

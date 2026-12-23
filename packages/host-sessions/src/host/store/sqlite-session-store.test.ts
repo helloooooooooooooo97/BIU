@@ -657,13 +657,18 @@ test('AsyncSqlSessionStore.save caches SQLite persisted state to eliminate redun
       const selectAgents = sqlLog.filter((e) => /SELECT\s+event_count/i.test(e.sql))
       const selectLastEvent = sqlLog.filter((e) => /SELECT\s+seq,\s*event_json\s+FROM\s+events/i.test(e.sql))
       const txOps = sqlLog.filter((e) => /^(BEGIN|COMMIT|ROLLBACK)/i.test(e.sql.trim()))
+      const fullAgentUpserts = sqlLog.filter((e) => /INSERT INTO agents/i.test(e.sql))
+      const lightAgentUpdates = sqlLog.filter((e) => /UPDATE agents SET event_count/i.test(e.sql))
+      const eventWrites = sqlLog.filter((e) => /INSERT INTO events/i.test(e.sql))
       assert.equal(selectAgents.length, 0, `expected 0 redundant agents SELECTs, got ${selectAgents.length}`)
       assert.equal(selectLastEvent.length, 0, `expected 0 redundant events tail SELECTs, got ${selectLastEvent.length}`)
       assert.equal(txOps.length, 0, `expected 0 BEGIN/COMMIT statements on single-chunk SQLite appends, got ${txOps.length}`)
+      assert.equal(fullAgentUpserts.length, 0, 'stats-only appends must never run full INSERT INTO agents UPSERT')
+      assert.equal(eventWrites.length, appends.length, 'each incremental append writes its new event row')
       assert.equal(
-        sqlLog.length,
-        appends.length * 2,
-        `expected exactly 2 SQL queries per incremental append (1 agents + 1 events), got ${sqlLog.length}: ${JSON.stringify(sqlLog.map((e) => e.sql))}`,
+        lightAgentUpdates.length,
+        3,
+        `expected 3 lightweight UPDATE agents writes (turn/start, user/message, turn/end) with step/start & assistant/message throttled, got ${lightAgentUpdates.length}`,
       )
 
       // 2. Metadata-only update skips events queries completely
@@ -1210,5 +1215,130 @@ test('AsyncSqlSessionStore persists monotonic per-account agent_read_cursors acr
   } finally {
     await ctx2.fiber.dispose()
     await driver2.close()
+  }
+})
+
+test('AsyncSqlSessionStore deduplicates large system/prompt events in prompt_blobs and transparently hydrates on all read paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-prompt-blobs-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await openAsyncSessionStore(biuPath)
+  try {
+    const bigPrompt = `SYSTEM_PROMPT_HEADER\n${'P'.repeat(4096)}\nSYSTEM_PROMPT_FOOTER`
+    const rec: SessionRecord = {
+      id: 'sess-blobs',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 1001, type: 'system/prompt', text: bigPrompt },
+        { seq: 2, ts: 1002, type: 'user/message', text: 'turn 1', kind: 'wake' },
+        { seq: 3, ts: 1003, type: 'system/prompt', text: bigPrompt },
+        { seq: 4, ts: 1004, type: 'user/message', text: 'turn 2', kind: 'wake' },
+        { seq: 5, ts: 1005, type: 'system/prompt', text: bigPrompt },
+      ],
+    }
+    await store.save(rec)
+
+    // Verify only 1 blob row was stored and events.event_json holds lightweight sha256 stub
+    const rawEvDb = new DatabaseSync(eventsPath)
+    try {
+      const blobs = rawEvDb.prepare('SELECT sha256, content FROM prompt_blobs').all() as Array<{
+        sha256: string
+        content: string
+      }>
+      assert.equal(blobs.length, 1, 'identical system/prompt across 3 turns must deduplicate to 1 prompt_blobs row')
+      assert.equal(blobs[0]!.content, bigPrompt)
+
+      const rawEv = rawEvDb
+        .prepare(`SELECT event_json FROM events WHERE agent_id = 'sess-blobs' AND seq = 1`)
+        .get() as { event_json: string }
+      const parsedRaw = JSON.parse(rawEv.event_json) as { text: string; promptBlobSha256?: string }
+      assert.equal(parsedRaw.text, '')
+      assert.equal(parsedRaw.promptBlobSha256, blobs[0]!.sha256)
+    } finally {
+      rawEvDb.close()
+    }
+
+    // Reopen with cold cache and verify transparent hydration across load, loadMany, loadEvent, loadEventsAfter, loadTail
+    store.close()
+    const store2 = await openAsyncSessionStore(biuPath)
+    try {
+      const loaded = await store2.load('sess-blobs')
+      assert.equal(loaded?.events[1]?.type === 'system/prompt' && loaded.events[1].text, bigPrompt)
+      assert.equal(loaded?.events[5]?.type === 'system/prompt' && loaded.events[5].text, bigPrompt)
+      assert.equal('promptBlobSha256' in (loaded!.events[1] as unknown as Record<string, unknown>), false)
+
+      const ev3 = await store2.loadEvent('sess-blobs', 3)
+      assert.equal(ev3?.type === 'system/prompt' && ev3.text, bigPrompt)
+
+      const delta = await store2.loadEventsAfter('sess-blobs', 4)
+      assert.equal(delta?.events[0]?.type === 'system/prompt' && delta.events[0].text, bigPrompt)
+
+      const many = await store2.loadMany(['sess-blobs'])
+      const manyEv1 = many.get('sess-blobs')?.events[1]
+      assert.equal(manyEv1?.type === 'system/prompt' && manyEv1.text, bigPrompt)
+
+      const tail = await store2.loadTail('sess-blobs', 2)
+      assert.equal(tail?.events.length, 2)
+      assert.equal(tail?.events[1]?.type === 'system/prompt' && tail.events[1].text, bigPrompt)
+      assert.equal(tail?.hasMore, true)
+
+      const meta = await store2.loadMeta('sess-blobs')
+      assert.equal(meta?.id, 'sess-blobs')
+      assert.equal(meta?.eventCount, 6)
+    } finally {
+      store2.close()
+    }
+  } finally {
+    store.close()
+  }
+})
+
+test('AsyncSqlSessionStore write-through agent_read_cursors cache eliminates repeat SQL queries and supports clean invalidation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-cursor-cache-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const store = await openAsyncSessionStore(biuPath)
+  try {
+    await store.markReviewed('ag-1', 5000, 'acc-1')
+    await store.markReviewed('ag-2', 7000, 'acc-1')
+
+    const sqlLog: SqlMetricEvent[] = []
+    setSqliteObserver((ev) => sqlLog.push(ev))
+    try {
+      // First hydrate warms the (wsId:accountId) scope in 1 SQL query
+      const first = await store.hydrateReviewedAts(['ag-1', 'ag-2'], 'acc-1')
+      assert.equal(first.get('ag-1'), 5000)
+      assert.equal(first.get('ag-2'), 7000)
+      assert.equal(sqlLog.length, 1)
+
+      // Subsequent hydrates serve 100% from write-through cache (0 SQL)
+      sqlLog.length = 0
+      const second = await store.hydrateReviewedAts(['ag-1', 'ag-2'], 'acc-1')
+      assert.equal(second.get('ag-1'), 5000)
+      assert.equal(second.get('ag-2'), 7000)
+      assert.equal(sqlLog.length, 0, 'warm hydrateReviewedAts must execute 0 SQL queries')
+
+      // Monotonic lower-timestamp markReviewed short-circuits in memory (0 SQL)
+      assert.equal(await store.markReviewed('ag-1', 4000, 'acc-1'), 5000)
+      assert.equal(sqlLog.length, 0, 'non-advancing markReviewed must execute 0 SQL queries')
+
+      // Advancing markReviewed writes through in 1 SQL (no follow-up SELECT when scope is hydrated)
+      assert.equal(await store.markReviewed('ag-1', 9000, 'acc-1'), 9000)
+      assert.equal(sqlLog.length, 1)
+      assert.equal(store.getReviewedAt('ag-1', 'acc-1'), 9000)
+
+      // Explicit invalidation forces next hydrate to re-read from SQLite
+      store.invalidateReviewedCursors('', 'acc-1')
+      sqlLog.length = 0
+      const reloaded = await store.hydrateReviewedAts(['ag-1'], 'acc-1')
+      assert.equal(reloaded.get('ag-1'), 9000)
+      assert.equal(sqlLog.length, 1)
+    } finally {
+      setSqliteObserver(null)
+    }
+  } finally {
+    store.close()
   }
 })

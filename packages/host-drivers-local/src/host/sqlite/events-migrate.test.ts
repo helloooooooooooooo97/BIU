@@ -16,6 +16,7 @@ test('empty events database fast path sets user_version and covering indexes', (
     }>
   ).map((row) => row.name)
   assert.equal(names.includes('events'), true)
+  assert.equal(names.includes('prompt_blobs'), true)
   const cols = (db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).map((row) => row.name)
   assert.equal(cols.includes('agent_id'), true)
   assert.equal(cols.includes('session_id'), false)
@@ -87,11 +88,15 @@ test('events v2 -> v3 renames session_id to agent_id, swaps indexes, and rewrite
   )
 
   migrateEvents(db)
-  assert.equal(getSchemaVersion(db), 3)
+  assert.equal(getSchemaVersion(db), LATEST_EVENTS_SCHEMA)
 
   const v3Cols = (db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).map((r) => r.name)
   assert.equal(v3Cols.includes('agent_id'), true)
   assert.equal(v3Cols.includes('session_id'), false)
+  const tables = (
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>
+  ).map((r) => r.name)
+  assert.equal(tables.includes('prompt_blobs'), true)
 
   const indexes = (db.prepare('PRAGMA index_list(events)').all() as Array<{ name: string }>).map((r) => r.name)
   assert.equal(indexes.includes('events_agent_seq'), true)
@@ -117,8 +122,25 @@ test('events v2 -> v3 renames session_id to agent_id, swaps indexes, and rewrite
   const ev2 = JSON.parse(rows[2]!.event_json) as { text: string }
   assert.equal(ev2.text, '{"sessionId":"do-not-touch"}')
 
-  // Idempotent re-run at v3
+  // Idempotent re-run at latest schema
   migrateEvents(db)
+  assert.equal(getSchemaVersion(db), LATEST_EVENTS_SCHEMA)
+  db.close()
+})
+
+test('events v3 -> v4 creates prompt_blobs content-addressed table', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'events-v3-v4-'))
+  const db = openSqlite(join(dir, 'events.sqlite'), { foreignKeys: false })
+  migrateEvents(db, { target: 3 })
   assert.equal(getSchemaVersion(db), 3)
+  const before = (
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'prompt_blobs'`).all() as Array<{ name: string }>
+  )
+  assert.equal(before.length, 0)
+
+  migrateEvents(db)
+  assert.equal(getSchemaVersion(db), 4)
+  const cols = (db.prepare('PRAGMA table_info(prompt_blobs)').all() as Array<{ name: string }>).map((r) => r.name)
+  assert.deepEqual(cols, ['sha256', 'content'])
   db.close()
 })

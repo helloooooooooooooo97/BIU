@@ -20,8 +20,11 @@ import {
   workspaceEventsSqlitePath,
 } from '@biu/host-storage/data-dir'
 import {
+  DEFAULT_MAX_WORKSPACE_SHARDS_CLOUD,
+  DEFAULT_MAX_WORKSPACE_SHARDS_DESKTOP,
   WorkspaceShardLruCache,
   deleteWorkspaceShardForBase,
+  maxOpenWorkspaceShards,
   openWorkspaceBiuForBase,
   resetWorkspaceShardSeedCache,
   safeWorkspaceDirName,
@@ -465,6 +468,65 @@ test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables
       }
     } finally {
       legacyDb.close()
+    }
+  })
+})
+
+test('maxOpenWorkspaceShards defaults to 32 (desktop) / 128 (cloud) and WorkspaceShardLruCache evicts idle shards with WAL TRUNCATE', async () => {
+  const prevPoolMax = process.env.BIU_SQLITE_POOL_MAX
+  const prevOnline = process.env.BIU_ONLINE
+  const prevMode = process.env.BIU_DEPLOYMENT_MODE
+  delete process.env.BIU_SQLITE_POOL_MAX
+  delete process.env.BIU_ONLINE
+  delete process.env.BIU_DEPLOYMENT_MODE
+  try {
+    assert.equal(DEFAULT_MAX_WORKSPACE_SHARDS_DESKTOP, 32)
+    assert.equal(DEFAULT_MAX_WORKSPACE_SHARDS_CLOUD, 128)
+    assert.equal(maxOpenWorkspaceShards(), 32)
+    process.env.BIU_ONLINE = '1'
+    assert.equal(maxOpenWorkspaceShards(), 128)
+    process.env.BIU_SQLITE_POOL_MAX = '64'
+    assert.equal(maxOpenWorkspaceShards(), 64)
+  } finally {
+    if (prevPoolMax === undefined) delete process.env.BIU_SQLITE_POOL_MAX
+    else process.env.BIU_SQLITE_POOL_MAX = prevPoolMax
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevMode === undefined) delete process.env.BIU_DEPLOYMENT_MODE
+    else process.env.BIU_DEPLOYMENT_MODE = prevMode
+  }
+
+  await withTempHome(async (root) => {
+    const basePath = biuSqlitePath(root)
+    const evicted: string[] = []
+    const cache = new WorkspaceShardLruCache<import('node:sqlite').DatabaseSync>(
+      (db, key) => {
+        evicted.push(key)
+        db.close()
+      },
+      () => 32,
+      { idleTtlMs: 10 * 60 * 1000, sweepIntervalMs: 60_000 },
+    )
+    try {
+      const t0 = 1_000_000
+      const shardA = cache.getOrCreate('ws-idle-a', () => openWorkspaceBiuForBase(basePath, 'ws-idle-a'), t0)
+      const shardB = cache.getOrCreate('ws-active-b', () => openWorkspaceBiuForBase(basePath, 'ws-active-b'), t0)
+      shardA
+        .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('p1', 'Idle Page', null, '[]', '', t0, t0)
+      shardB
+        .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('p2', 'Active Page', null, '[]', '', t0, t0)
+
+      // Touch shardB at t0 + 9m so only shardA exceeds 10m idle TTL at t0 + 11m
+      cache.get('ws-active-b', t0 + 9 * 60 * 1000)
+      const count = cache.evictIdle(t0 + 11 * 60 * 1000)
+      assert.equal(count, 1)
+      assert.deepEqual(evicted, ['ws-idle-a'])
+      assert.equal(cache.size, 1)
+      assert.equal(sharedWorkspaceShardCount(), 1)
+    } finally {
+      cache.dispose()
     }
   })
 })

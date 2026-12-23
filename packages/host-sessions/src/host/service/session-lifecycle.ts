@@ -3,6 +3,7 @@ import {
   currentAgentId,
   currentAgentTokenContext,
   currentPromptLocale,
+  currentRequestWorkspaceId,
   normalizePromptLocale,
   runWithAgent,
 } from '@biu/host-runtime/data-paths'
@@ -31,13 +32,22 @@ import { queryAgentsListPageAsync } from '../sessions-collection.ts'
 import { forkSessionTitle } from './context-budget.ts'
 import type { SessionEventPipeline } from './event-pipeline.ts'
 import {
+  WINDOW_MAX_EVENTS,
   cloneSummary,
   estimateRecordBytes,
+  getRecordSummaryScope,
+  getRecordWindowState,
+  getRecordWorkspaceId,
+  isRecordCompactedInRam,
+  isTruncatedToolDetail,
   markForceReplace,
   resolveCloudProject,
   resolveHostProject,
+  setRecordWorkspaceCache,
   type SessionConfigPatch,
   type SessionEventsSlice,
+  type SessionMeta,
+  type SessionTailResult,
 } from './record-helpers.ts'
 import type { SessionCacheStore } from './session-cache.ts'
 import type { SessionVisibilityController } from './workspace-visibility.ts'
@@ -57,13 +67,41 @@ export class SessionLifecycleController {
     private readonly deps: SessionLifecycleDeps,
   ) {}
 
+  private async resolveAndCacheRecordScope(record: SessionRecord): Promise<string> {
+    const reqWs = currentRequestWorkspaceId().trim()
+    const cachedScope = getRecordSummaryScope(record)
+    const cachedWs = getRecordWorkspaceId(record)
+    if (cachedScope !== undefined && (!reqWs || cachedWs === reqWs)) {
+      return cachedScope
+    }
+    const scope = await this.deps.visibility.summaryCacheScopeKeyAsync()
+    const wsId = reqWs || (scope.split('\0')[0] ?? '')
+    setRecordWorkspaceCache(record, wsId, scope)
+    return scope
+  }
+
+  private buildSummaryWithWindowState(record: SessionRecord, updatedAt?: number): SessionSummary {
+    const summary = recordToSessionSummary(record, updatedAt)
+    const ws = getRecordWindowState(record)
+    if (ws) {
+      summary.eventCount = ws.trimmedHeadCount + record.events.length
+      if (ws.lastMessageAt > (summary.lastMessageAt ?? 0)) {
+        summary.lastMessageAt = ws.lastMessageAt
+      }
+    }
+    return summary
+  }
+
   async persist(record: SessionRecord): Promise<void> {
+    const scope = await this.resolveAndCacheRecordScope(record)
     this.deps.cacheStore.set(record.id, record)
     await this.deps.eventPipeline.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    const scope = await this.deps.visibility.summaryCacheScopeKeyAsync()
-    this.deps.cacheStore.setSummary(record.id, recordToSessionSummary(record, updatedAt), scope)
+    this.deps.cacheStore.setSummary(record.id, this.buildSummaryWithWindowState(record, updatedAt), scope)
+    if (this.deps.cacheStore.isPinned(record.id) || record.events.length > WINDOW_MAX_EVENTS) {
+      this.deps.cacheStore.compactWindow(record.id)
+    }
     this.deps.eventPipeline.publishDistributedInvalidation(record.id)
   }
 
@@ -177,11 +215,35 @@ export class SessionLifecycleController {
   }
 
   async get(id: string): Promise<SessionRecord | undefined> {
+    if (this.deps.eventPipeline.hasPendingWrites(id)) {
+      await this.deps.eventPipeline.flushNow(id)
+    }
     const hit = this.deps.cacheStore.peek(id)
-    if (hit) {
+    if (hit && !isRecordCompactedInRam(hit)) {
       this.deps.cacheStore.recordHit()
       this.deps.cacheStore.set(id, hit)
       return hit
+    }
+    if (hit && isRecordCompactedInRam(hit)) {
+      // Transparently hydrate full history from SQLite when full record is explicitly requested.
+      const loaded = await this.ctx.sessionStore.load(id)
+      if (!loaded) return hit
+      const trailingTransient = hit.events.filter((ev) => ev.seq < 0)
+      if (trailingTransient.length > 0) {
+        loaded.events.push(...trailingTransient)
+      }
+      const cachedScope = getRecordSummaryScope(hit)
+      const cachedWs = getRecordWorkspaceId(hit)
+      if (cachedScope !== undefined && cachedWs !== undefined) {
+        setRecordWorkspaceCache(loaded, cachedWs, cachedScope)
+      }
+      loaded.mascot =
+        loaded.mascot && isSessionMascot(loaded.mascot)
+          ? ensureSessionMascot(loaded.id, loaded.mascot)
+          : mascotFromSessionId(loaded.id)
+      this.deps.cacheStore.recordHit()
+      this.deps.cacheStore.set(id, loaded, estimateRecordBytes(loaded))
+      return loaded
     }
     this.deps.cacheStore.recordMiss()
     const loaded = await this.ctx.sessionStore.load(id)
@@ -190,10 +252,137 @@ export class SessionLifecycleController {
       loaded.mascot && isSessionMascot(loaded.mascot)
         ? ensureSessionMascot(loaded.id, loaded.mascot)
         : mascotFromSessionId(loaded.id)
+    await this.resolveAndCacheRecordScope(loaded)
     const healed = await this.deps.healOpenTurnsOnLoad(loaded)
     this.deps.cacheStore.set(id, healed)
     await this.deps.visibility.attachSessionAsync(id)
     return healed
+  }
+
+  /** Lightweight metadata-only read (`agents` row / summary cache; zero `events` table reads). */
+  async getMeta(id: string): Promise<SessionMeta | undefined> {
+    const hit = this.deps.cacheStore.peek(id)
+    if (hit) {
+      const summary = this.buildSummaryWithWindowState(hit)
+      return {
+        id: hit.id,
+        version: hit.version,
+        eventCount: summary.eventCount,
+        updatedAt: summary.updatedAt,
+        ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+        ...(summary.title ? { title: summary.title } : {}),
+        ...(hit.project ? { project: { ...hit.project } } : {}),
+        ...(hit.mascot ? { mascot: { ...hit.mascot } } : {}),
+        ...(hit.config ? { config: { ...hit.config } } : {}),
+      }
+    }
+    const scope = await this.deps.visibility.summaryCacheScopeKeyAsync()
+    const cachedSummary = this.deps.cacheStore.getSummary(id, scope)
+    if (cachedSummary) {
+      const clean = cloneSummary(cachedSummary)
+      return {
+        id: clean.id,
+        version: clean.version,
+        eventCount: clean.eventCount,
+        updatedAt: clean.updatedAt,
+        ...(clean.lastMessageAt ? { lastMessageAt: clean.lastMessageAt } : {}),
+        ...(clean.title ? { title: clean.title } : {}),
+        ...(clean.project ? { project: clean.project } : {}),
+        ...(clean.mascot ? { mascot: clean.mascot } : {}),
+        ...(clean.config ? { config: clean.config } : {}),
+      }
+    }
+    const store = this.ctx.sessionStore as { loadMeta?: (id: string) => Promise<SessionMeta | undefined> }
+    if (typeof store.loadMeta === 'function') {
+      return store.loadMeta(id)
+    }
+    const summary = await this.peekSummaryAsync(id)
+    if (!summary) return undefined
+    return {
+      id: summary.id,
+      version: summary.version,
+      eventCount: summary.eventCount,
+      updatedAt: summary.updatedAt,
+      ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+      ...(summary.title ? { title: summary.title } : {}),
+      ...(summary.project ? { project: summary.project } : {}),
+      ...(summary.mascot ? { mascot: summary.mascot } : {}),
+      ...(summary.config ? { config: summary.config } : {}),
+    }
+  }
+
+  /** Lightweight sliding tail read (`limit` most recent events without hydrating full history). */
+  async getTail(id: string, limit = WINDOW_MAX_EVENTS): Promise<SessionTailResult | undefined> {
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || WINDOW_MAX_EVENTS)))
+    if (this.deps.eventPipeline.hasPendingWrites(id)) {
+      await this.deps.eventPipeline.flushNow(id)
+    }
+    const hit = this.deps.cacheStore.peek(id)
+    if (hit) {
+      const ws = getRecordWindowState(hit)
+      const trimmedHead = ws?.trimmedHeadCount ?? 0
+      const canServeFromRam = trimmedHead === 0 || hit.events.length >= safeLimit
+      if (canServeFromRam) {
+        const start = Math.max(0, hit.events.length - safeLimit)
+        const slice = hit.events.slice(start)
+        const hasTruncated = slice.some(
+          (ev) => ev.type === 'tool/result' && isTruncatedToolDetail(ev.detail),
+        )
+        if (!hasTruncated) {
+          this.deps.cacheStore.recordHit()
+          const summary = this.buildSummaryWithWindowState(hit)
+          const totalEvents = trimmedHead + hit.events.length
+          const latestSeq = hit.events.reduce((max, ev) => (ev.seq >= 0 && ev.seq > max ? ev.seq : max), -1)
+          return {
+            meta: {
+              id: hit.id,
+              version: hit.version,
+              eventCount: totalEvents,
+              updatedAt: summary.updatedAt,
+              ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+              ...(summary.title ? { title: summary.title } : {}),
+              ...(hit.project ? { project: { ...hit.project } } : {}),
+              ...(hit.mascot ? { mascot: { ...hit.mascot } } : {}),
+              ...(hit.config ? { config: { ...hit.config } } : {}),
+            },
+            events: slice,
+            totalEvents,
+            latestSeq,
+            hasMore: trimmedHead > 0 || start > 0,
+          }
+        }
+      }
+    }
+    const store = this.ctx.sessionStore as {
+      loadTail?: (id: string, limit?: number) => Promise<SessionTailResult | undefined>
+    }
+    if (typeof store.loadTail === 'function') {
+      if (!hit) this.deps.cacheStore.recordMiss()
+      return store.loadTail(id, safeLimit)
+    }
+    const loaded = await this.get(id)
+    if (!loaded) return undefined
+    const summary = this.buildSummaryWithWindowState(loaded)
+    const start = Math.max(0, loaded.events.length - safeLimit)
+    const slice = loaded.events.slice(start)
+    const latestSeq = loaded.events.reduce((max, ev) => (ev.seq >= 0 && ev.seq > max ? ev.seq : max), -1)
+    return {
+      meta: {
+        id: loaded.id,
+        version: loaded.version,
+        eventCount: loaded.events.length,
+        updatedAt: summary.updatedAt,
+        ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+        ...(summary.title ? { title: summary.title } : {}),
+        ...(loaded.project ? { project: { ...loaded.project } } : {}),
+        ...(loaded.mascot ? { mascot: { ...loaded.mascot } } : {}),
+        ...(loaded.config ? { config: { ...loaded.config } } : {}),
+      },
+      events: slice,
+      totalEvents: loaded.events.length,
+      latestSeq,
+      hasMore: start > 0,
+    }
   }
 
   async require(id: string): Promise<SessionRecord> {
@@ -202,12 +391,30 @@ export class SessionLifecycleController {
     return record
   }
 
-  /** 精确读取单条历史事件：命中缓存走内存，未命中直接按索引查单行 SQLite，避免全量解析整条会话。 */
+  /** 精确读取单条历史事件：命中缓存走内存，未命中或已在 RAM 截断则按索引查单行 SQLite，避免全量解析整条会话。 */
   async getEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
+    if (this.deps.eventPipeline.hasPendingWrites(id)) {
+      await this.deps.eventPipeline.flushNow(id)
+    }
     const hit = this.deps.cacheStore.peek(id)
     if (hit) {
-      this.deps.cacheStore.recordHit()
-      return hit.events.find((event) => event.seq === seq)
+      const found = hit.events.find((event) => event.seq === seq)
+      if (found && !(found.type === 'tool/result' && isTruncatedToolDetail(found.detail))) {
+        this.deps.cacheStore.recordHit()
+        return found
+      }
+      // If event is absent only because of sliding window trim, or its detail was truncated in RAM, hydrate single row from SQLite.
+      const ws = getRecordWindowState(hit)
+      const needsHydrate =
+        (found !== undefined && found.type === 'tool/result' && isTruncatedToolDetail(found.detail)) ||
+        (found === undefined && Boolean(ws && ws.trimmedHeadCount > 0 && seq < ws.windowStartSeq))
+      if (!needsHydrate) {
+        this.deps.cacheStore.recordHit()
+        return undefined
+      }
+      if (typeof this.ctx.sessionStore.loadEvent === 'function') {
+        return this.ctx.sessionStore.loadEvent(id, seq)
+      }
     }
     if (typeof this.ctx.sessionStore.loadEvent === 'function') {
       this.deps.cacheStore.recordMiss()
@@ -219,23 +426,44 @@ export class SessionLifecycleController {
 
   /**
    * 增量拉取 `seq > afterSeq` 的事件切片 + 轻量元信息（不加载全部 100 轮历史）。
-   * 命中内存缓存直接从尾部切片；未命中优先走 SQLite `(agent_id, seq)` 索引范围扫描。
+   * 命中内存缓存直接从尾部切片；未命中或跨越滑动窗口头端时优先走 SQLite `(agent_id, seq)` 索引范围扫描。
    */
   async getEventsAfter(id: string, afterSeq: number): Promise<SessionEventsSlice | undefined> {
+    if (this.deps.eventPipeline.hasPendingWrites(id)) {
+      await this.deps.eventPipeline.flushNow(id)
+    }
     const hit = this.deps.cacheStore.peek(id)
     if (hit) {
-      this.deps.cacheStore.recordHit()
-      const { events, ...meta } = hit
-      const filtered: SessionEvent[] = []
-      let latestSeq = -1
-      for (let i = events.length - 1; i >= 0; i -= 1) {
-        const ev = events[i]!
-        if (ev.seq >= 0 && ev.seq > latestSeq) latestSeq = ev.seq
-        if (ev.seq > afterSeq) filtered.push(ev)
-        else if (ev.seq >= 0 && ev.seq <= afterSeq) break
+      const ws = getRecordWindowState(hit)
+      const trimmedHead = ws?.trimmedHeadCount ?? 0
+      const spansTrimmed = trimmedHead > 0 && afterSeq < (ws?.windowStartSeq ?? 0) - 1
+      if (!spansTrimmed) {
+        const { events, ...meta } = hit
+        const filtered: SessionEvent[] = []
+        let latestSeq = -1
+        let hasTruncated = false
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          const ev = events[i]!
+          if (ev.seq >= 0 && ev.seq > latestSeq) latestSeq = ev.seq
+          if (ev.seq > afterSeq) {
+            if (ev.type === 'tool/result' && isTruncatedToolDetail(ev.detail)) {
+              hasTruncated = true
+              break
+            }
+            filtered.push(ev)
+          } else if (ev.seq >= 0 && ev.seq <= afterSeq) {
+            break
+          }
+        }
+        if (!hasTruncated) {
+          this.deps.cacheStore.recordHit()
+          filtered.reverse()
+          return { meta, events: filtered, totalEvents: trimmedHead + events.length, latestSeq }
+        }
       }
-      filtered.reverse()
-      return { meta, events: filtered, totalEvents: events.length, latestSeq }
+      if (typeof this.ctx.sessionStore.loadEventsAfter === 'function') {
+        return this.ctx.sessionStore.loadEventsAfter(id, afterSeq)
+      }
     }
     if (typeof this.ctx.sessionStore.loadEventsAfter === 'function') {
       this.deps.cacheStore.recordMiss()
@@ -253,11 +481,11 @@ export class SessionLifecycleController {
   async replace(record: SessionRecord): Promise<SessionRecord> {
     this.deps.eventPipeline.clearPersistTimer(record.id)
     markForceReplace(record)
+    const scope = await this.resolveAndCacheRecordScope(record)
     this.deps.cacheStore.set(record.id, record, estimateRecordBytes(record))
     await this.deps.eventPipeline.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    const scope = await this.deps.visibility.summaryCacheScopeKeyAsync()
     this.deps.cacheStore.setSummary(record.id, recordToSessionSummary(record, updatedAt), scope)
     await this.deps.visibility.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
