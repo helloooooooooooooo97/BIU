@@ -42,21 +42,28 @@ export interface SessionSpawnTreeNode {
   depth: number
   /** Capped visual indentation depth (0..MAX_SPAWN_VISUAL_DEPTH). */
   visualDepth: number
-  /** Visible direct spawned children. */
+  /** Visible direct spawned children in the same container/worktree. */
   children: SessionSpawnTreeNode[]
-  /** Total visible descendants across all nested levels. */
+  /** Visible linked race groups spawned by this agent. */
+  races?: SessionRaceGroup[]
+  /** Visible linked worktree groups (regular, pipeline, or loop) spawned by this agent. */
+  worktrees?: SessionWorktreeGroup[]
+  /** Total visible descendants across all nested levels (direct children + spawned races/worktrees). */
   descendantCount: number
-  /** Latest activity timestamp across this node and its descendants. */
+  /** Latest activity timestamp across this node and its descendants (including spawned races/worktrees). */
   subtreeUpdatedAt: number
-  /** Concise worktree/branch badge when this child runs in a different linked worktree than its parent. */
-  worktreeBadge?: string
-  /** Full tooltip text for worktreeBadge. */
-  worktreeTooltip?: string
 }
 
 export interface FlattenedSpawnTreeRow {
   node: SessionSpawnTreeNode
   collapsed: boolean
+}
+
+export interface BuildSessionSpawnTreeOptions {
+  sortMode?: 'updated' | 'preserve'
+  maxVisualDepth?: number
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>
 }
 
 /**
@@ -144,18 +151,106 @@ function resolveAcyclicSpawnParents(sessions: readonly SessionListItem[]): Map<s
   return parentOf
 }
 
+function countWorktreeSubtreeSessions(
+  wt: SessionWorktreeGroup,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  visitedWorktrees?: Set<string>,
+): number {
+  const seen = visitedWorktrees ?? new Set<string>()
+  if (seen.has(wt.key)) return 0
+  seen.add(wt.key)
+  let total = countWorktreeGroupSessions(wt)
+  if (spawnedWorktreesByParent || spawnedRacesByParent) {
+    for (const s of wt.sessions) {
+      const childWts = spawnedWorktreesByParent?.[s.id]
+      if (childWts) {
+        for (const childWt of childWts) {
+          total += countWorktreeSubtreeSessions(childWt, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+        }
+      }
+      const childRaces = spawnedRacesByParent?.[s.id]
+      if (childRaces) {
+        for (const childRace of childRaces) {
+          total += countRaceSubtreeSessions(childRace, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+        }
+      }
+    }
+  }
+  return total
+}
+
+function countRaceSubtreeSessions(
+  race: SessionRaceGroup,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  visitedWorktrees?: Set<string>,
+): number {
+  const seen = visitedWorktrees ?? new Set<string>()
+  let total = 0
+  for (const wt of race.worktrees) {
+    total += countWorktreeSubtreeSessions(wt, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+  }
+  return total
+}
+
+function maxWorktreeSubtreeUpdatedAt(
+  wt: SessionWorktreeGroup,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  visitedWorktrees?: Set<string>,
+): number {
+  const seen = visitedWorktrees ?? new Set<string>()
+  if (seen.has(wt.key)) return 0
+  seen.add(wt.key)
+  let best = wt.updatedAt
+  if (spawnedWorktreesByParent || spawnedRacesByParent) {
+    for (const s of wt.sessions) {
+      const childWts = spawnedWorktreesByParent?.[s.id]
+      if (childWts) {
+        for (const childWt of childWts) {
+          const ts = maxWorktreeSubtreeUpdatedAt(childWt, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+          if (ts > best) best = ts
+        }
+      }
+      const childRaces = spawnedRacesByParent?.[s.id]
+      if (childRaces) {
+        for (const childRace of childRaces) {
+          const ts = maxRaceSubtreeUpdatedAt(childRace, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+          if (ts > best) best = ts
+        }
+      }
+    }
+  }
+  return best
+}
+
+function maxRaceSubtreeUpdatedAt(
+  race: SessionRaceGroup,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  visitedWorktrees?: Set<string>,
+): number {
+  const seen = visitedWorktrees ?? new Set<string>()
+  let best = race.updatedAt
+  for (const wt of race.worktrees) {
+    const ts = maxWorktreeSubtreeUpdatedAt(wt, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+    if (ts > best) best = ts
+  }
+  return best
+}
+
 /**
  * 将同作用域内的可见会话构建为按派生归属嵌套的森林：
- * - 父代理存在时，子代理挂在其下方缩进；
+ * - 父代理存在时，同目录子代理直接挂在其下方缩进；
+ * - 若父代理名下挂载了独立 linked worktree / 赛马组（`spawnedWorktreesByParent` / `spawnedRacesByParent`），
+ *   保留完整的 worktree/race 分组对象挂在该节点下方（不合并为行内胶囊）；
  * - 父代理缺失或被筛选隐藏时，子代理自动退化为顶层节点；
- * - 防环路保护、视觉深度上限 (`MAX_SPAWN_VISUAL_DEPTH`)、跨 worktree 分支标注。
+ * - 防环路保护、视觉深度上限 (`MAX_SPAWN_VISUAL_DEPTH`)。
  */
 export function buildSessionSpawnTree(
   sessions: readonly SessionListItem[],
-  opts?: {
-    sortMode?: 'updated' | 'preserve'
-    maxVisualDepth?: number
-  },
+  opts?: BuildSessionSpawnTreeOptions,
 ): SessionSpawnTreeNode[] {
   if (!sessions.length) return []
   const maxVisualDepth =
@@ -163,6 +258,8 @@ export function buildSessionSpawnTree(
       ? Math.floor(opts.maxVisualDepth)
       : MAX_SPAWN_VISUAL_DEPTH
   const sortMode = opts?.sortMode ?? 'updated'
+  const spawnedWorktreesByParent = opts?.spawnedWorktreesByParent
+  const spawnedRacesByParent = opts?.spawnedRacesByParent
 
   const parentOf = resolveAcyclicSpawnParents(sessions)
   const childrenByParent = new Map<string, SessionListItem[]>()
@@ -188,17 +285,14 @@ export function buildSessionSpawnTree(
     return b.subtreeUpdatedAt - a.subtreeUpdatedAt || a.session.id.localeCompare(b.session.id)
   }
 
-  const buildNode = (
-    session: SessionListItem,
-    depth: number,
-    parentMeta: ResolvedSessionWorktreeMeta | null,
-  ): SessionSpawnTreeNode => {
-    const selfMeta = resolveSessionWorktreeMeta(session.project)
+  const buildNode = (session: SessionListItem, depth: number): SessionSpawnTreeNode => {
     const rawChildren = childrenByParent.get(session.id) ?? []
-    const children = rawChildren.map((child) => buildNode(child, depth + 1, selfMeta))
+    const children = rawChildren.map((child) => buildNode(child, depth + 1))
     if (sortMode === 'updated' && children.length > 1) {
       children.sort(compareNodes)
     }
+    const attachedRaces = spawnedRacesByParent?.[session.id]
+    const attachedWorktrees = spawnedWorktreesByParent?.[session.id]
     let descendantCount = 0
     let subtreeUpdatedAt = sessionActivityAt(session)
     for (const child of children) {
@@ -207,28 +301,33 @@ export function buildSessionSpawnTree(
         subtreeUpdatedAt = child.subtreeUpdatedAt
       }
     }
-    let worktreeBadge: string | undefined
-    let worktreeTooltip: string | undefined
-    if (depth > 0 && selfMeta?.isWorktree && selfMeta.worktreePath !== parentMeta?.worktreePath) {
-      worktreeBadge = selfMeta.worktreeLabel || selfMeta.worktreeName || folderNameFromPath(selfMeta.worktreePath)
-      worktreeTooltip =
-        selfMeta.branch && selfMeta.worktreeName && selfMeta.branch !== selfMeta.worktreeName
-          ? `${selfMeta.branch} (${selfMeta.worktreeName}) · ${selfMeta.worktreePath}`
-          : `${worktreeBadge} · ${selfMeta.worktreePath}`
+    if (attachedRaces?.length) {
+      for (const race of attachedRaces) {
+        descendantCount += countRaceSubtreeSessions(race, spawnedWorktreesByParent, spawnedRacesByParent)
+        const ts = maxRaceSubtreeUpdatedAt(race, spawnedWorktreesByParent, spawnedRacesByParent)
+        if (ts > subtreeUpdatedAt) subtreeUpdatedAt = ts
+      }
+    }
+    if (attachedWorktrees?.length) {
+      for (const wt of attachedWorktrees) {
+        descendantCount += countWorktreeSubtreeSessions(wt, spawnedWorktreesByParent, spawnedRacesByParent)
+        const ts = maxWorktreeSubtreeUpdatedAt(wt, spawnedWorktreesByParent, spawnedRacesByParent)
+        if (ts > subtreeUpdatedAt) subtreeUpdatedAt = ts
+      }
     }
     return {
       session,
       depth,
       visualDepth: Math.min(maxVisualDepth, depth),
       children,
+      ...(attachedRaces?.length ? { races: attachedRaces } : {}),
+      ...(attachedWorktrees?.length ? { worktrees: attachedWorktrees } : {}),
       descendantCount,
       subtreeUpdatedAt,
-      ...(worktreeBadge ? { worktreeBadge } : {}),
-      ...(worktreeTooltip ? { worktreeTooltip } : {}),
     }
   }
 
-  const tree = roots.map((root) => buildNode(root, 0, null))
+  const tree = roots.map((root) => buildNode(root, 0))
   if (sortMode === 'updated' && tree.length > 1) {
     tree.sort(compareNodes)
   }
@@ -242,7 +341,9 @@ export function flattenSessionSpawnTree(
   const out: FlattenedSpawnTreeRow[] = []
   const visit = (list: readonly SessionSpawnTreeNode[]) => {
     for (const node of list) {
-      const isCollapsed = node.children.length > 0 && Boolean(collapsed?.[spawnGroupKey(node.session.id)])
+      const hasSubtree =
+        node.children.length > 0 || Boolean(node.races?.length) || Boolean(node.worktrees?.length)
+      const isCollapsed = hasSubtree && Boolean(collapsed?.[spawnGroupKey(node.session.id)])
       out.push({ node, collapsed: isCollapsed })
       if (node.children.length > 0 && !isCollapsed) {
         visit(node.children)
@@ -272,16 +373,290 @@ export function collectSpawnAncestorIds(
   return dfs(nodes) ? path : []
 }
 
-export function collectSpawnDescendantSessions(node: SessionSpawnTreeNode): SessionListItem[] {
-  const out: SessionListItem[] = []
-  const visit = (children: readonly SessionSpawnTreeNode[]) => {
-    for (const child of children) {
-      out.push(child.session)
-      if (child.children.length > 0) visit(child.children)
+function collectAllWorktreeSessions(
+  wt: SessionWorktreeGroup,
+  out: SessionListItem[],
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  visited?: Set<string>,
+) {
+  const seen = visited ?? new Set<string>()
+  if (seen.has(wt.key)) return
+  seen.add(wt.key)
+  for (const s of wt.sessions) {
+    out.push(s)
+    const childRaces = spawnedRacesByParent?.[s.id]
+    if (childRaces) {
+      for (const r of childRaces) {
+        for (const rwt of r.worktrees) {
+          collectAllWorktreeSessions(rwt, out, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+        }
+      }
+    }
+    const childWts = spawnedWorktreesByParent?.[s.id]
+    if (childWts) {
+      for (const cwt of childWts) {
+        collectAllWorktreeSessions(cwt, out, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+      }
     }
   }
-  visit(node.children)
+  if (wt.pipeline) {
+    for (const step of wt.pipeline.steps) out.push(step.session)
+  }
+  if (wt.pipelineLoop) {
+    for (const iter of wt.pipelineLoop.iterations) {
+      for (const step of iter.steps) out.push(step.session)
+    }
+  }
+}
+
+export function collectSpawnDescendantSessions(
+  node: SessionSpawnTreeNode,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+): SessionListItem[] {
+  const out: SessionListItem[] = []
+  const seenWts = new Set<string>()
+  const visit = (n: SessionSpawnTreeNode) => {
+    for (const child of n.children) {
+      out.push(child.session)
+      visit(child)
+    }
+    if (n.races) {
+      for (const race of n.races) {
+        for (const wt of race.worktrees) {
+          collectAllWorktreeSessions(wt, out, spawnedWorktreesByParent, spawnedRacesByParent, seenWts)
+        }
+      }
+    }
+    if (n.worktrees) {
+      for (const wt of n.worktrees) {
+        collectAllWorktreeSessions(wt, out, spawnedWorktreesByParent, spawnedRacesByParent, seenWts)
+      }
+    }
+  }
+  visit(node)
   return out
+}
+
+export function aggregateSpawnNodeDescendantsStatus(
+  node: SessionSpawnTreeNode,
+  agentStates?: Readonly<Record<string, AgentActivityState>>,
+  statusSnapshots?: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+): AgentActivityState {
+  if (!agentStates) return 'idle'
+  let best: AgentActivityState = 'idle'
+  let bestRank = 0
+  const consider = (st: AgentActivityState) => {
+    const rank = RACE_STATUS_PRIORITY[st] ?? 0
+    if (rank > bestRank) {
+      best = st
+      bestRank = rank
+    }
+  }
+  const seenWts = new Set<string>()
+  const visitWorktree = (wt: SessionWorktreeGroup) => {
+    if (seenWts.has(wt.key) || bestRank === 4) return
+    seenWts.add(wt.key)
+    consider(aggregateSessionsStatus(wt.sessions, agentStates))
+    if (bestRank === 4) return
+    if (wt.pipeline) {
+      consider(summarizePipelineProgress(wt.pipeline, agentStates, statusSnapshots).status)
+      if (bestRank === 4) return
+    }
+    if (wt.pipelineLoop) {
+      consider(summarizePipelineLoopProgress(wt.pipelineLoop, agentStates, statusSnapshots).status)
+      if (bestRank === 4) return
+    }
+    for (const s of wt.sessions) {
+      const childRaces = spawnedRacesByParent?.[s.id]
+      if (childRaces) {
+        for (const r of childRaces) {
+          for (const rwt of r.worktrees) visitWorktree(rwt)
+        }
+      }
+      const childWts = spawnedWorktreesByParent?.[s.id]
+      if (childWts) {
+        for (const cwt of childWts) visitWorktree(cwt)
+      }
+    }
+  }
+  const visitNode = (n: SessionSpawnTreeNode) => {
+    if (bestRank === 4) return
+    for (const child of n.children) {
+      consider(agentStates[child.session.id] ?? 'idle')
+      if (bestRank === 4) return
+      visitNode(child)
+    }
+    if (n.races) {
+      for (const race of n.races) {
+        for (const wt of race.worktrees) visitWorktree(wt)
+      }
+    }
+    if (n.worktrees) {
+      for (const wt of n.worktrees) visitWorktree(wt)
+    }
+  }
+  visitNode(node)
+  return best
+}
+
+export interface SessionExpandTargetKeys {
+  expandKeys: string[]
+  iterKeys: string[]
+}
+
+/**
+ * 递归查找目标代理在侧栏分区树中的全部待展开折叠键（项目分组、派生父代理、赛马组、worktree 分支、Loop 轮次）。
+ */
+export function findSessionExpandKeys(
+  sections: readonly SidebarSection[],
+  targetId: string,
+): SessionExpandTargetKeys | null {
+  const findInWorktree = (
+    wt: SessionWorktreeGroup,
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    visited?: Set<string>,
+  ): SessionExpandTargetKeys | null => {
+    const seen = visited ?? new Set<string>()
+    if (seen.has(wt.key)) return null
+    seen.add(wt.key)
+    const inStandalone = findInSessionList(wt.sessions, spawnedWorktreesByParent, spawnedRacesByParent, seen)
+    if (inStandalone) {
+      return {
+        expandKeys: [wt.key, ...inStandalone.expandKeys],
+        iterKeys: inStandalone.iterKeys,
+      }
+    }
+    if (wt.pipeline?.steps.some((step) => step.session.id === targetId)) {
+      return { expandKeys: [wt.key], iterKeys: [] }
+    }
+    if (wt.pipelineLoop) {
+      const hitIter = wt.pipelineLoop.iterations.find((iter) =>
+        iter.steps.some((step) => step.session.id === targetId),
+      )
+      if (hitIter) {
+        return { expandKeys: [wt.key], iterKeys: [hitIter.key] }
+      }
+    }
+    return null
+  }
+
+  const findInRace = (
+    race: SessionRaceGroup,
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    visited?: Set<string>,
+  ): SessionExpandTargetKeys | null => {
+    for (const wt of race.worktrees) {
+      const hit = findInWorktree(wt, spawnedWorktreesByParent, spawnedRacesByParent, visited)
+      if (hit) {
+        return {
+          expandKeys: [race.key, ...hit.expandKeys],
+          iterKeys: hit.iterKeys,
+        }
+      }
+    }
+    return null
+  }
+
+  const findInTreeNodes = (
+    nodes: readonly SessionSpawnTreeNode[],
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    visited?: Set<string>,
+  ): SessionExpandTargetKeys | null => {
+    for (const node of nodes) {
+      if (node.session.id === targetId) {
+        return { expandKeys: [], iterKeys: [] }
+      }
+      if (node.children.length > 0) {
+        const hit = findInTreeNodes(node.children, spawnedWorktreesByParent, spawnedRacesByParent, visited)
+        if (hit) {
+          return {
+            expandKeys: [spawnGroupKey(node.session.id), ...hit.expandKeys],
+            iterKeys: hit.iterKeys,
+          }
+        }
+      }
+      if (node.races) {
+        for (const race of node.races) {
+          const hit = findInRace(race, spawnedWorktreesByParent, spawnedRacesByParent, visited)
+          if (hit) {
+            return {
+              expandKeys: [spawnGroupKey(node.session.id), ...hit.expandKeys],
+              iterKeys: hit.iterKeys,
+            }
+          }
+        }
+      }
+      if (node.worktrees) {
+        for (const wt of node.worktrees) {
+          const hit = findInWorktree(wt, spawnedWorktreesByParent, spawnedRacesByParent, visited)
+          if (hit) {
+            return {
+              expandKeys: [spawnGroupKey(node.session.id), ...hit.expandKeys],
+              iterKeys: hit.iterKeys,
+            }
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  const findInSessionList = (
+    rows: readonly SessionListItem[],
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    visited?: Set<string>,
+  ): SessionExpandTargetKeys | null => {
+    if (!rows.length) return null
+    const tree = buildSessionSpawnTree(rows, { spawnedWorktreesByParent, spawnedRacesByParent })
+    return findInTreeNodes(tree, spawnedWorktreesByParent, spawnedRacesByParent, visited)
+  }
+
+  for (const section of sections) {
+    for (const group of section.groups ?? []) {
+      const hitInSessions = findInSessionList(
+        group.sessions,
+        group.spawnedWorktreesByParent,
+        group.spawnedRacesByParent,
+      )
+      if (hitInSessions) {
+        return {
+          expandKeys: [group.key, ...hitInSessions.expandKeys],
+          iterKeys: hitInSessions.iterKeys,
+        }
+      }
+      for (const race of group.races ?? []) {
+        const hit = findInRace(race, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+        if (hit) {
+          return {
+            expandKeys: [group.key, ...hit.expandKeys],
+            iterKeys: hit.iterKeys,
+          }
+        }
+      }
+      for (const wt of group.worktrees ?? []) {
+        const hit = findInWorktree(wt, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+        if (hit) {
+          return {
+            expandKeys: [group.key, ...hit.expandKeys],
+            iterKeys: hit.iterKeys,
+          }
+        }
+      }
+    }
+    if (section.sessions?.length) {
+      const hit = findInSessionList(section.sessions)
+      if (hit) return hit
+    }
+  }
+  return null
 }
 
 export type SidebarGroupKind = 'project' | 'ungrouped'
@@ -420,10 +795,14 @@ export interface SessionSidebarGroup {
   path?: string
   /** Direct standalone sessions under this group (main-repo sessions for git repos with linked worktrees). */
   sessions: SessionListItem[]
-  /** Racing sub-groups under this repository (`repo -> race -> worktree -> agent`; omitted when none exist). */
+  /** Top-level racing sub-groups under this repository (`repo -> race -> worktree -> agent`; omitted when none exist). */
   races?: SessionRaceGroup[]
-  /** Regular (non-racing) linked git worktree sub-groups (`repo -> worktree -> agent`; omitted when none exist). */
+  /** Top-level regular/pipeline linked git worktree sub-groups (`repo -> worktree -> agent`; omitted when none exist). */
   worktrees?: SessionWorktreeGroup[]
+  /** Linked worktree sub-groups attached beneath their visible spawning parent agent (`parentAgentId -> worktrees`). */
+  spawnedWorktreesByParent?: Record<string, SessionWorktreeGroup[]>
+  /** Racing sub-groups attached beneath their visible spawning parent agent (`parentAgentId -> races`). */
+  spawnedRacesByParent?: Record<string, SessionRaceGroup[]>
   updatedAt: number
   kind: SidebarGroupKind
 }
@@ -455,9 +834,12 @@ export function countRaceGroupSessions(race: Pick<SessionRaceGroup, 'worktrees'>
   return total
 }
 
-/** 返回该分组包含的全部代理数量（含主仓代理、赛马组代理与普通/流水线 linked worktree 代理）。 */
+/** 返回该分组包含的全部代理数量（含主仓代理、顶层赛马/worktree 与挂载在父代理下的赛马/worktree）。 */
 export function countSidebarGroupSessions(
-  group: Pick<SessionSidebarGroup, 'sessions' | 'races' | 'worktrees'>,
+  group: Pick<
+    SessionSidebarGroup,
+    'sessions' | 'races' | 'worktrees' | 'spawnedRacesByParent' | 'spawnedWorktreesByParent'
+  >,
 ): number {
   let total = group.sessions.length
   if (group.races) {
@@ -466,7 +848,61 @@ export function countSidebarGroupSessions(
   if (group.worktrees) {
     for (const wt of group.worktrees) total += countWorktreeGroupSessions(wt)
   }
+  if (group.spawnedRacesByParent) {
+    for (const races of Object.values(group.spawnedRacesByParent)) {
+      for (const race of races) total += countRaceGroupSessions(race)
+    }
+  }
+  if (group.spawnedWorktreesByParent) {
+    for (const worktrees of Object.values(group.spawnedWorktreesByParent)) {
+      for (const wt of worktrees) total += countWorktreeGroupSessions(wt)
+    }
+  }
   return total
+}
+
+/** 返回整个侧栏分区包含的唯一代理数量（收藏快捷行与下方项目分组中同时存在同一代理时不重复计数）。 */
+export function countSidebarSectionSessions(section: SidebarSection): number {
+  const seen = new Set<string>()
+  const addWorktree = (wt: SessionWorktreeGroup) => {
+    for (const s of wt.sessions) seen.add(s.id)
+    if (wt.pipeline) {
+      for (const step of wt.pipeline.steps) seen.add(step.session.id)
+    }
+    if (wt.pipelineLoop) {
+      for (const iter of wt.pipelineLoop.iterations) {
+        for (const step of iter.steps) seen.add(step.session.id)
+      }
+    }
+  }
+  const addRace = (race: SessionRaceGroup) => {
+    for (const wt of race.worktrees) addWorktree(wt)
+  }
+  if (section.sessions) {
+    for (const s of section.sessions) seen.add(s.id)
+  }
+  if (section.groups) {
+    for (const group of section.groups) {
+      for (const s of group.sessions) seen.add(s.id)
+      if (group.races) {
+        for (const race of group.races) addRace(race)
+      }
+      if (group.worktrees) {
+        for (const wt of group.worktrees) addWorktree(wt)
+      }
+      if (group.spawnedRacesByParent) {
+        for (const races of Object.values(group.spawnedRacesByParent)) {
+          for (const race of races) addRace(race)
+        }
+      }
+      if (group.spawnedWorktreesByParent) {
+        for (const worktrees of Object.values(group.spawnedWorktreesByParent)) {
+          for (const wt of worktrees) addWorktree(wt)
+        }
+      }
+    }
+  }
+  return seen.size
 }
 
 export function summarizePipelineLoopProgress(
@@ -648,12 +1084,17 @@ export interface SidebarSessionFilterOptions {
   status?: string
   starred?: string
   quickFilter?: SidebarSessionQuickFilter
+  /**
+   * 为 true（默认）时，已收藏（`pinned: true`）代理免疫状态/快捷筛选；
+   * 为 false 时，所有代理（含已收藏）一律按常规状态/收藏/快捷筛选规则过滤（用于顶部已有独立收藏快捷区时的下方常规分组）。
+   */
+  preservePinned?: boolean
 }
 
 /**
  * 代理区筛选：
- * - 已置顶（`pinned: true`）的代理始终保留显示，不被状态/收藏/快捷状态筛选条件过滤隐藏；
- * - 未置顶代理按 status / starred / quickFilter 规则过滤。
+ * - 当 `preservePinned !== false` 时，已收藏（`pinned: true`）代理始终保留显示，不被状态/收藏/快捷状态筛选过滤隐藏；
+ * - 其余代理（或 `preservePinned === false` 时的全部代理）按 status / starred / quickFilter 规则过滤。
  */
 export function filterSidebarSessions(
   sessions: SessionListItem[],
@@ -663,8 +1104,9 @@ export function filterSidebarSessions(
   const status = options.status ?? 'all'
   const starred = options.starred ?? 'all'
   const quickFilter = options.quickFilter ?? 'all'
+  const preservePinned = options.preservePinned !== false
   return sessions.filter((item) => {
-    if (item.pinned) return true
+    if (preservePinned && item.pinned) return true
     const state: AgentActivityState = agentStates[item.id] ?? 'idle'
     const active = isAgentStateActive(state)
     if (status === 'nonIdle' && state === 'idle') return false
@@ -879,85 +1321,174 @@ function sortWorktreeGroup(wt: SessionWorktreeGroup): number {
   return wt.updatedAt
 }
 
-/**
- * 在同一个仓库分组内，将普通 linked worktree（非赛马、非流水线/Loop）中被同仓库父代理 spawn 的独立子代理
- * 归并到其根祖先所在容器（通常是主仓 `group.sessions` 或父代理所在 worktree），以便前端直接按父子缩进展示；
- * 被移空的 worktree 分组自动隐藏，不留空壳，且同一代理绝不重复出现。
- */
-function hoistSameRepoSpawnedWorktreeSessions(group: SessionSidebarGroup): void {
-  if (!group.worktrees?.length) return
+function listDirectWorktreeSessions(wt: SessionWorktreeGroup): SessionListItem[] {
+  const out: SessionListItem[] = []
+  if (wt.pipeline) {
+    for (const step of wt.pipeline.steps) out.push(step.session)
+  }
+  if (wt.pipelineLoop) {
+    // Prefer earliest iteration first so root spawning parent of the loop is detected deterministically
+    const sortedIters = [...wt.pipelineLoop.iterations].sort((a, b) => a.iteration - b.iteration)
+    for (const iter of sortedIters) {
+      for (const step of iter.steps) out.push(step.session)
+    }
+  }
+  for (const s of wt.sessions) out.push(s)
+  return out
+}
 
-  const eligibleSessions: SessionListItem[] = []
-  const containerOf = new Map<string, 'main' | SessionWorktreeGroup>()
+function resolveExternalSpawnParentForSessions(
+  sessions: readonly SessionListItem[],
+  internalIds: ReadonlySet<string>,
+  hostableParentIds: ReadonlySet<string>,
+): string | undefined {
+  for (const s of sessions) {
+    const pid = resolveSpawnParentId(s)
+    if (!pid || internalIds.has(pid)) continue
+    if (hostableParentIds.has(pid)) return pid
+  }
+  return undefined
+}
+
+function resolveExternalSpawnParentForWorktree(
+  wt: SessionWorktreeGroup,
+  hostableParentIds: ReadonlySet<string>,
+): string | undefined {
+  const all = listDirectWorktreeSessions(wt)
+  const internalIds = new Set(all.map((s) => s.id))
+  return resolveExternalSpawnParentForSessions(all, internalIds, hostableParentIds)
+}
+
+function resolveExternalSpawnParentForRace(
+  race: SessionRaceGroup,
+  hostableParentIds: ReadonlySet<string>,
+): string | undefined {
+  const all: SessionListItem[] = []
+  for (const wt of race.worktrees) {
+    all.push(...listDirectWorktreeSessions(wt))
+  }
+  const internalIds = new Set(all.map((s) => s.id))
+  return resolveExternalSpawnParentForSessions(all, internalIds, hostableParentIds)
+}
+
+/**
+ * 在同一个仓库分组内，保留所有 linked worktree（普通 / 流水线 / Loop）与赛马组（`race`）完整结构，
+ * 仅将由同组内可见父代理 spawn 的 worktree / race 挂载到父代理的 `spawnedWorktreesByParent` / `spawnedRacesByParent` 下，
+ * 渲染时在父代理下方多缩进一层展示完整的分支/赛马组件；
+ * 若存在跨 worktree 环路则自动保留在仓库顶层，绝不丢项、绝不重复。
+ */
+function attachSameGroupSpawnedSubgroups(group: SessionSidebarGroup): void {
+  const hasWorktrees = Boolean(group.worktrees?.length)
+  const hasRaces = Boolean(group.races?.length)
+  if (!hasWorktrees && !hasRaces) return
+
+  // Only sessions rendered via WindowedSessionList can host nested subgroups
+  const hostableParentIds = new Set<string>()
+  const containerKeyOfSession = new Map<string, string>()
 
   for (const s of group.sessions) {
-    eligibleSessions.push(s)
-    containerOf.set(s.id, 'main')
+    hostableParentIds.add(s.id)
   }
-  for (const wt of group.worktrees) {
-    if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
+  for (const wt of group.worktrees ?? []) {
     for (const s of wt.sessions) {
-      eligibleSessions.push(s)
-      containerOf.set(s.id, wt)
+      hostableParentIds.add(s.id)
+      containerKeyOfSession.set(s.id, wt.key)
     }
-  }
-  if (eligibleSessions.length < 2) return
-
-  const sortedEligible = [...eligibleSessions].sort(compareSessionRows)
-  const parentOf = resolveAcyclicSpawnParents(sortedEligible)
-  if (!parentOf.size) return
-
-  const rootContainerOf = (id: string): 'main' | SessionWorktreeGroup | undefined => {
-    let cur = id
-    const seen = new Set<string>([cur])
-    while (parentOf.has(cur)) {
-      const next = parentOf.get(cur)!
-      if (seen.has(next)) break
-      seen.add(next)
-      cur = next
+    if (wt.pipeline) {
+      for (const step of wt.pipeline.steps) containerKeyOfSession.set(step.session.id, wt.key)
     }
-    return containerOf.get(cur)
-  }
-
-  let movedAny = false
-  for (const wt of group.worktrees) {
-    if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
-    const kept: SessionListItem[] = []
-    for (const s of wt.sessions) {
-      const target = rootContainerOf(s.id)
-      if (target && target !== wt) {
-        if (target === 'main') group.sessions.push(s)
-        else target.sessions.push(s)
-        movedAny = true
-      } else {
-        kept.push(s)
+    if (wt.pipelineLoop) {
+      for (const iter of wt.pipelineLoop.iterations) {
+        for (const step of iter.steps) containerKeyOfSession.set(step.session.id, wt.key)
       }
     }
-    wt.sessions = kept
+  }
+  for (const race of group.races ?? []) {
+    for (const wt of race.worktrees) {
+      for (const s of wt.sessions) {
+        hostableParentIds.add(s.id)
+        containerKeyOfSession.set(s.id, race.key)
+      }
+      if (wt.pipeline) {
+        for (const step of wt.pipeline.steps) containerKeyOfSession.set(step.session.id, race.key)
+      }
+      if (wt.pipelineLoop) {
+        for (const iter of wt.pipelineLoop.iterations) {
+          for (const step of iter.steps) containerKeyOfSession.set(step.session.id, race.key)
+        }
+      }
+    }
   }
 
-  if (movedAny) {
-    const remainingWorktrees = group.worktrees.filter((wt) => countWorktreeGroupSessions(wt) > 0)
-    for (const wt of remainingWorktrees) {
-      if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
-      wt.sessions.sort(compareSessionRows)
-      wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  if (hostableParentIds.size === 0) return
+
+  const attachedParentOfContainer = new Map<string, string>()
+  const wouldCreateCycle = (containerKey: string, parentAgentId: string): boolean => {
+    const visited = new Set<string>([containerKey])
+    let curAgent: string | undefined = parentAgentId
+    while (curAgent) {
+      const holder = containerKeyOfSession.get(curAgent)
+      if (!holder) return false
+      if (visited.has(holder)) return true
+      visited.add(holder)
+      curAgent = attachedParentOfContainer.get(holder)
     }
-    if (remainingWorktrees.length > 0) {
-      group.worktrees = remainingWorktrees
-    } else {
-      delete group.worktrees
+    return false
+  }
+
+  const spawnedWorktreesByParent: Record<string, SessionWorktreeGroup[]> = {}
+  const spawnedRacesByParent: Record<string, SessionRaceGroup[]> = {}
+
+  if (group.races?.length) {
+    const remainingRaces: SessionRaceGroup[] = []
+    for (const race of group.races) {
+      const pid = resolveExternalSpawnParentForRace(race, hostableParentIds)
+      if (pid && !wouldCreateCycle(race.key, pid)) {
+        attachedParentOfContainer.set(race.key, pid)
+        ;(spawnedRacesByParent[pid] ??= []).push(race)
+      } else {
+        remainingRaces.push(race)
+      }
     }
+    if (remainingRaces.length > 0) group.races = remainingRaces
+    else delete group.races
+  }
+
+  if (group.worktrees?.length) {
+    const remainingWorktrees: SessionWorktreeGroup[] = []
+    for (const wt of group.worktrees) {
+      const pid = resolveExternalSpawnParentForWorktree(wt, hostableParentIds)
+      if (pid && !wouldCreateCycle(wt.key, pid)) {
+        attachedParentOfContainer.set(wt.key, pid)
+        ;(spawnedWorktreesByParent[pid] ??= []).push(wt)
+      } else {
+        remainingWorktrees.push(wt)
+      }
+    }
+    if (remainingWorktrees.length > 0) group.worktrees = remainingWorktrees
+    else delete group.worktrees
+  }
+
+  for (const list of Object.values(spawnedWorktreesByParent)) {
+    list.sort(compareWorktreeGroups)
+  }
+  for (const list of Object.values(spawnedRacesByParent)) {
+    list.sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label))
+  }
+
+  if (Object.keys(spawnedWorktreesByParent).length > 0) {
+    group.spawnedWorktreesByParent = spawnedWorktreesByParent
+  } else {
+    delete group.spawnedWorktreesByParent
+  }
+  if (Object.keys(spawnedRacesByParent).length > 0) {
+    group.spawnedRacesByParent = spawnedRacesByParent
+  } else {
+    delete group.spawnedRacesByParent
   }
 }
 
 function sortGroupSessions(group: SessionSidebarGroup) {
-  if (group.worktrees?.length) {
-    for (const wt of group.worktrees) {
-      sortWorktreeGroup(wt)
-    }
-    hoistSameRepoSpawnedWorktreeSessions(group)
-  }
   group.sessions.sort(compareSessionRows)
   let updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
   if (group.races?.length) {
@@ -975,10 +1506,12 @@ function sortGroupSessions(group: SessionSidebarGroup) {
   }
   if (group.worktrees?.length) {
     for (const wt of group.worktrees) {
-      if (wt.updatedAt > updatedAt) updatedAt = wt.updatedAt
+      const wtUpdatedAt = sortWorktreeGroup(wt)
+      if (wtUpdatedAt > updatedAt) updatedAt = wtUpdatedAt
     }
     group.worktrees.sort(compareWorktreeGroups)
   }
+  attachSameGroupSpawnedSubgroups(group)
   group.updatedAt = updatedAt
 }
 
@@ -1274,31 +1807,39 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
 
 export type SidebarSectionKind = 'pinned' | 'project'
 
-/** 代理分区：可在分组上方直接携带置顶会话行，并在下方按文件夹/时间分组。 */
+/** 代理分区：可在分组上方携带单行常驻收藏快捷区，并在下方保留完整项目/时间分组（不抽离已收藏代理）。 */
 export interface SidebarSection {
   kind: SidebarSectionKind
   label: string
-  /** 直接展示在分区标题正下方的会话行（如置顶代理，或不分组模式下的平铺列表）。 */
+  /** 直接展示在分区标题正下方的单行会话（如收藏快捷区，或不分组模式下的平铺列表）。 */
   sessions?: SessionListItem[]
-  /** 分区下的分组列表（如项目分组，不包含已在 sessions 中置顶展示的会话）。 */
+  /** 分区下的分组列表（如项目分组，照常保留已收藏代理及其派生子树）。 */
   groups?: SessionSidebarGroup[]
+}
+
+export interface BuildSidebarSectionsOptions {
+  /** 显式传入的顶部常驻收藏快捷列表（通常取自未经过状态筛选的全量 sessions，实现收藏快捷区免疫状态筛选）。 */
+  starredSessions?: SessionListItem[]
 }
 
 /**
  * 代理区：
- * - 已置顶（`pinned: true`）的代理直接提升到「代理」标题正下方（`section.sessions`），
- *   位于所有项目分组之上，且不在下方项目组里重复展示；
- * - 未置顶代理按绑定 folder path 分组（未绑定归「未分组」，无未分组会话时不展示该组）。
+ * - 已收藏（`pinned: true`）的代理在「代理」标题正下方作为常驻单行快捷区展示（`section.sessions`），位于所有项目分组之上；
+ * - 同时，所有代理（含已收藏代理）照常保留在下方 `📁 项目` 分组中，不抽离删除，保证父代理及其派生子代理/worktree 树完整无断链。
  */
-export function buildSidebarSections(sessions: SessionListItem[]): SidebarSection[] {
-  const pinnedSessions = sessions.filter((item) => Boolean(item.pinned)).sort(compareSessionRows)
-  const unpinnedSessions = sessions.filter((item) => !item.pinned)
+export function buildSidebarSections(
+  sessions: SessionListItem[],
+  opts?: BuildSidebarSectionsOptions,
+): SidebarSection[] {
+  const starredSessions = [
+    ...(opts?.starredSessions ?? sessions.filter((item) => Boolean(item.pinned))),
+  ].sort(compareSessionRows)
   return [
     {
       kind: 'project',
       label: t('groups.agentsSection', undefined, { ns: SESSION_VIEW_I18N_NS }),
-      ...(pinnedSessions.length > 0 ? { sessions: pinnedSessions } : {}),
-      groups: groupSessionsByProject(unpinnedSessions),
+      ...(starredSessions.length > 0 ? { sessions: starredSessions } : {}),
+      groups: groupSessionsByProject(sessions),
     },
   ]
 }

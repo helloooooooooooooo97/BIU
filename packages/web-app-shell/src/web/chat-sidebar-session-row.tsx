@@ -36,46 +36,6 @@ import {
 } from './chat-sidebar-helpers.ts'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
-/** Lucide `Pin` 几何轮廓 */
-export function PinGlyph({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
-    >
-      <path d="M12 17v5" />
-      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-    </svg>
-  )
-}
-
-/** Lucide `PinOff` 几何轮廓 */
-export function PinOffGlyph({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className ? `shrink-0 ${className}` : 'size-4 shrink-0'}
-    >
-      <path d="M12 17v5" />
-      <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
-      <path d="m2 2 20 20" />
-      <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11" />
-    </svg>
-  )
-}
-
 export type SessionRowMainProps = {
   readonly draggable: false
   readonly onDragStart: (event: DragEvent<HTMLElement>) => void
@@ -290,10 +250,6 @@ export interface SessionRowSpawnMeta {
   collapsedStatus?: AgentActivityState
   /** Toggle collapse/expand of spawned children. */
   onToggleChildren?: () => void
-  /** Concise worktree/branch badge when running in a different linked worktree than its parent. */
-  worktreeBadge?: string
-  /** Full tooltip text for worktreeBadge. */
-  worktreeTooltip?: string
 }
 
 function buildBiuCliCommand(agentId?: string): string {
@@ -413,16 +369,6 @@ export const SessionRow = memo(function SessionRow({
       <span className={`sidebar-label min-w-0 flex-1 truncate font-medium${autoNaming ? ' opacity-70' : ''}`}>
         {displayTitle}
       </span>
-      {spawnMeta?.worktreeBadge && !iconRail ? (
-        <span
-          className="sidebar-spawn-worktree-badge"
-          data-testid="sidebar-spawn-worktree-badge"
-          title={spawnMeta.worktreeTooltip ?? spawnMeta.worktreeBadge}
-        >
-          <GitWorktreeGlyph className="size-2.5 shrink-0 opacity-75" />
-          <span className="min-w-0 truncate">{spawnMeta.worktreeBadge}</span>
-        </span>
-      ) : null}
       {autoNaming ? (
         <SparklesIcon
           className="size-3.5 shrink-0 text-(--biu-color-accent)"
@@ -551,6 +497,46 @@ export const SessionRow = memo(function SessionRow({
         </span>
       )
     ) : null
+  const spawnToggleLabel =
+    spawnMeta && spawnMeta.descendantCount > 0
+      ? t(spawnMeta.collapsed ? 'sidebar.expandSpawnedChildren' : 'sidebar.collapseSpawnedChildren', {
+          title: displayTitle,
+          count: spawnMeta.descendantCount,
+        })
+      : ''
+  const hasSpawnFold = Boolean(
+    spawnMeta && spawnMeta.descendantCount > 0 && spawnMeta.onToggleChildren && !iconRail,
+  )
+  const spawnFoldButton = hasSpawnFold ? (
+    <button
+      type="button"
+      className="sidebar-spawn-fold-btn relative grid size-4 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
+      data-testid="sidebar-spawn-toggle"
+      data-spawn-toggle-for={item.id}
+      data-spawn-collapsed={spawnMeta!.collapsed ? 'true' : 'false'}
+      {...(spawnMeta!.collapsed && spawnMeta!.collapsedStatus && spawnMeta!.collapsedStatus !== 'idle'
+        ? { 'data-spawn-status': spawnMeta!.collapsedStatus }
+        : {})}
+      aria-expanded={!spawnMeta!.collapsed}
+      aria-label={spawnToggleLabel}
+      title={spawnToggleLabel}
+      onClick={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        spawnMeta!.onToggleChildren?.()
+      }}
+    >
+      <span className="sidebar-rail-icon sidebar-group-fold sidebar-spawn-fold">
+        <span className="sidebar-group-fold-face">{leadingGlyph}</span>
+        <span className="sidebar-group-fold-chevron">
+          <ChevronRightIcon
+            className={chromeIconClass(`opacity-80 sidebar-chevron${spawnMeta!.collapsed ? '' : ' is-open'}`)}
+            aria-hidden="true"
+          />
+        </span>
+      </span>
+    </button>
+  ) : null
   const main = renaming ? (
     <div
       className={rowMainProps.className}
@@ -586,6 +572,43 @@ export const SessionRow = memo(function SessionRow({
           }
         }}
       />
+    </div>
+  ) : hasSpawnFold ? (
+    <div
+      draggable={rowMainProps.draggable}
+      onDragStart={rowMainProps.onDragStart}
+      className={rowMainProps.className}
+      data-dock-tip={displayTitle}
+      data-dock-tip-at={rowMainProps['data-dock-tip-at']}
+    >
+      {spawnFoldButton}
+      {onOpen ? (
+        <button
+          type="button"
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
+          onClick={() => onOpen(item)}
+        >
+          {label}
+          {timeNode}
+        </button>
+      ) : (
+        <Link
+          to={sessionAppPath(item.id)}
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            if (shouldKeepWorkbenchUrl(window.location.pathname)) {
+              event.preventDefault()
+              emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
+            } else {
+              emitAppEvent('biu:expand-chat')
+            }
+          }}
+        >
+          {label}
+          {timeNode}
+        </Link>
+      )}
     </div>
   ) : onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
@@ -646,7 +669,7 @@ export const SessionRow = memo(function SessionRow({
     acpBadge ? (
       <button
         type="button"
-        className="ml-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
+        className="sidebar-runtime-badge inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded border-0 bg-transparent m-0 p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-acp-badge"
         title={runtimeTooltip}
         aria-label={runtimeTooltip}
@@ -657,7 +680,7 @@ export const SessionRow = memo(function SessionRow({
     ) : (
       <button
         type="button"
-        className="ml-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
+        className="sidebar-runtime-badge inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded border-0 bg-transparent m-0 p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-native-badge"
         title={runtimeTooltip}
         aria-label={runtimeTooltip}
@@ -677,44 +700,6 @@ export const SessionRow = memo(function SessionRow({
       runtimeButton
     )
   ) : null
-  const spawnToggleLabel =
-    spawnMeta && spawnMeta.descendantCount > 0
-      ? t(spawnMeta.collapsed ? 'sidebar.expandSpawnedChildren' : 'sidebar.collapseSpawnedChildren', {
-          title: displayTitle,
-          count: spawnMeta.descendantCount,
-        })
-      : ''
-  const spawnToggleButton =
-    spawnMeta && spawnMeta.descendantCount > 0 && spawnMeta.onToggleChildren && !iconRail ? (
-      <button
-        type="button"
-        className={`sidebar-spawn-toggle${spawnMeta.collapsed ? ' is-collapsed' : ''}`}
-        data-testid="sidebar-spawn-toggle"
-        data-spawn-toggle-for={item.id}
-        aria-expanded={!spawnMeta.collapsed}
-        aria-label={spawnToggleLabel}
-        title={spawnToggleLabel}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          spawnMeta.onToggleChildren?.()
-        }}
-      >
-        {spawnMeta.collapsed && spawnMeta.collapsedStatus && spawnMeta.collapsedStatus !== 'idle' ? (
-          <span
-            className={`sidebar-spawn-status-dot is-${spawnMeta.collapsedStatus}`}
-            data-testid="sidebar-spawn-collapsed-status"
-            data-spawn-status={spawnMeta.collapsedStatus}
-            aria-hidden="true"
-          />
-        ) : null}
-        <ChevronRightIcon
-          className={`size-3 shrink-0 sidebar-chevron${spawnMeta.collapsed ? '' : ' is-open'}`}
-          aria-hidden="true"
-        />
-        <span className="tabular-nums">{spawnMeta.descendantCount}</span>
-      </button>
-    ) : null
   const creatorTrail = creator ? (
     <span
       className="sidebar-creator-avatar ml-1.5"
@@ -725,15 +710,7 @@ export const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
-  const combinedTrail =
-    spawnToggleButton && creatorTrail ? (
-      <>
-        {spawnToggleButton}
-        {creatorTrail}
-      </>
-    ) : (
-      spawnToggleButton ?? creatorTrail
-    )
+  const combinedTrail = creatorTrail
   const menuItems = useMemo<SidebarRowMenuItem[]>(() => {
     const items: SidebarRowMenuItem[] = []
     if (onConfig) {
@@ -773,14 +750,8 @@ export const SessionRow = memo(function SessionRow({
         onSelect: () => onAutoName(item),
       })
     }
-    items.push({
-      id: 'pin',
-      label: pinned ? t('sidebar.unpin') : t('sidebar.pin'),
-      icon: pinned ? <PinOffGlyph {...chromeIcon} /> : <PinGlyph {...chromeIcon} />,
-      onSelect: () => onPin(item),
-    })
     return items
-  }, [autoNaming, canEdit, iconRail, item, onAutoName, onConfig, onPin, onRename, pinned, startRename, t])
+  }, [autoNaming, canEdit, iconRail, item, onAutoName, onConfig, onRename, startRename, t])
   const rowActive = active
   const spawnIndentClass =
     spawnMeta && spawnMeta.visualDepth > 0 && !iconRail

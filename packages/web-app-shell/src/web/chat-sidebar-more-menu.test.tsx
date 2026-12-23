@@ -132,6 +132,8 @@ describe('sidebar agent row more menu', () => {
     assert.equal(renameItem.textContent?.includes('重命名'), true)
     assert.equal(autoNameItem.textContent?.includes('AI 命名'), true)
     assert.equal(deleteItem.textContent?.includes('删除'), true)
+    assert.equal(view.queryByTestId('sidebar-row-menu-pin'), null)
+    assert.equal(menu.textContent?.includes('置顶'), false)
     assert.ok(sep, 'expected separator before delete item')
     assert.equal(deleteItem.classList.contains('is-danger'), true)
 

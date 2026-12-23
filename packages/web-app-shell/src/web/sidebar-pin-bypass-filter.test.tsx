@@ -134,7 +134,7 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
     assert.ok(view.getByTestId('shell-side-places'))
   })
 
-  it('unifies pin/unpin in sidebar row more menu and chat header more menu using sessionView.setSessionPinned', async () => {
+  it('removes redundant Pin menu items and unifies on Star button (row) + Star item (chat header more menu)', async () => {
     const sessions = [
       makeSession('agent-a', 'BIU控制中心', { pinned: true }),
       makeSession('agent-b', '分析助手', { pinned: false }),
@@ -158,39 +158,38 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
       </MemoryRouter>,
     )
 
-    // Sidebar row more menu shows unified "置顶" instead of legacy "固定到导航"
+    // Sidebar row more menu no longer shows any redundant Pin ("置顶") item
     const rowB = view.container.querySelector<HTMLElement>('[data-biu-kind="agent"][data-biu-id="agent-b"]')!
     fireEvent.click(rowB.querySelector<HTMLButtonElement>('[data-testid="sidebar-row-more"]')!)
     assert.equal(view.queryByTestId('sidebar-row-menu-nav-pin'), null)
-    const pinItem = view.getByTestId('sidebar-row-menu-pin')
-    assert.equal(pinItem.textContent?.includes('置顶'), true)
+    assert.equal(view.queryByTestId('sidebar-row-menu-pin'), null)
+    assert.equal(view.getByTestId('sidebar-row-menu').textContent?.includes('置顶'), false)
 
+    // Starring agent-b via the row's Star (★) button calls setSessionPinned(id, true)
     await act(async () => {
-      fireEvent.click(pinItem)
+      fireEvent.click(rowB.querySelector<HTMLButtonElement>('.chat-session-row-star')!)
     })
     assert.deepEqual(mock.pinCalls, [{ id: 'agent-b', pinned: true }])
 
-    // Reopening menu on now-pinned agent-b shows "取消置顶"
+    // Unstarring agent-b via the row's Star (★) button calls setSessionPinned(id, false)
     const updatedRowB = view.container.querySelector<HTMLElement>('[data-biu-kind="agent"][data-biu-id="agent-b"]')!
-    fireEvent.click(updatedRowB.querySelector<HTMLButtonElement>('[data-testid="sidebar-row-more"]')!)
-    const unpinItem = view.getByTestId('sidebar-row-menu-pin')
-    assert.equal(unpinItem.textContent?.includes('取消置顶'), true)
-
     await act(async () => {
-      fireEvent.click(unpinItem)
+      fireEvent.click(updatedRowB.querySelector<HTMLButtonElement>('.chat-session-row-star')!)
     })
     assert.deepEqual(mock.pinCalls, [
       { id: 'agent-b', pinned: true },
       { id: 'agent-b', pinned: false },
     ])
 
-    // Chat header more menu uses unified chat-more-pin for active session (agent-a is pinned)
+    // Chat header more menu uses unified chat-more-star ("取消收藏" / "收藏") with no Pin entry
     fireEvent.pointerDown(view.getByTestId('chat-header-more'), { button: 0, ctrlKey: false })
     assert.equal(view.queryByTestId('chat-more-nav-pin'), null)
-    const headerPinBtn = await view.findByTestId('chat-more-pin')
-    assert.equal(headerPinBtn.textContent?.includes('取消置顶'), true)
+    assert.equal(view.queryByTestId('chat-more-pin'), null)
+    const headerStarBtn = await view.findByTestId('chat-more-star')
+    assert.equal(headerStarBtn.textContent?.includes('取消收藏'), true)
+    assert.equal(headerStarBtn.textContent?.includes('置顶'), false)
     await act(async () => {
-      fireEvent.click(headerPinBtn)
+      fireEvent.click(headerStarBtn)
     })
     assert.deepEqual(mock.pinCalls.at(-1), { id: 'agent-a', pinned: false })
   })
@@ -401,7 +400,98 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
     assert.equal(view.container.querySelectorAll('[data-sidebar-group-key]').length, 0)
   })
 
-  it('renders pinned agents directly below Agents header above time buckets when grouped by updated time', () => {
+  it('renders starred agents as compact shortcuts directly below Agents header AND preserves them inside project groups with intact spawn trees', async () => {
+    localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({
+        groupBy: 'project',
+        orderBy: 'updated',
+        status: 'all',
+        starred: 'all',
+        showTime: true,
+        showTreeGuides: false,
+      }),
+    )
+
+    const mainProj = { name: 'biu', path: '/repo/biu', repoRoot: '/repo/biu', isWorktree: false, branch: 'main', boundAt: 1 }
+    const wtProj = {
+      name: 'fix-tree',
+      path: '/repo/biu/.worktrees/fix-tree',
+      repoRoot: '/repo/biu',
+      isWorktree: true,
+      worktreeName: 'fix-tree',
+      branch: 'fix/tree-indent',
+      worktreeStatus: 'unmerged' as const,
+      targetBranch: 'origin/main',
+      aheadCount: 1,
+      boundAt: 2,
+    }
+    const sessions = [
+      makeSession('ctrl-biu', 'BIU 总控', {
+        pinned: true,
+        updatedAt: 100,
+        project: mainProj,
+      }),
+      makeSession('ctrl-child-wt', '子代理修复', {
+        pinned: false,
+        updatedAt: 300,
+        project: wtProj,
+        spawnedBy: 'ctrl-biu',
+      }),
+      makeSession('biu-other', 'BIU 普通代理', {
+        pinned: false,
+        updatedAt: 250,
+        project: mainProj,
+      }),
+    ]
+    const mock = createMockSessionView(sessions, 'ctrl-biu', {
+      'ctrl-biu': 'idle',
+      'ctrl-child-wt': 'working',
+      'biu-other': 'idle',
+    })
+
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/ctrl-biu']}>
+        <ChatSidebar
+          routeAgentId="ctrl-biu"
+          useSessionView={mock.useSessionView}
+          sessionView={mock.sessionView}
+        />
+      </MemoryRouter>,
+    )
+
+    const sectionHead = view.container.querySelector('.sidebar-section-head')!
+    const pinnedBlock = view.getByTestId('sidebar-pinned-agents')
+    const biuGroup = view.container.querySelector<HTMLElement>('[data-sidebar-group-key="/repo/biu"]')!
+
+    // Top starred shortcut area renders a single compact row (no spawned children or worktree headers lifted into top bar)
+    assert.deepEqual(
+      [...pinnedBlock.querySelectorAll<HTMLElement>('[data-biu-kind="agent"]')].map((el) => el.getAttribute('data-biu-id')),
+      ['ctrl-biu'],
+    )
+    assert.equal(pinnedBlock.querySelector('[data-testid="sidebar-worktree-group"]'), null)
+    assert.equal(pinnedBlock.querySelector('[data-testid="sidebar-spawn-node"]'), null)
+
+    // Bottom 📁 biu group STILL preserves ctrl-biu AND nests its spawned worktree group cleanly underneath it
+    const spawnNodeInBiu = biuGroup.querySelector<HTMLElement>('[data-testid="sidebar-spawn-node"][data-spawn-agent-id="ctrl-biu"]')!
+    assert.ok(spawnNodeInBiu)
+    const nestedWt = spawnNodeInBiu.querySelector<HTMLElement>('[data-testid="sidebar-worktree-group"]')!
+    assert.ok(nestedWt)
+    assert.ok(nestedWt.textContent?.includes('fix/tree-indent'))
+    assert.ok(nestedWt.querySelector('[data-biu-id="ctrl-child-wt"]'))
+
+    // Section total count deduplicates ctrl-biu (3 unique agents, NOT 4)
+    assert.equal(sectionHead.querySelector('.sidebar-chat-count-num')?.textContent, '3')
+
+    // Inline rename triggered on top shortcut row stays isolated to top shortcut row and does not collide with bottom row
+    const topCtrlRow = pinnedBlock.querySelector<HTMLElement>('[data-biu-id="ctrl-biu"]')!
+    fireEvent.click(topCtrlRow.querySelector<HTMLButtonElement>('[data-testid="sidebar-row-more"]')!)
+    fireEvent.click(view.getByTestId('sidebar-row-menu-rename'))
+    assert.equal(pinnedBlock.querySelectorAll('[data-testid="sidebar-session-rename-input"]').length, 1)
+    assert.equal(biuGroup.querySelectorAll('[data-testid="sidebar-session-rename-input"]').length, 0)
+  })
+
+  it('renders starred agents directly below Agents header above time buckets while preserving them inside time buckets', () => {
     localStorage.setItem(
       'biu.sidebar.agents.view',
       JSON.stringify({
@@ -416,7 +506,7 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
 
     const now = Date.now()
     const sessions = [
-      makeSession('pin-time', '置顶时间测试', { pinned: true, updatedAt: now - 1000 }),
+      makeSession('pin-time', '收藏时间测试', { pinned: true, updatedAt: now - 1000 }),
       makeSession('reg-time', '普通时间测试', { pinned: false, updatedAt: now - 2000 }),
     ]
     const mock = createMockSessionView(sessions, 'pin-time')
@@ -431,12 +521,15 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
       </MemoryRouter>,
     )
 
+    const sectionHead = view.container.querySelector('.sidebar-section-head')!
     const pinnedBlock = view.getByTestId('sidebar-pinned-agents')
     const timeGroup = view.container.querySelector<HTMLElement>('[data-sidebar-group-key^="time:"]')!
     assert.ok(pinnedBlock.compareDocumentPosition(timeGroup) & Node.DOCUMENT_POSITION_FOLLOWING)
-    assert.equal(view.container.querySelectorAll('[data-biu-id="pin-time"]').length, 1)
     assert.ok(pinnedBlock.querySelector('[data-biu-id="pin-time"]'))
+    assert.ok(timeGroup.querySelector('[data-biu-id="pin-time"]'))
     assert.ok(timeGroup.querySelector('[data-biu-id="reg-time"]'))
+    // Section count deduplicates unique sessions (2, not 3)
+    assert.equal(sectionHead.querySelector('.sidebar-chat-count-num')?.textContent, '2')
   })
 
   it('migrates legacy localStorage navPinnedAgents once into unified session pinned state and clears the legacy key', async () => {

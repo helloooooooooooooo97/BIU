@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
@@ -2381,23 +2383,14 @@ test('ChatSidebar renders restrained inline worktree delivery indicator, rich ho
   }
 })
 
-test('ChatSidebar renders indented collapsible spawned-agent tree, auto-expands active child, and falls back when parent is filtered out', () => {
+test('ChatSidebar renders indented collapsible spawned-agent tree via left-icon fold button without inline branch pills, auto-expands active child, and falls back when parent is filtered out', () => {
   const mainProj = { name: 'biu', path: '/Users/me/biu', repoRoot: '/Users/me/biu', isWorktree: false, branch: 'main', boundAt: 1 }
-  const childWtProj = {
-    name: 'feat-indent',
-    path: '/Users/me/biu/.worktrees/feat-indent',
-    repoRoot: '/Users/me/biu',
-    isWorktree: true,
-    worktreeName: 'feat-indent',
-    branch: 'feat/sidebar-indent',
-    boundAt: 2,
-  }
   const sessions: SessionListItem[] = [
     { id: 'lead', title: '总控代理', project: mainProj, eventCount: 3, updatedAt: 10 },
     {
       id: 'worker-1',
       title: '子代理 A',
-      project: childWtProj,
+      project: mainProj,
       eventCount: 2,
       updatedAt: 50,
       spawnedBy: 'lead',
@@ -2406,7 +2399,7 @@ test('ChatSidebar renders indented collapsible spawned-agent tree, auto-expands 
     {
       id: 'grand-1',
       title: '孙代理 B',
-      project: childWtProj,
+      project: mainProj,
       eventCount: 1,
       updatedAt: 60,
       spawnedBy: 'worker-1',
@@ -2451,36 +2444,41 @@ test('ChatSidebar renders indented collapsible spawned-agent tree, auto-expands 
     // Root lead has 2 descendants (worker-1 + grand-1), rendered nested inside .sidebar-spawn-node
     const leadNode = view.container.querySelector('[data-testid="sidebar-spawn-node"][data-spawn-agent-id="lead"]')!
     assert.ok(leadNode)
-    const leadToggle = leadNode.querySelector(':scope > .min-w-0 [data-testid="sidebar-spawn-toggle"][data-spawn-toggle-for="lead"]') as HTMLButtonElement
+    // Toggle lives on the LEFT mascot icon inside .chat-session-row-main (no right-side "⌄ N" count button)
+    const leadMain = leadNode.querySelector(':scope > .min-w-0 .chat-session-row > .chat-session-row-main')!
+    const leadToggle = leadMain.querySelector('[data-testid="sidebar-spawn-toggle"][data-spawn-toggle-for="lead"]') as HTMLButtonElement
     assert.ok(leadToggle)
+    assert.ok(leadToggle.querySelector('.sidebar-group-fold-face .sidebar-mascot'))
+    assert.ok(leadToggle.querySelector('.sidebar-group-fold-chevron .sidebar-chevron.is-open'))
     assert.equal(leadToggle.getAttribute('aria-expanded'), 'true')
-    assert.equal(leadToggle.textContent?.trim(), '2')
+    assert.equal(leadNode.querySelector('.sidebar-spawn-toggle'), null)
+
+    // Inline branch pills are completely removed
+    assert.equal(view.container.querySelector('[data-testid="sidebar-spawn-worktree-badge"]'), null)
 
     const workerRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="worker-1"]')!
     assert.ok(workerRow)
     assert.equal(workerRow.getAttribute('data-spawn-depth'), '1')
     assert.equal(workerRow.getAttribute('data-spawn-parent'), 'lead')
-    assert.equal(workerRow.querySelector('[data-testid="sidebar-spawn-worktree-badge"]')?.textContent?.trim(), 'feat/sidebar-indent')
 
     const grandRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="grand-1"]')!
     assert.ok(grandRow)
     assert.equal(grandRow.getAttribute('data-spawn-depth'), '2')
     assert.equal(grandRow.getAttribute('data-spawn-parent'), 'worker-1')
-    // grand-1 shares worker-1's worktree path -> no redundant worktree badge
-    assert.equal(grandRow.querySelector('[data-testid="sidebar-spawn-worktree-badge"]'), null)
 
     // Orphan renders as normal top-level row
     const orphanRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="orphan-1"]')!
     assert.ok(orphanRow)
     assert.equal(orphanRow.getAttribute('data-spawn-depth'), null)
 
-    // Clicking toggle collapses lead's children and surfaces working status dot on the toggle
+    // Clicking left-icon toggle collapses lead's children and flips chevron + collapsed state
     fireEvent.click(leadToggle)
     assert.equal(leadToggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(leadToggle.getAttribute('data-spawn-collapsed'), 'true')
+    assert.equal(leadToggle.getAttribute('data-spawn-status'), 'working')
+    assert.equal(leadToggle.querySelector('.sidebar-chevron.is-open'), null)
     assert.equal(view.container.querySelector('[data-biu-id="worker-1"]'), null)
     assert.equal(view.container.querySelector('[data-biu-id="grand-1"]'), null)
-    const collapsedDot = leadToggle.querySelector('[data-testid="sidebar-spawn-collapsed-status"]')
-    assert.equal(collapsedDot?.getAttribute('data-spawn-status'), 'working')
 
     // Navigating routeAgentId to grand-1 auto-expands lead so grand-1 becomes visible
     view.rerender(
@@ -2507,7 +2505,7 @@ test('ChatSidebar renders indented collapsible spawned-agent tree, auto-expands 
   }
 })
 
-test('ChatSidebar project mode hoists same-repo worktree child under parent without duplicate rows', () => {
+test('ChatSidebar project mode indents complete worktree, pipeline, and race groups under their spawning parent without merging branch and agent into one row', () => {
   const mainProj = { name: 'biu', path: '/Users/me/biu', repoRoot: '/Users/me/biu', isWorktree: false, branch: 'main', boundAt: 1 }
   const childWtProj = {
     name: 'feat-indent',
@@ -2516,13 +2514,34 @@ test('ChatSidebar project mode hoists same-repo worktree child under parent with
     isWorktree: true,
     worktreeName: 'feat-indent',
     branch: 'feat/sidebar-indent',
+    worktreeStatus: 'unmerged' as const,
+    targetBranch: 'origin/main',
+    aheadCount: 2,
     boundAt: 2,
   }
+  const pipeWtProj = {
+    name: 'pipe-release',
+    path: '/Users/me/biu/.worktrees/pipe-release',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'pipe-release',
+    branch: 'pipeline/release',
+    worktreeStatus: 'merged' as const,
+    targetBranch: 'origin/main',
+    boundAt: 3,
+  }
   const sessions: SessionListItem[] = [
-    { id: 'lead', title: '总控', project: mainProj, eventCount: 2, updatedAt: 10 },
+    { id: 'lead', title: 'BIU控制中心', project: mainProj, eventCount: 2, updatedAt: 10 },
+    { id: 'same-dir', title: '同目录子代理', project: mainProj, eventCount: 1, updatedAt: 20, spawnedBy: 'lead' },
     { id: 'child-wt', title: '分支子代理', project: childWtProj, eventCount: 2, updatedAt: 40, spawnedBy: 'lead' },
+    { id: 'pipe-1', title: '流水线步骤 1', project: pipeWtProj, eventCount: 2, updatedAt: 30, spawnedBy: 'lead' },
+    { id: 'pipe-2', title: '流水线步骤 2', project: pipeWtProj, eventCount: 2, updatedAt: 35, dependsOn: ['pipe-1'], spawnedBy: 'lead' },
   ]
-  const state = { sessions, agentId: 'lead', agentStates: {} as Record<string, AgentActivityState> }
+  const state = {
+    sessions,
+    agentId: 'lead',
+    agentStates: { 'child-wt': 'working' } as Record<string, AgentActivityState>,
+  }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -2545,20 +2564,84 @@ test('ChatSidebar project mode hoists same-repo worktree child under parent with
       </MemoryRouter>,
     )
 
-    // child-wt rendered exactly once, indented under lead with worktree badge, and empty worktree folder omitted
-    const childMatches = view.container.querySelectorAll('[data-biu-kind="agent"][data-biu-id="child-wt"]')
-    assert.equal(childMatches.length, 1)
-    assert.equal(childMatches[0]!.getAttribute('data-spawn-depth'), '1')
-    assert.equal(childMatches[0]!.getAttribute('data-spawn-parent'), 'lead')
-    assert.equal(
-      childMatches[0]!.querySelector('[data-testid="sidebar-spawn-worktree-badge"]')?.textContent?.trim(),
-      'feat/sidebar-indent',
-    )
+    // No inline branch pill anywhere
+    assert.equal(view.container.querySelector('[data-testid="sidebar-spawn-worktree-badge"]'), null)
+
+    const leadNode = view.container.querySelector('[data-testid="sidebar-spawn-node"][data-spawn-agent-id="lead"]')!
+    assert.ok(leadNode)
+
+    // 1) Same-dir child renders indented directly under lead
+    const sameDirRow = leadNode.querySelector('[data-biu-kind="agent"][data-biu-id="same-dir"]')!
+    assert.ok(sameDirRow)
+    assert.equal(sameDirRow.getAttribute('data-spawn-depth'), '1')
+
+    // 2) Linked worktrees render as COMPLETE sidebar-worktree-group components inside leadNode (at depth 3: repo->lead->wt->agent)
+    const nestedWts = [...leadNode.querySelectorAll<HTMLElement>('[data-testid="sidebar-worktree-group"]')]
+    assert.equal(nestedWts.length, 2)
+    // No duplicate top-level worktrees outside leadNode
+    assert.equal(view.container.querySelectorAll('[data-testid="sidebar-worktree-group"]').length, 2)
+
+    const featWt = nestedWts.find((el) => el.textContent?.includes('feat/sidebar-indent'))!
+    assert.ok(featWt)
+    assert.equal(featWt.getAttribute('data-tree-depth'), '3')
+    assert.equal(featWt.getAttribute('data-worktree-status'), 'unmerged')
+    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-status"]'))
+    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-add"]'))
+    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-more"]'))
+    assert.equal(featWt.querySelectorAll('[data-biu-kind="agent"][data-biu-id="child-wt"]').length, 1)
+
+    // 3) Shared pipeline worktree renders ONCE under lead with both steps 1 -> 2 and DAG button
+    const pipeWt = nestedWts.find((el) => el.textContent?.includes('pipeline/release'))!
+    assert.ok(pipeWt)
+    assert.equal(pipeWt.getAttribute('data-pipeline-branch'), 'true')
+    assert.equal(pipeWt.getAttribute('data-worktree-status'), 'merged')
+    assert.ok(pipeWt.querySelector('[data-testid="sidebar-pipeline-open-dag"]'))
+    assert.ok(pipeWt.querySelector('[data-biu-id="pipe-1"]'))
+    assert.ok(pipeWt.querySelector('[data-biu-id="pipe-2"]'))
+
+    // 4) Collapsing lead via its left-icon toggle hides same-dir child AND both nested worktree groups
+    const leadToggle = leadNode.querySelector('[data-testid="sidebar-spawn-toggle"][data-spawn-toggle-for="lead"]') as HTMLButtonElement
+    fireEvent.click(leadToggle)
+    assert.equal(view.container.querySelector('[data-biu-id="same-dir"]'), null)
     assert.equal(view.container.querySelector('[data-testid="sidebar-worktree-group"]'), null)
+
+    // 5) Navigating to pipe-2 auto-expands lead and reveals pipeline/release -> pipe-2
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="pipe-2" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.ok(view.container.querySelector('[data-biu-id="pipe-2"]'))
+
+    // 6) Filtering to working hides idle lead -> feat/sidebar-indent falls back cleanly to repo top-level (depth 2)
+    fireEvent.click(view.container.querySelector('[data-testid="sidebar-working-filter"]') as HTMLButtonElement)
+    assert.equal(view.container.querySelector('[data-biu-id="lead"]'), null)
+    const fallbackWt = view.container.querySelector<HTMLElement>('[data-testid="sidebar-worktree-group"]')!
+    assert.ok(fallbackWt)
+    assert.equal(fallbackWt.getAttribute('data-tree-depth'), '2')
+    assert.ok(fallbackWt.querySelector('[data-biu-id="child-wt"]'))
   } finally {
     setLocalePreference('zh-CN')
     resetI18nForTesting()
     useSidebarCollapseStore.setState({ collapsed: {} })
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
+})
+
+test('web/sidebar.css aligns right-side 24px action columns across section head, group head, and agent rows, and defines left-icon spawn fold swap', () => {
+  const css = readFileSync(resolve(process.cwd(), 'web/sidebar.css'), 'utf8')
+  // Inline branch pill & right-side spawn count pill are removed
+  assert.doesNotMatch(css, /\.sidebar-spawn-worktree-badge/)
+  assert.doesNotMatch(css, /button\.sidebar-spawn-toggle/)
+  // Left-icon hover/focus fold swap for parent agents
+  assert.match(css, /\.chat-session-row:hover \.sidebar-spawn-fold \.sidebar-group-fold-face/)
+  assert.match(css, /\.chat-session-row:hover \.sidebar-spawn-fold \.sidebar-group-fold-chevron/)
+  // Indentation rules for worktree/race headers nested directly inside spawn branches
+  assert.match(css, /\.sidebar-spawn-branch\.is-spawn-guide-2 > \.sidebar-fold-inner > \.min-w-0 > \.sidebar-group-head > \[role='button'\]\s*\{\s*padding-left:\s*32px;/s)
+  assert.match(css, /\.sidebar-spawn-branch\.is-spawn-guide-3 > \.sidebar-fold-inner > \.min-w-0 > \.sidebar-group-head > \[role='button'\]\s*\{\s*padding-left:\s*48px;/s)
+  // Right-column alignment: section head / group head / runtime badge share 0 gap, 8px right padding, and 24px icon slots with 0 margin
+  assert.match(css, /\.sidebar-section-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
+  assert.match(css, /\.sidebar-group-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
+  assert.match(css, /\.sidebar-runtime-badge\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
+  assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
 })

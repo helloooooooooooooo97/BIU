@@ -23,14 +23,14 @@ import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   aggregateRaceGroupStatus,
-  aggregateSessionsStatus,
+  aggregateSpawnNodeDescendantsStatus,
   bindSessionView,
   buildSessionSpawnTree,
-  collectSpawnAncestorIds,
-  collectSpawnDescendantSessions,
   countRaceGroupSessions,
   countSidebarGroupSessions,
+  countSidebarSectionSessions,
   countWorktreeGroupSessions,
+  findSessionExpandKeys,
   flattenSessionSpawnTree,
   resolveSpawnParentId,
   sessionAppPath,
@@ -39,10 +39,12 @@ import {
   summarizePipelineProgress,
   useSessionViewValue,
   useSidebarCollapseStore,
+  type AgentStatusSnapshot,
   type FlattenedSpawnTreeRow,
   type SessionListItem,
   type SessionPipelineLoopGroup,
   type SessionPipelineLoopIteration,
+  type SessionRaceGroup,
   type SessionSpawnTreeNode,
   type SessionViewService,
   type SessionWorktreeGroup,
@@ -119,12 +121,18 @@ type WindowedSessionListProps = {
   rowKey: string
   highlightId: string | null
   agentStates?: Record<string, AgentActivityState>
+  statusSnapshots?: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>
   statusSummaries?: Readonly<Record<string, string>>
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
   baseDepth?: number
   sortMode?: 'updated' | 'preserve'
+  flatOnly?: boolean
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>
+  renderSpawnedRace?: (race: SessionRaceGroup, depth: number) => ReactNode
+  renderSpawnedWorktree?: (wt: SessionWorktreeGroup, depth: number) => ReactNode
   collapsedProjects?: Readonly<Record<string, boolean>>
   onToggleSpawn?: (agentId: string) => void
   onDelete: (item: SessionListItem) => void
@@ -142,6 +150,9 @@ function buildRowSpawnMeta(
   baseDepth: number,
   collapsed: boolean,
   agentStates?: Record<string, AgentActivityState>,
+  statusSnapshots?: ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>,
+  spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+  spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
   onToggleSpawn?: (agentId: string) => void,
 ): SessionRowSpawnMeta | undefined {
   if (node.depth === 0 && node.descendantCount === 0) return undefined
@@ -149,7 +160,13 @@ function buildRowSpawnMeta(
   const parentId = node.depth > 0 ? resolveSpawnParentId(node.session) : undefined
   const collapsedStatus =
     collapsed && node.descendantCount > 0
-      ? aggregateSessionsStatus(collectSpawnDescendantSessions(node), agentStates)
+      ? aggregateSpawnNodeDescendantsStatus(
+          node,
+          agentStates,
+          statusSnapshots,
+          spawnedWorktreesByParent,
+          spawnedRacesByParent,
+        )
       : undefined
   return {
     depth: node.depth,
@@ -162,8 +179,6 @@ function buildRowSpawnMeta(
     ...(node.descendantCount > 0 && onToggleSpawn
       ? { onToggleChildren: () => onToggleSpawn(node.session.id) }
       : {}),
-    ...(node.worktreeBadge ? { worktreeBadge: node.worktreeBadge } : {}),
-    ...(node.worktreeTooltip ? { worktreeTooltip: node.worktreeTooltip } : {}),
   }
 }
 
@@ -172,11 +187,14 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   rowKey,
   highlightId,
   agentStates,
+  statusSnapshots,
   statusSummaries,
   dancing,
   creatorOf,
   showTime = true,
   baseDepth = 0,
+  spawnedWorktreesByParent,
+  spawnedRacesByParent,
   onToggleSpawn,
   onDelete,
   onPin,
@@ -235,7 +253,16 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
         const item = entry.node.session
         const spawnMeta = iconRail
           ? undefined
-          : buildRowSpawnMeta(entry.node, baseDepth, entry.collapsed, agentStates, onToggleSpawn)
+          : buildRowSpawnMeta(
+              entry.node,
+              baseDepth,
+              entry.collapsed,
+              agentStates,
+              statusSnapshots,
+              spawnedWorktreesByParent,
+              spawnedRacesByParent,
+              onToggleSpawn,
+            )
         return (
           <div
             key={`${rowKey}:${item.id}`}
@@ -281,12 +308,18 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     rowKey,
     highlightId,
     agentStates,
+    statusSnapshots,
     statusSummaries,
     dancing,
     creatorOf,
     showTime = true,
     baseDepth = 0,
     sortMode = 'updated',
+    flatOnly = false,
+    spawnedWorktreesByParent,
+    spawnedRacesByParent,
+    renderSpawnedRace,
+    renderSpawnedWorktree,
     collapsedProjects,
     onToggleSpawn,
     onDelete,
@@ -300,16 +333,48 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
   } = props
 
   const hasAnySpawnLink = useMemo(
-    () => !iconRail && sessions.some((item) => Boolean(resolveSpawnParentId(item))),
-    [iconRail, sessions],
+    () =>
+      !iconRail &&
+      !flatOnly &&
+      sessions.some(
+        (item) =>
+          Boolean(resolveSpawnParentId(item)) ||
+          Boolean(spawnedWorktreesByParent?.[item.id]?.length) ||
+          Boolean(spawnedRacesByParent?.[item.id]?.length),
+      ),
+    [flatOnly, iconRail, sessions, spawnedRacesByParent, spawnedWorktreesByParent],
   )
   const spawnTree = useMemo(
-    () => (hasAnySpawnLink ? buildSessionSpawnTree(sessions, { sortMode }) : []),
-    [hasAnySpawnLink, sessions, sortMode],
+    () =>
+      hasAnySpawnLink
+        ? buildSessionSpawnTree(sessions, {
+            sortMode,
+            spawnedWorktreesByParent,
+            spawnedRacesByParent,
+          })
+        : [],
+    [hasAnySpawnLink, sessions, sortMode, spawnedRacesByParent, spawnedWorktreesByParent],
   )
   const hasNested = useMemo(
-    () => hasAnySpawnLink && spawnTree.some((node) => node.children.length > 0),
+    () =>
+      hasAnySpawnLink &&
+      spawnTree.some(
+        (node) =>
+          node.children.length > 0 ||
+          Boolean(node.races?.length) ||
+          Boolean(node.worktrees?.length),
+      ),
     [hasAnySpawnLink, spawnTree],
+  )
+  const hasSpawnSubgroups = useMemo(
+    () =>
+      hasNested &&
+      spawnTree.some(function checkSubgroups(node): boolean {
+        return Boolean(
+          node.races?.length || node.worktrees?.length || node.children.some(checkSubgroups),
+        )
+      }),
+    [hasNested, spawnTree],
   )
   const flatRows = useMemo<FlattenedSpawnTreeRow[]>(() => {
     if (!hasNested) {
@@ -330,7 +395,7 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
 
   const count = flatRows.length
 
-  if (count > SESSION_WINDOW_DIRECT_LIMIT) {
+  if (!hasSpawnSubgroups && count > SESSION_WINDOW_DIRECT_LIMIT) {
     return <VirtualizedSessionList {...props} rows={flatRows} />
   }
 
@@ -376,8 +441,19 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
   const renderTreeNodes = (nodes: readonly SessionSpawnTreeNode[]): ReactNode =>
     nodes.map((node) => {
       const item = node.session
-      const collapsed = node.children.length > 0 && Boolean(collapsedProjects?.[spawnGroupKey(item.id)])
-      const spawnMeta = buildRowSpawnMeta(node, baseDepth, collapsed, agentStates, onToggleSpawn)
+      const hasSubtree =
+        node.children.length > 0 || Boolean(node.races?.length) || Boolean(node.worktrees?.length)
+      const collapsed = hasSubtree && Boolean(collapsedProjects?.[spawnGroupKey(item.id)])
+      const spawnMeta = buildRowSpawnMeta(
+        node,
+        baseDepth,
+        collapsed,
+        agentStates,
+        statusSnapshots,
+        spawnedWorktreesByParent,
+        spawnedRacesByParent,
+        onToggleSpawn,
+      )
       const rowEl = (
         <SessionRow
           key={`${rowKey}:${item.id}`}
@@ -401,8 +477,9 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           autoNaming={Boolean(namingIds?.[item.id])}
         />
       )
-      if (!node.children.length) return rowEl
+      if (!hasSubtree) return rowEl
       const guideDepth = Math.min(5, Math.max(1, baseDepth + node.visualDepth + 1))
+      const subgroupChildDepth = Math.min(5, guideDepth + 1)
       return (
         <div
           key={`${rowKey}:spawn:${item.id}`}
@@ -416,7 +493,13 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
             open={!collapsed}
             className={`sidebar-spawn-branch is-spawn-guide-${guideDepth} min-w-0`}
           >
-            {!collapsed ? renderTreeNodes(node.children) : null}
+            {!collapsed ? (
+              <>
+                {node.children.length > 0 ? renderTreeNodes(node.children) : null}
+                {node.races?.map((race) => renderSpawnedRace?.(race, subgroupChildDepth))}
+                {node.worktrees?.map((wt) => renderSpawnedWorktree?.(wt, subgroupChildDepth))}
+              </>
+            ) : null}
           </SidebarFold>
         </div>
       )
@@ -629,6 +712,28 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
     return map
   }, [statusSummariesSignature])
+  const pipelineStatusSignature = Array.from(agentStatusSnapshots.entries())
+    .filter(([, snap]) => Boolean((snap.state && snap.state !== 'idle') || snap.lastTurnEndReason))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, snap]) => `${id}:${snap.state ?? ''}:${snap.lastTurnEndReason ?? ''}`)
+    .join(',')
+  const pipelineStatusSnapshots = useMemo<
+    ReadonlyMap<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>
+  >(() => {
+    const map = new Map<string, Pick<AgentStatusSnapshot, 'state' | 'lastTurnEndReason'>>()
+    if (!pipelineStatusSignature) return map
+    for (const entry of pipelineStatusSignature.split(',')) {
+      const first = entry.indexOf(':')
+      if (first <= 0) continue
+      const second = entry.indexOf(':', first + 1)
+      if (second < 0) continue
+      const id = entry.slice(0, first)
+      const state = (entry.slice(first + 1, second) || 'idle') as AgentActivityState
+      const lastTurnEndReason = entry.slice(second + 1) || undefined
+      map.set(id, { state, ...(lastTurnEndReason ? { lastTurnEndReason } : {}) })
+    }
+    return map
+  }, [pipelineStatusSignature])
   const statusCounts = useMemo(() => {
     let waiting = 0
     let error = 0
@@ -663,13 +768,31 @@ export const ChatSidebar = memo(function ChatSidebar({
     showTime: true,
     showTreeGuides: false,
   })
+  const starredShortcutSessions = useMemo(
+    () => (locale ? sessions.filter((item) => Boolean(item.pinned)) : []),
+    [locale, sessions],
+  )
   const filteredSessions = useMemo(() => {
     if (!locale) return []
-    return filterSessionsByPrefs(sessions, agentStates, agentPrefs, activeQuickFilter)
+    const preservePinned = agentPrefs.groupBy === 'none'
+    return filterSessionsByPrefs(sessions, agentStates, agentPrefs, activeQuickFilter, {
+      preservePinned,
+    })
   }, [activeQuickFilter, agentPrefs, agentStates, locale, sessions])
   const sections = useMemo(
-    () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
-    [agentPrefs, filteredSessions, locale],
+    () =>
+      locale
+        ? groupSessionsForSidebar(
+            filteredSessions,
+            agentPrefs,
+            agentPrefs.groupBy === 'none' ? undefined : starredShortcutSessions,
+          )
+        : [],
+    [agentPrefs, filteredSessions, locale, starredShortcutSessions],
+  )
+  const sectionCounts = useMemo(
+    () => sections.map((section) => countSidebarSectionSessions(section)),
+    [sections],
   )
   const railSessions = useMemo(
     () => (iconRail ? flattenRailSessions(sections) : []),
@@ -725,62 +848,13 @@ export const ChatSidebar = memo(function ChatSidebar({
     const prev = prevRouteSessionRef.current
     prevRouteSessionRef.current = routeAgentId
     if (!routeAgentId || prev === routeAgentId) return
-    const expandSpawnAncestors = (rows: readonly SessionListItem[]) => {
-      if (!rows.some((row) => Boolean(resolveSpawnParentId(row)))) return
-      const ancestors = collectSpawnAncestorIds(buildSessionSpawnTree(rows), routeAgentId)
-      for (const ancestorId of ancestors) {
-        expandProjectGroup(spawnGroupKey(ancestorId))
-      }
+    const target = findSessionExpandKeys(sections, routeAgentId)
+    if (!target) return
+    for (const key of target.expandKeys) {
+      expandProjectGroup(key)
     }
-    for (const section of sections) {
-      if (section.sessions?.some((row) => row.id === routeAgentId)) {
-        expandSpawnAncestors(section.sessions)
-        return
-      }
-    }
-    const findInWorktree = (wt: SessionWorktreeGroup) => {
-      if (wt.sessions.some((row) => row.id === routeAgentId)) {
-        expandSpawnAncestors(wt.sessions)
-        return { hit: true, iterKey: undefined }
-      }
-      if (wt.pipeline?.steps.some((step) => step.session.id === routeAgentId)) {
-        return { hit: true, iterKey: undefined }
-      }
-      if (wt.pipelineLoop) {
-        const hitIter = wt.pipelineLoop.iterations.find((iter) =>
-          iter.steps.some((step) => step.session.id === routeAgentId),
-        )
-        if (hitIter) return { hit: true, iterKey: hitIter.key }
-      }
-      return { hit: false, iterKey: undefined }
-    }
-    for (const group of sections.flatMap((section) => section.groups ?? [])) {
-      if (group.sessions.some((row) => row.id === routeAgentId)) {
-        expandProjectGroup(group.key)
-        expandSpawnAncestors(group.sessions)
-        return
-      }
-      for (const race of group.races ?? []) {
-        for (const wt of race.worktrees) {
-          const res = findInWorktree(wt)
-          if (res.hit) {
-            expandProjectGroup(group.key)
-            expandProjectGroup(race.key)
-            expandProjectGroup(wt.key)
-            if (res.iterKey) setProjectGroupCollapsed(res.iterKey, false)
-            return
-          }
-        }
-      }
-      for (const wt of group.worktrees ?? []) {
-        const res = findInWorktree(wt)
-        if (res.hit) {
-          expandProjectGroup(group.key)
-          expandProjectGroup(wt.key)
-          if (res.iterKey) setProjectGroupCollapsed(res.iterKey, false)
-          return
-        }
-      }
+    for (const iterKey of target.iterKeys) {
+      setProjectGroupCollapsed(iterKey, false)
     }
   }, [routeAgentId, sections, expandProjectGroup, setProjectGroupCollapsed])
 
@@ -925,18 +999,42 @@ export const ChatSidebar = memo(function ChatSidebar({
     [toggleProjectGroup],
   )
 
-  const list = (_section: SidebarSection, rowKey: string, rows: SessionListItem[], baseDepth = 0) => (
+  const list = (
+    section: SidebarSection,
+    rowKey: string,
+    rows: SessionListItem[],
+    baseDepth = 0,
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    flatOnly = false,
+  ) => (
     <WindowedSessionList
       sessions={rows}
       rowKey={rowKey}
       highlightId={highlightId}
       agentStates={agentStates}
+      statusSnapshots={pipelineStatusSnapshots}
       statusSummaries={statusSummaries}
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
       baseDepth={baseDepth}
       sortMode={agentPrefs.orderBy === 'name' ? 'preserve' : 'updated'}
+      flatOnly={flatOnly}
+      spawnedWorktreesByParent={spawnedWorktreesByParent}
+      spawnedRacesByParent={spawnedRacesByParent}
+      renderSpawnedRace={
+        spawnedRacesByParent
+          ? (race, depth) =>
+              renderRaceGroup(section, race, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+          : undefined
+      }
+      renderSpawnedWorktree={
+        spawnedWorktreesByParent
+          ? (wt, depth) =>
+              renderWorktreeGroup(section, wt, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+          : undefined
+      }
       collapsedProjects={collapsedProjects}
       onToggleSpawn={toggleSpawnNode}
       onDelete={deleteChat}
@@ -1060,11 +1158,86 @@ export const ChatSidebar = memo(function ChatSidebar({
     return t('sidebar.pipelineLoopIterCompleted')
   }
 
+  const renderRaceGroup = (
+    section: SidebarSection,
+    race: SessionRaceGroup,
+    rawDepth: number,
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  ): ReactNode => {
+    const depth = Math.min(5, Math.max(1, rawDepth))
+    const raceCollapsed = Boolean(collapsedProjects[race.key])
+    const raceTotalCount = countRaceGroupSessions(race)
+    const raceStatus = aggregateRaceGroupStatus(race, agentStates, agentStatusSnapshots)
+    const raceTooltip = t('sidebar.raceGroupTitle', {
+      topic: race.label,
+      worktrees: race.worktrees.length,
+      agents: raceTotalCount,
+    })
+    const wtDepth = Math.min(5, depth + 1)
+    return (
+      <div
+        key={race.key}
+        className="min-w-0"
+        data-testid="sidebar-race-group"
+        data-race-key={race.key}
+        data-race-topic={race.topic}
+        data-race-status={raceStatus}
+        data-tree-depth={depth}
+      >
+        <div className="sidebar-group-head sidebar-race-head">
+          <div
+            role="button"
+            tabIndex={0}
+            className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
+            title={raceTooltip}
+            aria-expanded={!raceCollapsed}
+            data-testid="sidebar-race-toggle"
+            onClick={() => toggleProjectGroup(race.key)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              toggleProjectGroup(race.key)
+            }}
+          >
+            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
+              <RaceFoldGlyph collapsed={raceCollapsed} />
+            </span>
+            <span className="sidebar-label min-w-0 flex-1 truncate">{race.label}</span>
+          </div>
+          {raceStatus !== 'idle' ? (
+            <span
+              className={`sidebar-race-status-dot is-${raceStatus}`}
+              data-testid="sidebar-race-status"
+              data-race-status={raceStatus}
+              title={raceStatusLabel(raceStatus)}
+              aria-label={raceStatusLabel(raceStatus)}
+            />
+          ) : null}
+          <ChatCount count={raceTotalCount} />
+        </div>
+        <SidebarFold
+          open={!raceCollapsed}
+          className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
+        >
+          {!raceCollapsed
+            ? race.worktrees.map((wt) =>
+                renderWorktreeGroup(section, wt, wtDepth, spawnedWorktreesByParent, spawnedRacesByParent),
+              )
+            : null}
+        </SidebarFold>
+      </div>
+    )
+  }
+
   const renderWorktreeGroup = (
     section: SidebarSection,
     wt: SessionWorktreeGroup,
-    depth: 2 | 3,
-  ) => {
+    rawDepth: number,
+    spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
+    spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+  ): ReactNode => {
+    const depth = Math.min(5, Math.max(1, rawDepth))
     const wtCollapsed = Boolean(collapsedProjects[wt.key])
     const wtTotalCount = countWorktreeGroupSessions(wt)
     const isPipelineWt = Boolean(wt.isPipeline || wt.pipeline || wt.pipelineLoop)
@@ -1408,7 +1581,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                     })}
                   </div>
                 ) : null}
-                {wt.sessions.length > 0 ? list(section, wt.key, wt.sessions, depth) : null}
+                {wt.sessions.length > 0
+                  ? list(section, wt.key, wt.sessions, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+                  : null}
               </>
             ) : null}
           </SidebarFold>
@@ -1478,7 +1653,9 @@ export const ChatSidebar = memo(function ChatSidebar({
           open={!wtCollapsed}
           className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
         >
-          {!wtCollapsed && wt.sessions.length > 0 ? list(section, wt.key, wt.sessions, depth) : null}
+          {!wtCollapsed && wt.sessions.length > 0
+            ? list(section, wt.key, wt.sessions, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+            : null}
         </SidebarFold>
       </div>
     )
@@ -1530,11 +1707,9 @@ export const ChatSidebar = memo(function ChatSidebar({
         ) : (
           <div className="mt-2 space-y-1.5">
             {channelsHeader}
-            {sections.map((section) => {
+            {sections.map((section, sectionIdx) => {
               const sectionCollapsed = Boolean(collapsedProjects[`chat.section.${section.kind}`])
-              const count =
-                (section.sessions?.length ?? 0) +
-                (section.groups?.reduce((sum, group) => sum + countSidebarGroupSessions(group), 0) ?? 0)
+              const count = sectionCounts[sectionIdx] ?? 0
               return (
                 <section key={section.kind} className="min-w-0">
                   <div className="sidebar-section-head min-w-0">
@@ -1655,7 +1830,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                             }`}
                             data-testid="sidebar-pinned-agents"
                           >
-                            {list(section, 'pinned', section.sessions, 0)}
+                            {list(section, 'pinned', section.sessions, 0, undefined, undefined, true)}
                           </div>
                         ) : (
                           list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions, 0)
@@ -1726,68 +1901,34 @@ export const ChatSidebar = memo(function ChatSidebar({
                             >
                               {!sectionCollapsed && !collapsed ? (
                                 <>
-                                  {group.sessions.length > 0 ? list(section, group.key, group.sessions, 1) : null}
-                                  {group.races?.map((race) => {
-                                    const raceCollapsed = Boolean(collapsedProjects[race.key])
-                                    const raceTotalCount = countRaceGroupSessions(race)
-                                    const raceStatus = aggregateRaceGroupStatus(race, agentStates, agentStatusSnapshots)
-                                    const raceTooltip = t('sidebar.raceGroupTitle', {
-                                      topic: race.label,
-                                      worktrees: race.worktrees.length,
-                                      agents: raceTotalCount,
-                                    })
-                                    return (
-                                      <div
-                                        key={race.key}
-                                        className="min-w-0"
-                                        data-testid="sidebar-race-group"
-                                        data-race-key={race.key}
-                                        data-race-topic={race.topic}
-                                        data-race-status={raceStatus}
-                                      >
-                                        <div className="sidebar-group-head sidebar-race-head">
-                                          <div
-                                            role="button"
-                                            tabIndex={0}
-                                            className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
-                                            title={raceTooltip}
-                                            aria-expanded={!raceCollapsed}
-                                            data-testid="sidebar-race-toggle"
-                                            onClick={() => toggleProjectGroup(race.key)}
-                                            onKeyDown={(event) => {
-                                              if (event.key !== 'Enter' && event.key !== ' ') return
-                                              event.preventDefault()
-                                              toggleProjectGroup(race.key)
-                                            }}
-                                          >
-                                            <span className="grid size-4 shrink-0 place-items-center" aria-hidden>
-                                              <RaceFoldGlyph collapsed={raceCollapsed} />
-                                            </span>
-                                            <span className="sidebar-label min-w-0 flex-1 truncate">{race.label}</span>
-                                          </div>
-                                          {raceStatus !== 'idle' ? (
-                                            <span
-                                              className={`sidebar-race-status-dot is-${raceStatus}`}
-                                              data-testid="sidebar-race-status"
-                                              data-race-status={raceStatus}
-                                              title={raceStatusLabel(raceStatus)}
-                                              aria-label={raceStatusLabel(raceStatus)}
-                                            />
-                                          ) : null}
-                                          <ChatCount count={raceTotalCount} />
-                                        </div>
-                                        <SidebarFold
-                                          open={!raceCollapsed}
-                                          className="sidebar-session-list sidebar-tree-branch is-depth-2 min-w-0"
-                                        >
-                                          {!raceCollapsed
-                                            ? race.worktrees.map((wt) => renderWorktreeGroup(section, wt, 3))
-                                            : null}
-                                        </SidebarFold>
-                                      </div>
-                                    )
-                                  })}
-                                  {group.worktrees?.map((wt) => renderWorktreeGroup(section, wt, 2))}
+                                  {group.sessions.length > 0
+                                    ? list(
+                                        section,
+                                        group.key,
+                                        group.sessions,
+                                        1,
+                                        group.spawnedWorktreesByParent,
+                                        group.spawnedRacesByParent,
+                                      )
+                                    : null}
+                                  {group.races?.map((race) =>
+                                    renderRaceGroup(
+                                      section,
+                                      race,
+                                      2,
+                                      group.spawnedWorktreesByParent,
+                                      group.spawnedRacesByParent,
+                                    ),
+                                  )}
+                                  {group.worktrees?.map((wt) =>
+                                    renderWorktreeGroup(
+                                      section,
+                                      wt,
+                                      2,
+                                      group.spawnedWorktreesByParent,
+                                      group.spawnedRacesByParent,
+                                    ),
+                                  )}
                                 </>
                               ) : null}
                             </SidebarFold>
