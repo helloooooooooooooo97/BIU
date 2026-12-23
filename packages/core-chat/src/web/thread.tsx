@@ -173,7 +173,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       {loadingOlder ? (
         <div className="mb-3 flex justify-center">
           <span className="inline-flex items-center gap-2 rounded-full bg-(--biu-color-bg-muted) px-3 py-1 text-[11.5px] text-(--biu-color-text-muted)">
-            <span className="size-1.5 animate-pulse rounded-full bg-(--biu-color-text-subtle)" aria-hidden />
+            <span className="size-1.5 rounded-full bg-(--biu-color-text-subtle)" aria-hidden />
             {t('thread.loadingOlder')}
           </span>
         </div>

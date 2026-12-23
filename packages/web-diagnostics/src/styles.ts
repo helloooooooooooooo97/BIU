@@ -63,8 +63,6 @@ const STYLE_CSS = `
 .biu-diag-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .biu-diag-health{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;border:var(--biu-stroke-width) solid transparent;letter-spacing:0.01em}
 .biu-diag-health-dot{width:7px;height:7px;border-radius:999px;background:currentColor;flex:none}
-.biu-diag-health.is-ok .biu-diag-health-dot,.biu-diag-health.is-pulsing .biu-diag-health-dot{animation:biu-diag-pulse 2.2s ease-in-out infinite}
-@keyframes biu-diag-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.42;transform:scale(.85)}}
 .biu-diag-health.is-ok{color:var(--biu-color-ok);background:color-mix(in srgb,var(--biu-color-ok) 13%,transparent);border-color:color-mix(in srgb,var(--biu-color-ok) 32%,transparent)}
 .biu-diag-health.is-warn{color:var(--biu-color-warning);background:color-mix(in srgb,var(--biu-color-warning) 14%,transparent);border-color:color-mix(in srgb,var(--biu-color-warning) 36%,transparent)}
 .biu-diag-health.is-danger{color:var(--biu-color-danger);background:color-mix(in srgb,var(--biu-color-danger) 14%,transparent);border-color:color-mix(in srgb,var(--biu-color-danger) 36%,transparent)}

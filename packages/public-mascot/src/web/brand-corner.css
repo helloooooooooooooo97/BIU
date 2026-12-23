@@ -158,32 +158,9 @@
   border-radius: 8px;
 }
 
-.session-mascot-mark.is-busy > svg {
-  animation: session-mascot-pulse 1.1s ease-in-out infinite;
-}
-
-@keyframes session-mascot-pulse {
-
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 0.72;
-    transform: scale(0.94);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .brand-corner-mascot-btn.is-dancing {
     animation: none;
-  }
-
-  .session-mascot-mark.is-busy > svg {
-    animation: none;
-    opacity: 0.85;
   }
 }
 }

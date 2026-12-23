@@ -8,9 +8,8 @@ const E2E_PRO_CSS = `
 /* DevTools Recording Toolbar Strip */
 .biu-e2e-rec-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:9px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-bg-subtle)}
 .biu-e2e-rec-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.biu-e2e-rec-dot{width:8px;height:8px;border-radius:999px;background:var(--biu-color-danger,#ef4444);flex:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--biu-color-danger,#ef4444) 24%,transparent);animation:biu-e2e-pulse 1.6s ease-in-out infinite}
-.biu-e2e-rec-dot.is-paused{background:var(--biu-color-warning,#d97706);box-shadow:none;animation:none}
-@keyframes biu-e2e-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.86)}}
+.biu-e2e-rec-dot{width:8px;height:8px;border-radius:999px;background:var(--biu-color-danger,#ef4444);flex:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--biu-color-danger,#ef4444) 24%,transparent)}
+.biu-e2e-rec-dot.is-paused{background:var(--biu-color-warning,#d97706);box-shadow:none}
 
 .biu-diag-btn.is-rec-live{border-color:color-mix(in srgb,var(--biu-color-danger,#ef4444) 36%,var(--biu-color-border));background:color-mix(in srgb,var(--biu-color-danger,#ef4444) 8%,var(--biu-color-bg));color:var(--biu-color-text)}
 .biu-diag-btn.is-rec-paused{border-color:color-mix(in srgb,var(--biu-color-warning,#d97706) 48%,var(--biu-color-border));background:color-mix(in srgb,var(--biu-color-warning,#d97706) 14%,var(--biu-color-bg));color:var(--biu-color-warning,#d97706);font-weight:600}

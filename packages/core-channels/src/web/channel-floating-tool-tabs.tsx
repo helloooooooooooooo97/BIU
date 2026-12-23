@@ -376,7 +376,7 @@ export function ChannelFloatingSummaryTab({
       <div className="min-h-0 flex-1 overflow-y-auto rounded-[10px] bg-(--biu-color-bg-muted)/40 p-3 text-[12.5px] leading-relaxed">
         {summaryState?.loading ? (
           <div className="flex items-center justify-center gap-1.5 py-8 text-(--biu-color-text-subtle)">
-            <SparklesIcon className="size-3.5 animate-pulse" />
+            <SparklesIcon className="size-3.5" />
             <span>{t('summary.loading')}</span>
           </div>
         ) : summaryState?.error ? (

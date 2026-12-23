@@ -360,7 +360,7 @@ export const SessionRow = memo(function SessionRow({
       </span>
       {autoNaming ? (
         <SparklesIcon
-          className="size-3.5 shrink-0 animate-pulse text-(--biu-color-accent)"
+          className="size-3.5 shrink-0 text-(--biu-color-accent)"
           data-testid="sidebar-session-auto-naming"
           title={t('sidebar.autoNaming')}
           aria-label={t('sidebar.autoNaming')}
@@ -654,7 +654,7 @@ export const SessionRow = memo(function SessionRow({
         label: autoNaming ? t('sidebar.autoNaming') : t('sidebar.autoName'),
         icon: (
           <SparklesIcon
-            className={chromeIconClass(autoNaming ? 'animate-pulse text-(--biu-color-accent)' : undefined)}
+            className={chromeIconClass(autoNaming ? 'text-(--biu-color-accent)' : undefined)}
           />
         ),
         disabled: autoNaming,
