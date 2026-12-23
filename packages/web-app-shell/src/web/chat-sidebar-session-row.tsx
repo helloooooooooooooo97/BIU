@@ -582,7 +582,7 @@ export const SessionRow = memo(function SessionRow({
       <input
         ref={renameInputRef}
         type="text"
-        className="sidebar-session-rename-input min-w-0 flex-1 rounded bg-(--biu-color-bg) px-1 py-0.5 text-[13.5px] font-medium text-(--biu-color-text) outline-none ring-1 ring-(--biu-color-accent)"
+        className="sidebar-session-rename-input min-w-0 flex-1 rounded border-0 bg-transparent px-1 py-0.5 text-[13.5px] font-medium text-(--biu-color-text) outline-none"
         value={renameDraft}
         placeholder={t('sidebar.renamePlaceholder')}
         aria-label={t('sidebar.rename')}

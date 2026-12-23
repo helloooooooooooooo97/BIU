@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -604,8 +606,19 @@ describe('sidebar active session row click-to-rename', () => {
     fireEvent.click(activeBtn)
     assert.deepEqual(opened, ['pop-inactive', 'pop-active'])
     const input = view2.getByTestId('sidebar-session-rename-input') as HTMLInputElement
+    assert.equal(input.className.includes('border-0'), true)
+    assert.equal(input.className.includes('outline-none'), true)
+    assert.equal(input.className.includes('biu-color-accent'), false)
     fireEvent.change(input, { target: { value: '弹层重命名' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     assert.deepEqual(renamed, [{ id: 'pop-active', title: '弹层重命名' }])
+  })
+
+  it('uses soft borderless styles for rename input and removes focus outline on row main', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8')
+    assert.match(css, /\.sidebar-session-rename-input\s*\{[^}]*border:\s*0;[^}]*outline:\s*none;/s)
+    assert.match(css, /\.sidebar-session-rename-input:focus,\s*\.sidebar-session-rename-input:focus-visible\s*\{[^}]*outline:\s*none;/s)
+    assert.match(css, /\.chat-session-row-main:focus-visible[\s\S]*?outline:\s*none;/)
+    assert.doesNotMatch(css, /sidebar-session-rename-input[\s\S]{0,200}biu-color-accent/)
   })
 })

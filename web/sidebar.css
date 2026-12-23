@@ -399,6 +399,33 @@ html.dark .fsdb-views {
   -webkit-user-drag: none;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row:is(:focus-within) {
+  outline: none;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-main:focus,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-main:focus-visible,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-main > :is(a, button):focus,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-main > :is(a, button):focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.sidebar-session-rename-input {
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--biu-color-border-strong, var(--biu-color-border));
+}
+
+.sidebar-session-rename-input:focus,
+.sidebar-session-rename-input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--biu-color-emphasis-border, var(--biu-color-border));
+}
+
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row>button:not(.sidebar-pipeline-step-badge) {
   margin: 0;
   border: 0;
