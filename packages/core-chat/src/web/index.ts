@@ -46,7 +46,6 @@ const HandoffCreateDialogHost = lazySlot(async () => ({
 const ChatComposer = lazySlot(async () => ({ default: (await import('./composer-lazy-shell.tsx')).LazyChatComposerShell }))
 const ChatConfigBanner = lazySlot(async () => ({ default: (await import('./config-banner.tsx')).ChatConfigBanner }))
 const ApprovalsRail = lazySlot(async () => ({ default: (await import('./approvals.tsx')).ApprovalsRail }))
-const ChatLiveHud = lazySlot(async () => ({ default: (await import('./live-hud.tsx')).ChatLiveHud }))
 const SessionRecordChatSlot = lazySlot(async () => ({
   default: (await import('./sessions-chrome.tsx')).SessionRecordChat,
 }))
@@ -187,7 +186,6 @@ export function apply(ctx: Context) {
   })
   ctx.slots.place('dock', ChatConfigBanner, { key: 'chat-config-banner', order: 1 })
   ctx.slots.place('dock', ApprovalsRail, { key: 'approvals', order: 5, props })
-  ctx.slots.place('dock', ChatLiveHud, { key: 'chat-live-hud', order: 0, props })
   ctx.inject(['databaseUi'], (inner) => {
     const ui = inner.databaseUi as DatabaseUi
     let disposed = false

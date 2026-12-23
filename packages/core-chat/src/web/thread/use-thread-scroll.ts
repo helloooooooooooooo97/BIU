@@ -233,16 +233,37 @@ export function useThreadScroll({
   useLayoutEffect(() => {
     const parent = scrollRef.current
     if (!parent) return
+    let pendingRaf: number | null = null
+    let disposed = false
     const syncViewport = () => {
+      if (disposed) return
       cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
       setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
       syncAwayFromBottom(distanceFromChatBottom(parent))
     }
+    const scheduleSyncViewport = () => {
+      if (disposed || pendingRaf != null) return
+      if (typeof requestAnimationFrame !== 'function') {
+        syncViewport()
+        return
+      }
+      pendingRaf = requestAnimationFrame(() => {
+        pendingRaf = null
+        syncViewport()
+      })
+    }
     syncViewport()
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(syncViewport)
+    const ro = new ResizeObserver(scheduleSyncViewport)
     ro.observe(parent)
-    return () => ro.disconnect()
+    return () => {
+      disposed = true
+      if (pendingRaf != null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingRaf)
+        pendingRaf = null
+      }
+      ro.disconnect()
+    }
   }, [scrollEpoch, forceVirtualize, setHasMeasuredViewport, syncAwayFromBottom])
 
   useLayoutEffect(() => {
@@ -417,25 +438,53 @@ export function useThreadScroll({
     const parent = scrollRef.current
     if (!root || !parent) return
     let deferredByResize = false
-    const pin = () => {
+    let pendingRaf: number | null = null
+    let disposed = false
+    let applying = false
+    const runPin = () => {
+      if (disposed || applying) return
       if (!stickToBottomRef.current) return
       if (root.closest('.is-resizing, .is-split-resizing')) {
         deferredByResize = true
         return
       }
-      applyFollow(parent)
+      applying = true
+      try {
+        applyFollow(parent)
+      } catch (err) {
+        applying = false
+        throw err
+      }
+      applying = false
+    }
+    const schedulePin = () => {
+      if (disposed || applying || pendingRaf != null) return
+      if (!stickToBottomRef.current) return
+      if (typeof requestAnimationFrame !== 'function') {
+        runPin()
+        return
+      }
+      pendingRaf = requestAnimationFrame(() => {
+        pendingRaf = null
+        runPin()
+      })
     }
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(pin)
+    const ro = new ResizeObserver(schedulePin)
     ro.observe(root)
     const onResizeEnd = () => {
       cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
       if (!deferredByResize) return
       deferredByResize = false
-      pin()
+      schedulePin()
     }
     window.addEventListener('biu:split-resize-end', onResizeEnd)
     return () => {
+      disposed = true
+      if (pendingRaf != null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingRaf)
+        pendingRaf = null
+      }
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }

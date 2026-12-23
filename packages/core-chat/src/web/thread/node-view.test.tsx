@@ -9,7 +9,7 @@ import {
   updateWorkspaceAssetTicket,
 } from '@biu/web-client/workspace-transport'
 import type { ChatNode } from '@biu/web-session-view'
-import { extractUserBubbleMedia, NodeViewMemo } from './node-view.tsx'
+import { extractUserBubbleMedia, mayUserBubbleOverflow, NodeViewMemo } from './node-view.tsx'
 
 afterEach(() => {
   cleanup()
@@ -343,6 +343,88 @@ describe('NodeView user bubble collapse fade', () => {
       expect(bubble?.style.maxHeight).toBe('')
     } finally {
       restore()
+    }
+  })
+
+  it('skips mounting ResizeObserver on short single-line bubbles and defers overflow measurement into rAF', () => {
+    expect(mayUserBubbleOverflow('短消息')).toBe(false)
+    expect(mayUserBubbleOverflow('short single line')).toBe(false)
+    expect(mayUserBubbleOverflow('line1\nline2')).toBe(true)
+    expect(mayUserBubbleOverflow('x'.repeat(60))).toBe(true)
+
+    const origRo = globalThis.ResizeObserver
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    let observeCalls = 0
+    const callbacks: ResizeObserverCallback[] = []
+    class MockResizeObserver {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+        callbacks.push(cb)
+      }
+      observe() {
+        observeCalls += 1
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = []
+    let rafId = 1
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = rafId++
+      rafQueue.push({ id, cb })
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      const idx = rafQueue.findIndex((item) => item.id === id)
+      if (idx >= 0) rafQueue.splice(idx, 1)
+    }) as typeof cancelAnimationFrame
+
+    const restore = mockUserBubbleHeights(80, 180)
+    try {
+      // Short single-line bubble mounts zero ResizeObservers
+      const shortView = render(
+        <NodeViewMemo
+          node={{ id: 'u-ro-short', kind: 'user', text: '短消息', ts: 1 }}
+          onInspect={noopInspect}
+          onFork={noopFork}
+        />,
+      )
+      expect(observeCalls).toBe(0)
+      shortView.unmount()
+
+      // Long bubble mounts 1 ResizeObserver and defers setOverflows into rAF (not synchronously in RO callback)
+      const longView = render(
+        <NodeViewMemo
+          node={{ id: 'u-ro-long', kind: 'user', text: '长消息\n'.repeat(12), ts: 2 }}
+          onInspect={noopInspect}
+          onFork={noopFork}
+        />,
+      )
+      expect(observeCalls).toBe(1)
+      expect(longView.container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+
+      // Firing ResizeObserver coalesces into the existing pending rAF without synchronous state update
+      act(() => {
+        callbacks[0]?.([], {} as ResizeObserver)
+        callbacks[0]?.([], {} as ResizeObserver)
+      })
+      expect(rafQueue.length).toBe(1)
+      expect(longView.container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+
+      // Running rAF applies overflow state
+      act(() => {
+        rafQueue.shift()?.cb(16)
+      })
+      expect(longView.container.querySelector('[data-testid="user-expand-fade"]')).toBeTruthy()
+      longView.unmount()
+    } finally {
+      restore()
+      globalThis.ResizeObserver = origRo
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
     }
   })
 })

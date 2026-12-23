@@ -2,7 +2,12 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export const STREAM_TOKEN_CLASS = 'chat-stream-token'
 export const STREAM_BLOCK_CLASS = 'chat-stream-block-in'
+export const STREAM_FRAME_INTERVAL_MS = 33
 const MAX_TOKEN_SPANS_PER_PARENT = 48
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.hidden)
+}
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -82,11 +87,47 @@ export function useSmoothedStreamText(text: string, streaming: boolean): string 
   const [displayed, setDisplayed] = useState(text)
   const displayedRef = useRef(displayed)
   const targetRef = useRef(text)
+  const streamingRef = useRef(streaming)
   const rafRef = useRef<number | null>(null)
-  const lastTsRef = useRef<number>(0)
+  const lastTsRef = useRef<number | null>(null)
 
-  displayedRef.current = displayed
-  targetRef.current = text
+  const tickRef = useRef<(now: number) => void>(() => undefined)
+
+  useLayoutEffect(() => {
+    displayedRef.current = displayed
+    targetRef.current = text
+    streamingRef.current = streaming
+    tickRef.current = (now: number) => {
+      rafRef.current = null
+      if (!streamingRef.current || isDocumentHidden()) {
+        lastTsRef.current = null
+        return
+      }
+      const target = targetRef.current
+      const cur = displayedRef.current
+      if (!target.startsWith(cur) || cur.length >= target.length) {
+        lastTsRef.current = null
+        if (cur !== target) setDisplayed(target)
+        return
+      }
+      if (lastTsRef.current !== null && now - lastTsRef.current < STREAM_FRAME_INTERVAL_MS) {
+        rafRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow))
+        return
+      }
+      const dt = lastTsRef.current !== null ? now - lastTsRef.current : STREAM_FRAME_INTERVAL_MS
+      lastTsRef.current = now
+      const step = computeAdaptiveStreamStep(target.length - cur.length, dt)
+      const nextEnd = snapStreamBoundary(target, cur.length, cur.length + step)
+      const next = target.slice(0, nextEnd)
+      displayedRef.current = next
+      setDisplayed(next)
+      if (nextEnd < target.length) {
+        rafRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow))
+      } else {
+        lastTsRef.current = null
+      }
+    }
+  })
 
   const canSmooth =
     streaming &&
@@ -101,7 +142,7 @@ export function useSmoothedStreamText(text: string, streaming: boolean): string 
         cancelAnimationFrame(rafRef.current)
       }
       rafRef.current = null
-      lastTsRef.current = 0
+      lastTsRef.current = null
     }
 
     if (!streaming || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
@@ -124,34 +165,47 @@ export function useSmoothedStreamText(text: string, streaming: boolean): string 
       return
     }
 
-    if (rafRef.current != null) return
-
-    const tick = (now: number) => {
-      rafRef.current = null
-      const target = targetRef.current
-      const cur = displayedRef.current
-      if (!target.startsWith(cur) || cur.length >= target.length) {
-        lastTsRef.current = 0
-        if (cur !== target) setDisplayed(target)
-        return
-      }
-      const dt = lastTsRef.current > 0 ? now - lastTsRef.current : 16
-      lastTsRef.current = now
-      const step = computeAdaptiveStreamStep(target.length - cur.length, dt)
-      const nextEnd = snapStreamBoundary(target, cur.length, cur.length + step)
-      const next = target.slice(0, nextEnd)
-      displayedRef.current = next
-      setDisplayed(next)
-      if (nextEnd < target.length) {
-        rafRef.current = requestAnimationFrame(tick)
-      } else {
-        lastTsRef.current = 0
-      }
+    if (isDocumentHidden()) {
+      cancel()
+      return
     }
 
-    rafRef.current = requestAnimationFrame(tick)
+    if (rafRef.current != null) return
+
+    rafRef.current = requestAnimationFrame((now) => tickRef.current(now))
     return undefined
   }, [text, streaming])
+
+  useEffect(() => {
+    if (!streaming || typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafRef.current != null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafRef.current)
+          rafRef.current = null
+        }
+        lastTsRef.current = null
+        return
+      }
+      const target = targetRef.current
+      const cur = displayedRef.current
+      if (
+        streamingRef.current &&
+        !prefersReducedMotion() &&
+        typeof requestAnimationFrame === 'function' &&
+        rafRef.current == null &&
+        target.startsWith(cur) &&
+        cur.length < target.length
+      ) {
+        lastTsRef.current = null
+        rafRef.current = requestAnimationFrame((now) => tickRef.current(now))
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [streaming])
 
   useEffect(() => {
     return () => {

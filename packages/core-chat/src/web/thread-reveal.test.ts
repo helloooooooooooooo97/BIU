@@ -409,7 +409,7 @@ describe('follow the sent message from the top', () => {
 })
 
 describe('thread follows the latest message', () => {
-  it('anchors a sent message and follows ResizeObserver growth until user wheels up', () => {
+  it('anchors a sent message and follows ResizeObserver growth until user wheels up', async () => {
     const prevRO = globalThis.ResizeObserver
     const roCallbacks: Array<() => void> = []
     class FakeResizeObserver {
@@ -488,11 +488,15 @@ describe('thread follows the latest message', () => {
       userEl!.getBoundingClientRect = () => box(200, 48)
       replyEl!.getBoundingClientRect = () => box(260, 2000)
 
-      // While stuck to latest, ResizeObserver growth pulls scrollTop to follow the tall reply
+      // While stuck to latest, ResizeObserver growth defers layout follow to rAF (never mutates synchronously in RO)
       Object.defineProperty(scroller, 'scrollHeight', { value: 4200, writable: true, configurable: true })
       scroller.scrollTop = 100
       act(() => {
         for (const cb of roCallbacks) cb()
+      })
+      expect(scroller.scrollTop).toBe(100)
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)))
       })
       expect(scroller.scrollTop).toBeGreaterThan(100)
 
@@ -504,6 +508,9 @@ describe('thread follows the latest message', () => {
       Object.defineProperty(scroller, 'scrollHeight', { value: 4800, writable: true, configurable: true })
       act(() => {
         for (const cb of roCallbacks) cb()
+      })
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)))
       })
       expect(scroller.scrollTop).toBe(450)
     } finally {

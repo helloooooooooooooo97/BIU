@@ -47,17 +47,21 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     activeSession?.goal && (activeSession.goal.status === 'pursuing' || activeSession.goal.status === 'paused'),
   )
   const pickState = usePickState(pick)
-  const agentStatuses = useSyncExternalStore(
+  const pending = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
+    () => false,
   )
-  const agentSnap = agentId ? agentStatuses.get(agentId) ?? null : null
-  const pending = Boolean(isAgentStateActive(agentSnap?.state))
-  const terminalBinding =
-    agentSnap?.engine.kind === 'terminal-cli' && agentSnap.engine.terminal?.terminalSessionId
-      ? agentSnap.engine.terminal
-      : null
+  const terminalBinding = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => {
+      const snap = agentId ? getAgentStatusesSnapshot().get(agentId) : undefined
+      return snap?.engine.kind === 'terminal-cli' && snap.engine.terminal?.terminalSessionId
+        ? snap.engine.terminal
+        : null
+    },
+    () => null,
+  )
   const terminalTakeover = terminalBinding && agentId
     ? {
         agentId,

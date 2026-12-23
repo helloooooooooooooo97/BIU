@@ -1,9 +1,9 @@
-import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getAgentStatusesSnapshot, isAgentStateActive, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import './chat-thread.css'
 import { useNavigate } from 'react-router-dom'
 import type { SessionRuntime } from '@biu/types/session'
-import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import type { SlotProps } from '@biu/types/slots'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
@@ -22,6 +22,9 @@ import { useThreadScroll } from './thread/use-thread-scroll.ts'
 export { groupNodesIntoTurns } from './thread-reveal.ts'
 export { splitReplyForDisplay }
 export { CHAT_VIRTUAL_THRESHOLD, USER_BUBBLE_CLAMP_PX, userBubbleClips, ChatNodeList }
+
+const EMPTY_SENDER_IDS: readonly string[] = []
+const EMPTY_SESSIONS: SessionListItem[] = []
 
 export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const t = useT(CHAT_I18N_NS)
@@ -66,27 +69,66 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     const start = revealStart >= turns.length ? firstPaintStartIndex(turns.length) : revealStart
     return start <= 0 ? turns : turns.slice(start)
   }, [turns, revealStart, virtualize])
-  const agentStatuses = useSyncExternalStore(
+  const pending = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
   )
-  const pending = Boolean(agentId && isAgentStateActive(agentStatuses.get(agentId)?.state))
-  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
-  const activeStatus = agentId ? agentStatuses.get(agentId) : undefined
-  const activeSession = useMemo(
-    () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
-    [agentId, sessions],
+  const storeRuntime = useSyncExternalStore(
+    subscribeAgentStatuses,
+    (): SessionRuntime | undefined => {
+      if (!agentId) return undefined
+      const status = getAgentStatusesSnapshot().get(agentId)
+      const engine = status && status.revision > 0 ? status.engine : undefined
+      if (!engine) return undefined
+      if (engine.kind === 'acp') return 'acp'
+      if (engine.kind === 'terminal-cli') return engine.terminal?.fallbackKind
+      if (engine.kind === 'native') return 'native'
+      return undefined
+    },
+    () => undefined,
   )
-  const storeEngine = activeStatus && activeStatus.revision > 0 ? activeStatus.engine : undefined
-  const runtime: SessionRuntime | undefined =
-    storeEngine?.kind === 'acp'
-      ? 'acp'
-      : storeEngine?.kind === 'terminal-cli'
-        ? (storeEngine.terminal?.fallbackKind ?? activeSession?.runtime)
-        : storeEngine?.kind === 'native'
-          ? 'native'
-          : activeSession?.runtime
+  const activeSessionRuntime = useSessionViewValue(
+    sessionSource,
+    (state) => (state.agentId ? state.sessions.find((item) => item.id === state.agentId)?.runtime : undefined),
+  )
+  const runtime: SessionRuntime | undefined = storeRuntime ?? activeSessionRuntime
+  const senderAgentIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
+      if (
+        node.kind === 'user' &&
+        (node.sender?.type === 'session' || node.sender?.type === 'agent') &&
+        node.sender.agentId
+      ) {
+        ids.add(node.sender.agentId)
+      }
+    }
+    return ids.size > 0 ? Array.from(ids) : EMPTY_SENDER_IDS
+  }, [nodes])
+  const senderSessionsCacheRef = useRef<{ key: string; items: SessionListItem[] }>({
+    key: '',
+    items: EMPTY_SESSIONS,
+  })
+  const senderSessions = useSessionViewValue(sessionSource, (state) => {
+    if (senderAgentIds.length === 0) return EMPTY_SESSIONS
+    let key = ''
+    const matched: SessionListItem[] = []
+    for (let i = 0; i < senderAgentIds.length; i += 1) {
+      const id = senderAgentIds[i]!
+      const item = state.sessions.find((s) => s.id === id)
+      if (!item) continue
+      matched.push(item)
+      key += `${item.id}\0${item.title ?? ''}\0${item.mascot?.shape ?? ''}\0${item.mascot?.color ?? ''}\0${item.mascot?.eye ?? ''}\n`
+    }
+    if (senderSessionsCacheRef.current.key === key) {
+      return senderSessionsCacheRef.current.items
+    }
+    const next = matched.length > 0 ? matched : EMPTY_SESSIONS
+    senderSessionsCacheRef.current = { key, items: next }
+    return next
+  })
   const error = useSessionViewValue(sessionSource, (state) => state.error)
   const hasMoreOlder = useSessionViewValue(sessionSource, (state) => state.hasMoreOlder)
   const loadingOlder = useSessionViewValue(sessionSource, (state) => state.loadingOlder)
@@ -183,7 +225,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         turns={mountedTurns}
         onInspect={onInspect}
         onFork={onFork}
-        sessions={sessions}
+        sessions={senderSessions}
         agentId={agentId ?? undefined}
         runtime={runtime}
         virtualize={virtualize}

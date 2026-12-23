@@ -7,6 +7,8 @@ import { pickDomAttrs, pickPreview } from '@biu/core-pick/web'
 import { groupNodesIntoTurns } from '../thread-reveal.ts'
 import { NodeViewMemo } from './node-view.tsx'
 
+const EMPTY_SESSIONS: SessionListItem[] = []
+
 /**
  * 消息列表：
  * - 非虚拟化模式（独立调用或短对话）：全量挂载，屏外绘制交给 content-visibility。
@@ -18,7 +20,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   turns: pregroupedTurns,
   onInspect,
   onFork,
-  sessions = [],
+  sessions = EMPTY_SESSIONS,
   agentId,
   runtime,
   newestFirst = false,
@@ -99,6 +101,7 @@ export const ChatNodeList = memo(function ChatNodeList({
     estimateSize: () => 220,
     overscan: 4,
     enabled: virtualize,
+    useFlushSync: false,
     measureElement: (el) => {
       const h = Math.round(el.getBoundingClientRect().height) || (el as HTMLElement).offsetHeight
       return h > 0 ? h : 220

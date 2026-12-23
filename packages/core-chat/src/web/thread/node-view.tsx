@@ -86,6 +86,12 @@ export function userBubbleClips(el: { scrollHeight: number; clientHeight: number
   return el.scrollHeight > el.clientHeight + 1
 }
 
+/** Short single-line plain text cannot overflow USER_BUBBLE_CLAMP_PX (80px); skip ResizeObserver. */
+export function mayUserBubbleOverflow(text: string, hasHeader = false): boolean {
+  if (text.includes('\n') || text.includes('<pick')) return true
+  return text.length >= (hasHeader ? 24 : 48)
+}
+
 function NodeView({
   node,
   replyForUser,
@@ -125,38 +131,71 @@ function NodeView({
     [agentId, node],
   )
   const userText = userMedia.displayText
+  const canPossiblyOverflow =
+    node.kind === 'user' && mayUserBubbleOverflow(userText, node.kindTag === 'inject')
 
   useLayoutEffect(() => {
     if (node.kind !== 'user') return
     const el = bubbleRef.current
-    if (!el) {
-      setOverflows(false)
+    if (!el || !canPossiblyOverflow) {
+      setOverflows((prev) => (prev ? false : prev))
       return
     }
+    if (expanded) return
     let deferredByResize = false
+    let pendingRaf: number | null = null
+    let disposed = false
+    let lastClips: boolean | null = null
     const measure = () => {
-      if (expanded) return
+      if (disposed) return
       if (el.closest('.is-resizing, .is-split-resizing')) {
         deferredByResize = true
         return
       }
-      setOverflows(userBubbleClips(el))
+      const next = userBubbleClips(el)
+      if (lastClips === next) return
+      lastClips = next
+      setOverflows((prev) => (prev === next ? prev : next))
     }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
+    const scheduleMeasure = () => {
+      if (disposed || pendingRaf != null) return
+      if (typeof requestAnimationFrame !== 'function') {
+        measure()
+        return
+      }
+      pendingRaf = requestAnimationFrame(() => {
+        pendingRaf = null
+        measure()
+      })
+    }
+    scheduleMeasure()
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        disposed = true
+        if (pendingRaf != null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(pendingRaf)
+          pendingRaf = null
+        }
+      }
+    }
+    const ro = new ResizeObserver(scheduleMeasure)
     ro.observe(el)
     const onResizeEnd = () => {
       if (!deferredByResize) return
       deferredByResize = false
-      measure()
+      scheduleMeasure()
     }
     window.addEventListener('biu:split-resize-end', onResizeEnd)
     return () => {
+      disposed = true
+      if (pendingRaf != null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingRaf)
+        pendingRaf = null
+      }
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }
-  }, [expanded, node.kind, userText])
+  }, [canPossiblyOverflow, expanded, node.kind, userText])
 
   if (node.kind === 'user') {
     const { displayText, displayImages } = userMedia

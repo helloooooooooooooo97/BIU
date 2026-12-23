@@ -53,10 +53,19 @@
 
 .agent-status-ring.is-working .agent-status-ring-svg {
   transform-origin: 50% 50%;
-  will-change: transform;
-  backface-visibility: hidden;
   contain: strict;
+  animation: agent-status-ring-spin 1.15s steps(12, end) infinite;
+}
+
+/* Keep smooth spin only on featured/larger avatars (size > 18px) or active rows */
+.agent-status-ring.is-working[data-ring-inset]:not([data-ring-inset='3']) .agent-status-ring-svg,
+.is-active > .sidebar-mascot > .agent-status-ring.is-working .agent-status-ring-svg {
   animation: agent-status-ring-spin 1.15s linear infinite;
+}
+
+:root[data-page-hidden='true'] .agent-status-ring.is-working .agent-status-ring-svg,
+html.is-page-hidden .agent-status-ring.is-working .agent-status-ring-svg {
+  animation-play-state: paused;
 }
 
 .agent-status-ring.is-review .agent-status-ring-sweep {
@@ -85,9 +94,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-status-ring.is-working .agent-status-ring-svg {
+  .agent-status-ring.is-working .agent-status-ring-svg,
+  .agent-status-ring.is-working[data-ring-inset]:not([data-ring-inset='3']) .agent-status-ring-svg,
+  .is-active > .sidebar-mascot > .agent-status-ring.is-working .agent-status-ring-svg {
     animation: none;
-    will-change: auto;
   }
 
   .agent-status-ring.is-review .agent-status-ring-sweep {
