@@ -33,7 +33,9 @@ import { countFilterRules, type FilterGroup, type SortRule } from '../query-logi
 import type { BrowserDialogState } from './browser-dialogs.tsx'
 import { askNewPlugin } from './browser-row-title.tsx'
 import { LocalText } from './controls.tsx'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import {
+  COMMENTS_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
@@ -1053,7 +1055,9 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   />
                 </Suspense>
               ) : null}
-              {canCreate || canAskNewPlugin ? (
+              {canCreate || canAskNewPlugin ? (() => {
+                const isCommentsCollection = normalizedCollection === COMMENTS_COLLECTION_PATH
+                return (
                 <div className="fsdb-create-group">
                   <button
                     type="button"
@@ -1063,12 +1067,13 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     data-testid={canAskNewPlugin ? 'fsdb-ask-new-plugin' : undefined}
                     onClick={() => {
                       if (canAskNewPlugin) askNewPlugin(createScope)
+                      else if (isCommentsCollection) emitAppEvent('biu:start-ui-annotator')
                       else void createRecord()
                     }}
                   >
                     {t('toolbar.new')}
                   </button>
-                  {isDataOverview ? (
+                  {isCommentsCollection ? null : isDataOverview ? (
                     <HeadlessDismiss enabled={createTypeOpen} onDismiss={() => setCreateTypeOpen(false)}>
                       <div className="fsdb-create-scope-wrap">
                         <button
@@ -1165,7 +1170,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     </HeadlessDismiss>
                   )}
                 </div>
-              ) : null}
+                )
+              })() : null}
             </>
           ) : null}
         </div>

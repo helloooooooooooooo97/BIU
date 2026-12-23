@@ -514,7 +514,7 @@ export const zhCN: Record<string, string> = {
   'notices.commentsOpenAria': '{count} 条未解决批注',
   'notices.annotatorPinsShow': '显示页面批注图钉',
   'notices.annotatorPinsHide': '隐藏页面批注图钉',
-  'notices.annotatorEnable': '开启全局批注模式（⌘⇧.）',
+  'notices.annotatorEnable': '开启全局批注模式（⌘M）',
   'notices.annotatorDisable': '退出全局批注模式（Esc）',
   'notices.terminal': '终端',
   'notices.settings': '设置',

@@ -312,3 +312,44 @@ test('fsdb.css styles toolbar star button as solid grey unstarred and yellow sta
     /\.fsdb-page \.tasks-toolbar-right \.tasks-refresh\.fsdb-star-btn\.is-starred svg\{color:var\(--biu-color-warning-on-surface\);fill:currentColor\}/,
   )
 })
+
+test('clicking 新建 in /comments toolbar emits biu:start-ui-annotator instead of creating a blank record', () => {
+  let created = 0
+  let started = 0
+  const onStart = () => {
+    started += 1
+  }
+  window.addEventListener('biu:start-ui-annotator', onStart)
+
+  try {
+    const view = render(
+      <BrowserListChrome
+        {...makeProps(
+          normalizeSavedView({
+            id: 'all',
+            name: '全部批注',
+            mode: 'table',
+            sortField: 'updatedAt',
+            sortDir: 'desc',
+            filters: {},
+            columns: [],
+          }),
+          {
+            collectionPath: '/comments',
+            title: '批注',
+            createRecord: () => {
+              created += 1
+            },
+          },
+        )}
+      />,
+    )
+
+    assert.equal(view.queryByRole('button', { name: '新建归属' }), null)
+    fireEvent.click(view.getByRole('button', { name: '新建记录' }))
+    assert.equal(started, 1)
+    assert.equal(created, 0)
+  } finally {
+    window.removeEventListener('biu:start-ui-annotator', onStart)
+  }
+})

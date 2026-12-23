@@ -217,6 +217,7 @@ export interface BiuEventMap {
   'biu:toggle-shell-sidebar': undefined
   'biu:collapse-shell-sidebar': undefined
   'biu:expand-shell-sidebar': undefined
+  'biu:start-ui-annotator': undefined
 
   // Pick, editor & fsdb bridge
   'biu:pick-mode': PickModeEventDetail | undefined
