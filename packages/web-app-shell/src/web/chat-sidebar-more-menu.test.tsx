@@ -350,3 +350,262 @@ describe('sidebar agent row more menu', () => {
     assert.equal(view.queryByTestId('sidebar-row-menu-delete'), null)
   })
 })
+
+describe('sidebar active session row click-to-rename', () => {
+  it('does not rename when clicking an inactive row, and enters inline rename when clicking an active row (Enter saves, Escape cancels)', () => {
+    const mock = createMockSessionView(
+      [makeSession('active-1', '主代理'), makeSession('other-2', '副代理')],
+      'active-1',
+    )
+    let expandChatCount = 0
+    const openedAgents: string[] = []
+    const offExpand = onAppEvent('biu:expand-chat', () => {
+      expandChatCount += 1
+    })
+    const offOpen = onAppEvent('biu:open-agent', (detail) => {
+      openedAgents.push(detail.agentId)
+    })
+
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/active-1']}>
+          <ChatSidebar
+            routeAgentId="active-1"
+            useSessionView={mock.useSessionView}
+            sessionView={mock.sessionView}
+          />
+        </MemoryRouter>,
+      )
+
+      // 1) Inactive row: clicking follows normal navigation and does not enter rename mode
+      const otherRow = findRow(view.container, 'other-2')
+      const otherLink = otherRow.querySelector<HTMLAnchorElement>('a')!
+      fireEvent.click(otherLink)
+      assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+      assert.equal(expandChatCount, 1)
+
+      // 2) Active row: clicking enters inline rename without emitting navigation events
+      const activeRow = findRow(view.container, 'active-1')
+      const activeLink = activeRow.querySelector<HTMLAnchorElement>('a')!
+      fireEvent.click(activeLink)
+      const input1 = view.getByTestId('sidebar-session-rename-input') as HTMLInputElement
+      assert.equal(input1.value, '主代理')
+      assert.equal(document.activeElement, input1)
+      assert.equal(expandChatCount, 1)
+      assert.deepEqual(openedAgents, [])
+
+      // Escape cancels without saving
+      fireEvent.change(input1, { target: { value: '放弃的标题' } })
+      fireEvent.keyDown(input1, { key: 'Escape' })
+      assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+      assert.deepEqual(mock.renameCalls, [])
+
+      // Clicking again enters rename; Enter saves trimmed title
+      fireEvent.click(activeRow.querySelector<HTMLAnchorElement>('a')!)
+      const input2 = view.getByTestId('sidebar-session-rename-input') as HTMLInputElement
+      fireEvent.change(input2, { target: { value: '  新主代理  ' } })
+      fireEvent.keyDown(input2, { key: 'Enter' })
+      assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+      assert.deepEqual(mock.renameCalls, [{ id: 'active-1', title: '新主代理' }])
+    } finally {
+      offExpand()
+      offOpen()
+    }
+  })
+
+  it('respects permission and state gates (canEdit, onRename, autoNaming, iconRail)', () => {
+    const cases: Array<{
+      name: string
+      props: Partial<Parameters<typeof SessionRow>[0]>
+    }> = [
+      { name: 'read-only row (canEdit=false)', props: { canEdit: false } },
+      { name: 'missing onRename', props: { onRename: undefined } },
+      { name: 'autoNaming in progress', props: { autoNaming: true } },
+      { name: 'iconRail mode', props: { iconRail: true } },
+    ]
+
+    for (const c of cases) {
+      const item = makeSession('gated-1', '受限代理')
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/gated-1']}>
+          <SessionRow
+            item={item}
+            active
+            busy={false}
+            dancing={false}
+            rowMainProps={rowMainProps}
+            onPin={() => undefined}
+            onRename={() => undefined}
+            {...c.props}
+          />
+        </MemoryRouter>,
+      )
+
+      const link = view.container.querySelector<HTMLAnchorElement>('a')!
+      fireEvent.click(link)
+      assert.equal(
+        view.queryByTestId('sidebar-session-rename-input'),
+        null,
+        `expected no rename input for ${c.name}`,
+      )
+      cleanup()
+    }
+  })
+
+  it('does not trigger rename on modifier keys or non-primary mouse button clicks', () => {
+    const item = makeSession('mod-1', '修饰键测试')
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/mod-1']}>
+        <SessionRow
+          item={item}
+          active
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          onPin={() => undefined}
+          onRename={() => undefined}
+        />
+      </MemoryRouter>,
+    )
+
+    const link = view.container.querySelector<HTMLAnchorElement>('a')!
+    const nonTriggerClicks = [
+      { metaKey: true },
+      { ctrlKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { button: 1 },
+      { button: 2 },
+    ]
+
+    for (const init of nonTriggerClicks) {
+      fireEvent.click(link, init)
+      assert.equal(
+        view.queryByTestId('sidebar-session-rename-input'),
+        null,
+        `expected no rename input for click ${JSON.stringify(init)}`,
+      )
+    }
+
+    // Plain primary click still works
+    fireEvent.click(link, { button: 0 })
+    assert.ok(view.getByTestId('sidebar-session-rename-input'))
+  })
+
+  it('supports hasSpawnFold active rows without mis-triggering on fold button or side controls', () => {
+    const item = makeSession('parent-1', '父代理')
+    let foldToggled = 0
+    let pinToggled = 0
+    const renames: Array<{ id: string; title: string }> = []
+
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/parent-1']}>
+        <SessionRow
+          item={item}
+          active
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          spawnMeta={{
+            depth: 0,
+            visualDepth: 0,
+            effectiveDepth: 0,
+            descendantCount: 2,
+            collapsed: false,
+            onToggleChildren: () => {
+              foldToggled += 1
+            },
+          }}
+          onPin={() => {
+            pinToggled += 1
+          }}
+          onRename={(row, next) => renames.push({ id: row.id, title: next })}
+        />
+      </MemoryRouter>,
+    )
+
+    // Clicking spawn fold button toggles children without renaming
+    fireEvent.click(view.getByTestId('sidebar-spawn-toggle'))
+    assert.equal(foldToggled, 1)
+    assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+
+    // Clicking star button toggles pin without renaming
+    const starBtn = view.container.querySelector<HTMLButtonElement>('.chat-session-row-star')!
+    fireEvent.click(starBtn)
+    assert.equal(pinToggled, 1)
+    assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+
+    // Clicking more menu button opens menu without renaming
+    fireEvent.click(view.getByTestId('sidebar-row-more'))
+    assert.ok(view.getByTestId('sidebar-row-menu'))
+    assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+
+    // Clicking runtime badge does not rename
+    fireEvent.click(view.getByTestId('sidebar-session-native-badge'))
+    assert.equal(view.queryByTestId('sidebar-session-rename-input'), null)
+
+    // Clicking the main link of the active hasSpawnFold row enters rename mode
+    const mainLink = view.container.querySelector<HTMLAnchorElement>('a')!
+    fireEvent.click(mainLink)
+    const input = view.getByTestId('sidebar-session-rename-input') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '父代理重命名' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    assert.deepEqual(renames, [{ id: 'parent-1', title: '父代理重命名' }])
+  })
+
+  it('handles popover mode (onOpen) safely for inactive and active rows', () => {
+    const opened: string[] = []
+    const renamed: Array<{ id: string; title: string }> = []
+    const inactiveItem = makeSession('pop-inactive', '未选中代理')
+    const activeItem = makeSession('pop-active', '已选中代理')
+
+    // 1) Inactive row with onOpen calls onOpen and does not rename
+    const view1 = render(
+      <MemoryRouter initialEntries={['/agents/pop-active']}>
+        <SessionRow
+          item={inactiveItem}
+          active={false}
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          onOpen={(row) => opened.push(row.id)}
+          onPin={() => undefined}
+          onRename={(row, next) => renamed.push({ id: row.id, title: next })}
+        />
+      </MemoryRouter>,
+    )
+    fireEvent.click(view1.container.querySelector<HTMLButtonElement>('.chat-session-row-main')!)
+    assert.deepEqual(opened, ['pop-inactive'])
+    assert.equal(view1.queryByTestId('sidebar-session-rename-input'), null)
+    cleanup()
+
+    // 2) Active row with onOpen enters rename without calling onOpen (keeps popover open)
+    const view2 = render(
+      <MemoryRouter initialEntries={['/agents/pop-active']}>
+        <SessionRow
+          item={activeItem}
+          active
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          onOpen={(row) => opened.push(row.id)}
+          onPin={() => undefined}
+          onRename={(row, next) => renamed.push({ id: row.id, title: next })}
+        />
+      </MemoryRouter>,
+    )
+    const activeBtn = view2.container.querySelector<HTMLButtonElement>('.chat-session-row-main')!
+    // Modifier click falls through to onOpen
+    fireEvent.click(activeBtn, { shiftKey: true })
+    assert.deepEqual(opened, ['pop-inactive', 'pop-active'])
+    assert.equal(view2.queryByTestId('sidebar-session-rename-input'), null)
+
+    // Plain click enters inline rename without calling onOpen again
+    fireEvent.click(activeBtn)
+    assert.deepEqual(opened, ['pop-inactive', 'pop-active'])
+    const input = view2.getByTestId('sidebar-session-rename-input') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '弹层重命名' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    assert.deepEqual(renamed, [{ id: 'pop-active', title: '弹层重命名' }])
+  })
+})
