@@ -54,12 +54,6 @@
 .agent-status-ring.is-working .agent-status-ring-svg {
   transform-origin: 50% 50%;
   contain: strict;
-  animation: agent-status-ring-spin 1.15s steps(12, end) infinite;
-}
-
-/* Keep smooth spin only on featured/larger avatars (size > 18px) or active rows */
-.agent-status-ring.is-working[data-ring-inset]:not([data-ring-inset='3']) .agent-status-ring-svg,
-.is-active > .sidebar-mascot > .agent-status-ring.is-working .agent-status-ring-svg {
   animation: agent-status-ring-spin 1.15s linear infinite;
 }
 

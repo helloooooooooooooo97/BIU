@@ -253,11 +253,11 @@ describe('SidebarMascot and GrokBotAvatar zero-RAF discipline', () => {
 })
 
 describe('agent-status-ring CSS safeguards', () => {
-  it('defines reduced-motion and page-hidden pauses, avoids permanent GPU layer promotion, and uses stepped default spin', () => {
+  it('defines reduced-motion and page-hidden pauses, avoids permanent GPU layer promotion, and uses smooth linear spin', () => {
     const ringCss = readFileSync(resolve(import.meta.dirname, './agent-status-ring.css'), 'utf8')
     expect(ringCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/)
-    expect(ringCss).toContain('agent-status-ring-spin 1.15s steps(12, end) infinite')
     expect(ringCss).toContain('agent-status-ring-spin 1.15s linear infinite')
+    expect(ringCss).not.toContain('steps(12, end)')
     expect(ringCss).toContain('animation-play-state: paused')
     expect(ringCss).not.toContain('will-change: transform')
     expect(ringCss).not.toContain('backface-visibility: hidden')
