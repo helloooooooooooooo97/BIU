@@ -359,6 +359,57 @@ test('ChatSidebar renders 5-state orbital rings, waiting/error row hints, and cl
   assert.ok(view.queryByText('运行代理'))
   assert.equal(view.queryByText('空闲代理'), null)
   assert.equal(view.queryByText('审批代理'), null)
+
+  // Import button is removed from the Agents section header
+  assert.equal(view.queryByTestId('sidebar-import-biu'), null)
+
+  // Clicking non-idle filter clears working quick filter, activates non-idle, keeps all non-idle states and hides idle
+  const nonIdleBtn = view.getByTestId('sidebar-non-idle-filter')
+  assert.equal(nonIdleBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(nonIdleBtn.getAttribute('data-active'), 'false')
+  await act(async () => {
+    fireEvent.click(nonIdleBtn)
+  })
+  assert.equal(nonIdleBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(nonIdleBtn.getAttribute('data-active'), 'true')
+  assert.ok(nonIdleBtn.classList.contains('is-active'))
+  assert.equal(workingBtn.getAttribute('aria-pressed'), 'false')
+  assert.ok(view.queryByText('审批代理'))
+  assert.ok(view.queryByText('异常代理'))
+  assert.ok(view.queryByText('待看代理'))
+  assert.ok(view.queryByText('运行代理'))
+  assert.equal(view.queryByText('空闲代理'), null)
+  // Synced with sidebar filter menu persisted prefs (status: 'nonIdle')
+  assert.equal(JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}').status, 'nonIdle')
+
+  // Switching to attention quick filter while non-idle is active stays mutually exclusive and resets status pref to 'all'
+  await act(async () => {
+    fireEvent.click(attentionBtn)
+  })
+  assert.equal(attentionBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(nonIdleBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}').status, 'all')
+  assert.equal(view.queryByText('运行代理'), null)
+  assert.equal(view.queryByText('空闲代理'), null)
+
+  // Toggling non-idle on and then off restores all agents
+  await act(async () => {
+    fireEvent.click(nonIdleBtn)
+  })
+  assert.equal(nonIdleBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(view.queryByText('空闲代理'), null)
+  await act(async () => {
+    fireEvent.click(nonIdleBtn)
+  })
+  assert.equal(nonIdleBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(nonIdleBtn.getAttribute('data-active'), 'false')
+  assert.equal(JSON.parse(window.localStorage.getItem('biu.sidebar.agents.view') ?? '{}').status, 'all')
+  assert.ok(view.queryByText('空闲代理'))
+  assert.ok(view.queryByText('审批代理'))
+  assert.ok(view.queryByText('异常代理'))
+  assert.ok(view.queryByText('待看代理'))
+  assert.ok(view.queryByText('运行代理'))
+  window.localStorage.removeItem('biu.sidebar.agents.view')
 })
 
 test('ChatSidebar hides section status pills when all agents are idle', () => {
@@ -386,6 +437,8 @@ test('ChatSidebar hides section status pills when all agents are idle', () => {
     </MemoryRouter>,
   )
   assert.equal(view.queryByTestId('sidebar-agent-status-pills'), null)
+  assert.equal(view.queryByTestId('sidebar-import-biu'), null)
+  assert.ok(view.queryByTestId('sidebar-non-idle-filter'))
 })
 
 test('P1 #12: ChatSidebar keeps agentStates and WindowedSessionList memoized when agentStatusSnapshots only updates title or non-attention summary', async () => {
@@ -2641,6 +2694,7 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   assert.match(css, /\.sidebar-spawn-branch\.is-spawn-guide-3 > \.sidebar-fold-inner > \.min-w-0 > \.sidebar-group-head > \[role='button'\]\s*\{\s*padding-left:\s*48px;/s)
   // Right-column alignment: section head / group head / runtime badge share 0 gap, 8px right padding, and 24px icon slots with 0 margin
   assert.match(css, /\.sidebar-section-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
+  assert.match(css, /\.sidebar-non-idle-btn\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
   assert.match(css, /\.sidebar-group-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
   assert.match(css, /\.sidebar-runtime-badge\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)

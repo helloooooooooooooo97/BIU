@@ -256,12 +256,29 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
     })
     assert.deepEqual(visibleIds(), ['pinned-idle', 'waiting-1'])
 
-    // Unpinning pinned-idle via row star button immediately makes it subject to the active filter
+    // Header quick filter "non-idle" preserves the idle pinned agent and all non-idle agents while hiding regular-idle
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-non-idle-filter'))
+    })
+    assert.equal(view.getByTestId('sidebar-non-idle-filter').getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(visibleIds(), ['pinned-idle', 'working-1', 'waiting-1'])
+
+    // Clicking "non-idle" again restores regular-idle (sorted by pinned desc, updatedAt desc)
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-non-idle-filter'))
+    })
+    assert.equal(view.getByTestId('sidebar-non-idle-filter').getAttribute('aria-pressed'), 'false')
+    assert.deepEqual(visibleIds(), ['pinned-idle', 'regular-idle', 'working-1', 'waiting-1'])
+
+    // Re-enable "non-idle" and unpin pinned-idle -> it is now filtered out immediately
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-non-idle-filter'))
+    })
     await act(async () => {
       fireEvent.click(pinnedRow.querySelector<HTMLButtonElement>('.chat-session-row-star')!)
     })
     assert.deepEqual(mock.pinCalls, [{ id: 'pinned-idle', pinned: false }])
-    assert.deepEqual(visibleIds(), ['waiting-1'])
+    assert.deepEqual(visibleIds(), ['working-1', 'waiting-1'])
   })
 
   it('renders pinned agents directly below the Agents header and above project groups without duplication, even under filters', async () => {

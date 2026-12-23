@@ -699,6 +699,8 @@ export const zhCN: Record<string, string> = {
   'sidebar.filterAttentionActive': '已筛选需要关注的代理（点击取消）',
   'sidebar.filterWorking': '筛选运行中的代理（再次点击取消）',
   'sidebar.filterWorkingActive': '已筛选运行中的代理（点击取消）',
+  'sidebar.filterNonIdle': '只看非空闲代理',
+  'sidebar.filterNonIdleActive': '显示全部代理',
   'sidebar.starred': '收藏',
   'sidebar.starredAll': '全部',
   'sidebar.starredOnly': '仅收藏',
