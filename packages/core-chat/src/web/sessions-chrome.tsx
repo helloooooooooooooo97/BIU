@@ -91,7 +91,9 @@ function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number })
   const status = statusSnap?.state
   const busy = isAgentStateActive(status)
   const identity = resolveSessionMascot(agentId, sessionMascot(record))
-  return <SidebarMascot size={size} agentId={agentId} identity={identity} status={status} busy={busy} animate={false} title="" />
+  // For hero slots (e.g. 78px detail title icon), reserve outer space so mascot + orbital ring fit cleanly.
+  const mascotSize = size >= 64 ? Math.round((size * 56) / 78) : size
+  return <SidebarMascot size={mascotSize} agentId={agentId} identity={identity} status={status} busy={busy} animate={false} title="" />
 }
 
 function SessionTitle({ label }: { record: DbRecord; label: string }) {
