@@ -66,7 +66,10 @@
   align-items: center;
   gap: 4px;
   padding: 0 12px 10px;
+  border-bottom: var(--biu-stroke-width, 1px) solid var(--biu-color-border);
+  margin-bottom: 6px;
   flex: none;
+  flex-wrap: nowrap;
 }
 
 .fsdb-auto-pill {
@@ -77,6 +80,7 @@
   color: var(--biu-color-text-muted);
   font-size: var(--biu-font-size-2, 12px);
   font-weight: var(--biu-font-weight-medium, 500);
+  white-space: nowrap;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
   transition: background-color 120ms ease, color 120ms ease;
@@ -334,6 +338,42 @@
   background: color-mix(in srgb, var(--biu-color-danger) 12%, transparent);
 }
 
+.fsdb-auto-btn.is-icon.is-danger {
+  border-color: transparent;
+  color: var(--biu-color-icon);
+}
+
+.fsdb-auto-btn.is-icon.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--biu-color-danger) 14%, transparent);
+  color: var(--biu-color-danger);
+}
+
+/* Ghost sidebar button — declared after .fsdb-auto-btn so border stays transparent */
+.fsdb-auto-btn.fsdb-auto-sidebar-new {
+  width: 100%;
+  justify-content: flex-start;
+  height: 32px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+}
+
+.fsdb-auto-btn.fsdb-auto-sidebar-new:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.fsdb-auto-btn {
+  white-space: nowrap;
+  flex: none;
+}
+
+.fsdb-auto-badge-btn {
+  border: 0;
+  cursor: pointer;
+}
+
 /* Badges */
 .fsdb-auto-badge {
   display: inline-flex;
@@ -437,10 +477,26 @@
   border-radius: 6px;
   background: var(--biu-color-bg-input, var(--biu-color-bg));
   color: var(--biu-color-text);
-  padding: 6px 10px;
+  padding: 0 10px;
   font-size: var(--biu-font-size-3, 13px);
   font-family: inherit;
   transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.fsdb-auto-input,
+.fsdb-auto-select {
+  height: 32px;
+}
+
+.fsdb-auto-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.5 6.25L8 9.75L11.5 6.25' stroke='%239b9b9b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 14px 14px;
 }
 
 .fsdb-auto-input::placeholder,
@@ -450,6 +506,7 @@
 
 .fsdb-auto-textarea {
   min-height: 76px;
+  padding: 8px 10px;
   resize: vertical;
   line-height: 1.5;
 }
@@ -465,8 +522,104 @@
   gap: 8px;
 }
 
+.fsdb-auto-row.is-between {
+  justify-content: space-between;
+}
+
 .fsdb-auto-row > .fsdb-auto-field {
   flex: 1;
+}
+
+/* Host wrapper so FilterQueryMenu inherits .fsdb-page horizontal filter layout inside the portal modal */
+.fsdb-page.fsdb-auto-filter-host {
+  display: block;
+  flex: none;
+  overflow: visible;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--biu-font-size-2, 12px);
+  letter-spacing: normal;
+}
+
+.fsdb-page.fsdb-auto-filter-host .fsdb-query-menu.is-filter.is-bare {
+  position: static;
+  top: auto;
+  right: auto;
+  left: auto;
+  z-index: 1;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.fsdb-page.fsdb-auto-filter-host .fsdb-query-group {
+  border: var(--biu-stroke-width, 1px) solid var(--biu-color-border);
+  background: var(--biu-color-bg);
+}
+
+.fsdb-page.fsdb-auto-filter-host .fsdb-query-add {
+  font-size: var(--biu-font-size-2, 12px);
+}
+
+.fsdb-page.fsdb-auto-filter-host .fsdb-query-join {
+  font-size: var(--biu-font-size-2, 12px);
+}
+
+.fsdb-page.fsdb-auto-filter-host .fsdb-query-input {
+  font-size: var(--biu-font-size-2, 12px);
+}
+
+.fsdb-auto-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fsdb-auto-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fsdb-auto-editor-footer {
+  position: sticky;
+  bottom: -28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px -24px -28px;
+  padding: 12px 24px;
+  background: var(--biu-color-bg);
+  border-top: var(--biu-stroke-width, 1px) solid var(--biu-color-border);
+}
+
+.fsdb-auto-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--biu-font-size-2, 12px);
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+}
+
+.fsdb-auto-check input[type='checkbox'] {
+  accent-color: var(--biu-color-text);
+}
+
+.fsdb-auto-row > .fsdb-auto-btn,
+.fsdb-auto-row > .fsdb-auto-select,
+.fsdb-auto-row > .fsdb-auto-input {
+  height: 32px;
 }
 
 .fsdb-auto-chips {

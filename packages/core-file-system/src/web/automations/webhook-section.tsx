@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ChevronDownIcon, ChevronUpIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import type {
   AutomationTrigger,
@@ -214,7 +215,8 @@ export function WebhookSection({
               className="fsdb-auto-btn"
               onClick={() => updateMapping([...mappingEntries, ['title', '{{webhook.body.title}}']])}
             >
-              + {t('automation.editor.addField')}
+              <PlusIcon aria-hidden className="size-3.5" />
+              <span>{t('automation.editor.addField')}</span>
             </button>
           </div>
           {mappingEntries.map(([fieldKey, tplVal], idx) => (
@@ -243,10 +245,11 @@ export function WebhookSection({
               />
               <button
                 type="button"
-                className="fsdb-auto-btn is-danger"
+                className="fsdb-auto-btn is-icon is-danger"
+                aria-label="Remove field"
                 onClick={() => updateMapping(mappingEntries.filter((_, i) => i !== idx))}
               >
-                ×
+                <XMarkIcon aria-hidden className="size-3.5" />
               </button>
             </div>
           ))}
@@ -254,9 +257,10 @@ export function WebhookSection({
       ) : null}
 
       {fullUrl ? (
-        <div className="fsdb-auto-row" style={{ justifyContent: 'space-between' }}>
+        <div className="fsdb-auto-row is-between">
           <button type="button" className="fsdb-auto-btn" onClick={() => setShowCurl((v) => !v)}>
-            {t('automation.webhook.curlTitle')} {showCurl ? '▲' : '▼'}
+            <span>{t('automation.webhook.curlTitle')}</span>
+            {showCurl ? <ChevronUpIcon aria-hidden className="size-3.5" /> : <ChevronDownIcon aria-hidden className="size-3.5" />}
           </button>
           {ruleId && onSimulatedTest ? (
             <button

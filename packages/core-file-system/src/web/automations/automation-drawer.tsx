@@ -227,8 +227,7 @@ export function AutomationDrawer({
                     <div className="fsdb-auto-card-foot">
                       <button
                         type="button"
-                        className={`fsdb-auto-badge ${ruleStatusTone(rule)}`}
-                        style={{ border: 'none', cursor: 'pointer' }}
+                        className={`fsdb-auto-badge fsdb-auto-badge-btn ${ruleStatusTone(rule)}`}
                         onClick={(e) => {
                           e.stopPropagation()
                           setView({ kind: 'runs', rule })
