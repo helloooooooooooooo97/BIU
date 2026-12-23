@@ -137,11 +137,11 @@ export class SessionRealtimeController {
     const wantsSessionListRefresh = !streamPreview && shouldRefreshSessionsForEvent(rawEvent)
     const latest = this.host.getState()
     if (latest.agentId && latest.agentId !== agentId) {
-      if (wantsSessionListRefresh) this.scheduleRefreshSessions()
+      // PERF-06: Background non-active agent events must not trigger GET /api/agents polling storms;
+      // sidebar statuses update in-place via WS `agent/state-batch`.
       return
     }
     if (latest.switchingSession) {
-      if (wantsSessionListRefresh) this.scheduleRefreshSessions()
       if (latest.agentId !== agentId) return
       if (this.holdPreviousThread) return
     }

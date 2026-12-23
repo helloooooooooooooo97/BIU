@@ -177,6 +177,7 @@ export type HomeFeedSnapshot = {
 
 export interface WorkbenchHomeProps {
   leafId: string
+  active?: boolean
   homeOffers: WorkbenchTabMeta[]
   homeCatalogItems: ShellInspectorCatalogItem[]
   sessions: SessionHint[]

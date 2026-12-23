@@ -69,6 +69,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       className={`inspector-stage-pane${active ? ' is-active' : ''}`}
       data-testid={`inspector-${paneId}`}
       data-focused={focused ? 'true' : 'false'}
+      data-frozen={!active ? 'true' : 'false'}
       aria-hidden={!active}
       inert={!active || undefined}
     >
@@ -85,13 +86,21 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       ) : null}
     </div>
   )
-}, (prev, next) =>
-  prev.paneId === next.paneId &&
-  prev.active === next.active &&
-  prev.focused === next.focused &&
-  prev.component === next.component &&
-  prev.entryProps === next.entryProps &&
-  prev.renderSlot === next.renderSlot)
+}, (prev, next) => {
+  // PERF-11: Freeze inactive Keep-Alive panes while hidden so background prop/slot churn
+  // never re-renders hidden subtrees; re-activates immediately when `active` flips to true.
+  if (!prev.active && !next.active && prev.paneId === next.paneId && prev.component === next.component) {
+    return true
+  }
+  return (
+    prev.paneId === next.paneId &&
+    prev.active === next.active &&
+    prev.focused === next.focused &&
+    prev.component === next.component &&
+    prev.entryProps === next.entryProps &&
+    prev.renderSlot === next.renderSlot
+  )
+})
 
 /**
  * 局部订阅面板扩展菜单版本号的轻量容器，避免菜单注册/更新触发整个 Workbench 重渲染。
@@ -344,6 +353,7 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
         ) : isHomeActive && homeOffers.length ? (
           <WorkbenchHome
             leafId={leaf.id}
+            active={open && isHomeActive}
             homeOffers={homeOffers}
             homeCatalogItems={homeCatalogItems}
             sessions={sessions}

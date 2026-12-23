@@ -3,6 +3,7 @@ import {
   REVIEW_DWELL_MS,
   agentStatesEqual,
   applyHostAgentState,
+  applyHostAgentStateBatch,
   deriveAgentStatesRecord,
   getAgentStatus,
   hydrateHostAgentStates,
@@ -13,6 +14,7 @@ import {
   resetAgentStatuses,
   setActiveAgentForReview,
   subscribeAgentStatuses,
+  type AgentStateBatchItem,
 } from '@biu/web-client/agent-status'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
@@ -31,6 +33,7 @@ import {
   EMPTY_SESSION_VIEW_STATE,
   SESSION_CACHE_MAX,
   emptyThreadResetPatch,
+  latestPersistedSessionSeq,
   pendingInspectorPatch,
   type ApprovalItem,
   type ApprovalMode,
@@ -53,40 +56,43 @@ import { SessionTrajectoryController } from './trajectory-controller.ts'
 
 ensureSessionViewLocales()
 
+function sameAcpConfig(a?: SessionListItem['acp'], b?: SessionListItem['acp']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * PERF-11: Only update/clone `sessions[]` when structural engine metadata (`runtime` or `acp`)
+ * truly changes — never on revision, state, or step ticks.
+ */
 function syncSessionEngineFromSnapshot(
   sessions: SessionListItem[],
-  snapshot: HostAgentStateSnapshot,
+  snapshot: { agentId: string; engine?: HostAgentStateSnapshot['engine'] },
 ): SessionListItem[] | undefined {
-  let changed = false
-  const next = sessions.map((item) => {
-    if (item.id !== snapshot.agentId) return item
-    const nextRuntime =
-      snapshot.engine.kind === 'acp'
-        ? ('acp' as const)
-        : snapshot.engine.kind === 'terminal-cli'
-          ? snapshot.engine.terminal?.fallbackKind ?? item.runtime ?? 'native'
-          : ('native' as const)
-    const nextAcp = snapshot.engine.acp
-    const prevRev = item.agentState?.revision ?? -1
-    if (
-      prevRev === snapshot.revision &&
-      item.agentState?.state === snapshot.state &&
-      item.runtime === nextRuntime &&
-      JSON.stringify(item.acp ?? null) === JSON.stringify(nextAcp ?? null)
-    ) {
-      return item
-    }
-    changed = true
-    const updated: SessionListItem = {
-      ...item,
-      agentState: snapshot,
-      runtime: nextRuntime,
-    }
-    if (nextAcp) updated.acp = nextAcp
-    else delete updated.acp
-    return updated
-  })
-  return changed ? next : undefined
+  if (!snapshot.engine) return undefined
+  const idx = sessions.findIndex((item) => item.id === snapshot.agentId)
+  if (idx < 0) return undefined
+  const item = sessions[idx]!
+  const nextRuntime =
+    snapshot.engine.kind === 'acp'
+      ? ('acp' as const)
+      : snapshot.engine.kind === 'terminal-cli'
+        ? snapshot.engine.terminal?.fallbackKind ?? item.runtime ?? 'native'
+        : ('native' as const)
+  const nextAcp = snapshot.engine.acp
+  if ((item.runtime ?? 'native') === nextRuntime && sameAcpConfig(item.acp, nextAcp)) {
+    return undefined
+  }
+  const updated: SessionListItem = {
+    ...item,
+    runtime: nextRuntime,
+  }
+  if (nextAcp) updated.acp = nextAcp
+  else delete updated.acp
+  const next = sessions.slice()
+  next[idx] = updated
+  return next
 }
 
 export class SessionViewService extends Service {
@@ -102,6 +108,9 @@ export class SessionViewService extends Service {
   private readonly messaging: SessionMessagingController
   private reviewDwellTimer: ReturnType<typeof setTimeout> | null = null
   private reviewDwellAgentId: string | null = null
+  private snapshotSubscribeAgent: ((agentId: string) => () => void) | null = null
+  private subscribedAgentId: string | null = null
+  private subscribedAgentCleanup: (() => void) | null = null
   private disposed = false
 
   constructor(ctx: Context) {
@@ -214,12 +223,15 @@ export class SessionViewService extends Service {
     this.ctx.effect(() => () => {
       this.disposed = true
       this.clearReviewDwell()
+      this.clearActiveAgentSubscription()
+      this.snapshotSubscribeAgent = null
       this.realtime.dispose()
       resetAgentStatuses(this)
     })
 
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.clearReviewDwell()
+      this.clearActiveAgentSubscription()
       this.threadLoader.resetWorkspace()
       this.realtime.resetWorkspace()
       this.mutations.resetWorkspace()
@@ -280,25 +292,68 @@ export class SessionViewService extends Service {
 
     this.ctx.inject(['snapshot' as never], (inner) => {
       const snap = inner.get('snapshot' as never) as
-        | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+        | {
+            onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+            subscribeAgent?: (agentId: string) => () => void
+          }
         | undefined
-      if (typeof snap?.onMessage !== 'function') return
-      const offAgentState = snap.onMessage('agent/state', (payload) => {
-        if (!payload || typeof payload !== 'object') return
-        this.applyAgentState(payload as HostAgentStateSnapshot)
-      })
-      const offApproval = snap.onMessage('approval', (payload) => this.handleApprovalRequestPayload(payload))
-      const offApprovalReq = snap.onMessage('approval/request', (payload) =>
-        this.handleApprovalRequestPayload(payload),
-      )
-      const offApprovalResolved = snap.onMessage('approval/resolved', (payload) =>
-        this.handleApprovalResolvedPayload(payload),
-      )
+      const cleanups: Array<() => void> = []
+      if (typeof snap?.subscribeAgent === 'function') {
+        this.snapshotSubscribeAgent = snap.subscribeAgent
+        this.syncActiveAgentSubscription(this.value.agentId)
+        cleanups.push(() => {
+          this.clearActiveAgentSubscription()
+          if (this.snapshotSubscribeAgent === snap.subscribeAgent) {
+            this.snapshotSubscribeAgent = null
+          }
+        })
+      }
+      if (typeof snap?.onMessage === 'function') {
+        cleanups.push(
+          snap.onMessage('agent/state', (payload) => {
+            if (!payload || typeof payload !== 'object') return
+            this.applyAgentState(payload as HostAgentStateSnapshot)
+          }),
+        )
+        cleanups.push(
+          snap.onMessage('agent/state-batch', (payload) => {
+            if (!payload || typeof payload !== 'object') return
+            const detail = payload as { items?: unknown }
+            const items = Array.isArray(detail.items)
+              ? (detail.items as AgentStateBatchItem[])
+              : Array.isArray(payload)
+                ? (payload as AgentStateBatchItem[])
+                : null
+            if (items && items.length > 0) {
+              this.applyAgentStateBatch(items)
+            }
+          }),
+        )
+        cleanups.push(
+          snap.onMessage('subscriptions/ack', (payload) => {
+            if (!payload || typeof payload !== 'object') return
+            const detail = payload as { agentHeadSeqs?: Record<string, number> }
+            if (detail.agentHeadSeqs && typeof detail.agentHeadSeqs === 'object') {
+              this.reconcileAgentHeadSeqs(detail.agentHeadSeqs)
+            }
+          }),
+        )
+        cleanups.push(snap.onMessage('approval', (payload) => this.handleApprovalRequestPayload(payload)))
+        cleanups.push(
+          snap.onMessage('approval/request', (payload) => this.handleApprovalRequestPayload(payload)),
+        )
+        cleanups.push(
+          snap.onMessage('approval/resolved', (payload) => this.handleApprovalResolvedPayload(payload)),
+        )
+      }
       return () => {
-        offAgentState()
-        offApproval()
-        offApprovalReq()
-        offApprovalResolved()
+        for (const fn of cleanups) {
+          try {
+            fn()
+          } catch {
+            /* isolate cleanup errors */
+          }
+        }
       }
     })
 
@@ -411,11 +466,36 @@ export class SessionViewService extends Service {
     }
   }
 
+  private clearActiveAgentSubscription() {
+    const cleanup = this.subscribedAgentCleanup
+    this.subscribedAgentCleanup = null
+    this.subscribedAgentId = null
+    if (cleanup) {
+      try {
+        cleanup()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private syncActiveAgentSubscription(nextAgentId: string | null) {
+    const normalized = typeof nextAgentId === 'string' && nextAgentId.trim() ? nextAgentId.trim() : null
+    if (this.subscribedAgentId === normalized && (normalized === null || this.subscribedAgentCleanup !== null)) {
+      return
+    }
+    this.clearActiveAgentSubscription()
+    if (!normalized || this.disposed || !this.snapshotSubscribeAgent) return
+    this.subscribedAgentId = normalized
+    this.subscribedAgentCleanup = this.snapshotSubscribeAgent(normalized)
+  }
+
   private replace(patch: Partial<SessionViewState>) {
     const prev = this.value
     const next: SessionViewState = { ...prev, ...patch }
     this.value = next
     if (prev.agentId !== next.agentId) {
+      this.syncActiveAgentSubscription(next.agentId)
       setActiveAgentForReview(next.agentId)
       const activeSnap = next.agentId ? getAgentStatus(next.agentId) : null
       if (next.agentStep !== activeSnap?.step) {
@@ -456,6 +536,46 @@ export class SessionViewService extends Service {
     if (nextSessions) {
       this.replace({ sessions: nextSessions })
     }
+  }
+
+  /**
+   * Apply a Tier B `agent/state-batch` payload in one batched store pass.
+   * Only touches `this.value.sessions[]` if any item's structural engine metadata changed.
+   */
+  applyAgentStateBatch(items?: ReadonlyArray<AgentStateBatchItem> | null) {
+    if (this.disposed || !Array.isArray(items) || items.length === 0) return
+    const changedIds = applyHostAgentStateBatch(items, {
+      activeAgentId: this.value.agentId,
+      owner: this,
+    })
+    if (changedIds.length === 0) return
+    const changedSet = new Set(changedIds)
+    let nextSessions: SessionListItem[] | undefined
+    for (const item of items) {
+      if (!item?.engine || !changedSet.has(item.agentId)) continue
+      const updated = syncSessionEngineFromSnapshot(nextSessions ?? this.value.sessions, item)
+      if (updated) nextSessions = updated
+    }
+    if (nextSessions) {
+      this.replace({ sessions: nextSessions })
+    }
+  }
+
+  /**
+   * Compare `subscriptions/ack.agentHeadSeqs` against our local active thread seq;
+   * if behind, trigger incremental `afterSeq` catch-up via `revalidate()`.
+   */
+  reconcileAgentHeadSeqs(agentHeadSeqs?: Record<string, number> | null) {
+    if (this.disposed || !agentHeadSeqs || typeof agentHeadSeqs !== 'object') return
+    const state = this.value
+    const activeId = state.agentId
+    if (!activeId || state.switchingSession) return
+    const headSeq = agentHeadSeqs[activeId]
+    if (typeof headSeq !== 'number' || !Number.isFinite(headSeq) || headSeq <= 0) return
+    const localSeq = latestPersistedSessionSeq(state.events) ?? 0
+    if (localSeq >= headSeq) return
+    if (this.threadLoader.getInflightRevalidate(activeId)) return
+    void this.threadLoader.revalidate(activeId, state.view)
   }
 
   setView(view: ConversationView) {
