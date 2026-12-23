@@ -70,7 +70,6 @@ import {
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
 import { requestModelSessionRename } from './chat-session-title.tsx'
-import { BiuImportTrigger } from './data-bridge.ts'
 import {
   AgentSectionActions,
   GroupFoldGlyph,
@@ -107,6 +106,23 @@ const SESSION_WINDOW_OVERSCAN = 8
 const SCROLL_IDLE_RESET_MS = 120
 
 const sessionRowMainClass = SIDEBAR_ROW_MAIN_CLASS
+
+function NonIdleFilterGlyph({ className = 'size-3.5 shrink-0' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M1.75 8h2.5l1.75-4.25L9.25 12l1.75-4h3.25" />
+    </svg>
+  )
+}
 
 /** 弹层里的会话行改成按钮（点了要关弹层），页面里的行仍是真链接。 */
 const sessionRowMainProps = {
@@ -768,6 +784,24 @@ export const ChatSidebar = memo(function ChatSidebar({
     showTime: true,
     showTreeGuides: false,
   })
+  const nonIdleFilterActive = agentPrefs.status === 'nonIdle'
+  const handlePatchAgentPrefs = useCallback(
+    (patch: Partial<typeof agentPrefs>) => {
+      if (patch.status !== undefined) {
+        setStatusQuickFilter('all')
+      }
+      patchAgentPrefs(patch)
+    },
+    [patchAgentPrefs],
+  )
+  const handleResetAgentPrefs = useCallback(() => {
+    setStatusQuickFilter('all')
+    resetAgentPrefs()
+  }, [resetAgentPrefs])
+  const handleToggleNonIdleFilter = useCallback(() => {
+    setStatusQuickFilter('all')
+    patchAgentPrefs({ status: agentPrefs.status === 'nonIdle' ? 'all' : 'nonIdle' })
+  }, [agentPrefs.status, patchAgentPrefs])
   const starredShortcutSessions = useMemo(
     () => (locale ? sessions.filter((item) => Boolean(item.pinned)) : []),
     [locale, sessions],
@@ -1741,7 +1775,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                             }
                             onClick={(event) => {
                               event.stopPropagation()
-                              setStatusQuickFilter((prev) => (prev === 'attention' ? 'all' : 'attention'))
+                              const next = activeQuickFilter === 'attention' ? 'all' : 'attention'
+                              if (next !== 'all' && agentPrefs.status !== 'all') {
+                                patchAgentPrefs({ status: 'all' })
+                              }
+                              setStatusQuickFilter(next)
                             }}
                           >
                             {statusCounts.waiting > 0 ? (
@@ -1782,7 +1820,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                             }
                             onClick={(event) => {
                               event.stopPropagation()
-                              setStatusQuickFilter((prev) => (prev === 'working' ? 'all' : 'working'))
+                              const next = activeQuickFilter === 'working' ? 'all' : 'working'
+                              if (next !== 'all' && agentPrefs.status !== 'all') {
+                                patchAgentPrefs({ status: 'all' })
+                              }
+                              setStatusQuickFilter(next)
                             }}
                           >
                             <span className="sidebar-status-chip is-working" data-status-pill="working">
@@ -1796,24 +1838,33 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <ChatCount count={count} />
                     {section.kind === 'project' ? (
                       <>
-                        <BiuImportTrigger
-                          targetCollection="/agents"
-                          variant="sidebar"
-                          testId="sidebar-import-biu"
-                          onImported={(res) => {
-                            if (res.collection === '/agents') {
-                              void sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
-                              void sessionView.load(res.recordId)
-                              navigate(sessionAppPath(res.recordId))
-                            } else {
-                              navigate(`/pages/${encodeURIComponent(res.recordId)}`)
-                            }
+                        <button
+                          type="button"
+                          className={`sidebar-non-idle-btn${nonIdleFilterActive ? ' is-active' : ''}`}
+                          data-testid="sidebar-non-idle-filter"
+                          data-active={nonIdleFilterActive ? 'true' : 'false'}
+                          aria-pressed={nonIdleFilterActive}
+                          title={
+                            nonIdleFilterActive
+                              ? t('sidebar.filterNonIdleActive')
+                              : t('sidebar.filterNonIdle')
+                          }
+                          aria-label={
+                            nonIdleFilterActive
+                              ? t('sidebar.filterNonIdleActive')
+                              : t('sidebar.filterNonIdle')
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            handleToggleNonIdleFilter()
                           }}
-                        />
+                        >
+                          <NonIdleFilterGlyph />
+                        </button>
                         <AgentSectionActions
                           agentPrefs={agentPrefs}
-                          onPatchPrefs={patchAgentPrefs}
-                          onResetPrefs={resetAgentPrefs}
+                          onPatchPrefs={handlePatchAgentPrefs}
+                          onResetPrefs={handleResetAgentPrefs}
                           onCreateChat={() => createChat()}
                         />
                       </>

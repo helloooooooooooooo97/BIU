@@ -699,6 +699,8 @@ export const enUS: Record<string, string> = {
   'sidebar.filterAttentionActive': 'Showing agents needing attention (click to clear)',
   'sidebar.filterWorking': 'Filter working agents (click again to clear)',
   'sidebar.filterWorkingActive': 'Showing working agents (click to clear)',
+  'sidebar.filterNonIdle': 'Show non-idle agents only',
+  'sidebar.filterNonIdleActive': 'Show all agents',
   'sidebar.starred': 'Starred',
   'sidebar.starredAll': 'All',
   'sidebar.starredOnly': 'Starred only',
