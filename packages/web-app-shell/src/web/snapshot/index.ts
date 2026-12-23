@@ -2,9 +2,15 @@ import ReconnectingWebSocket from 'partysocket/ws'
 import { openDB, type IDBPDatabase } from 'idb'
 import { subscribeLocale } from '@biu/public-i18n'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { readStorageString } from '@biu/web-client/client-storage'
 import { readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
-import { applyHostAgentState, type HostAgentStateSnapshot } from '@biu/web-client/agent-status'
+import {
+  applyHostAgentState,
+  applyHostAgentStateBatch,
+  type AgentStateBatchItem,
+  type HostAgentStateSnapshot,
+} from '@biu/web-client/agent-status'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { reportClientError } from '@biu/web-client/event-log'
 import { recordPerfSample } from '@biu/web-client/perf-rum'
@@ -56,6 +62,12 @@ const SNAPSHOT_IDB_NAME = 'keyval-store'
 const SNAPSHOT_IDB_STORE = 'keyval'
 const SNAPSHOT_IDB_PREFIX = 'biu:snapshot:v1:'
 const MAX_TRACKED_WS_CURSORS = 32
+const SUBSCRIPTION_SYNC_DEBOUNCE_MS = 30
+const WS_OPEN_READY_STATE = 1
+
+function isWsV2ProtocolEnabled(): boolean {
+  return readStorageString('biu:perf:wsProtocol') !== 'v1'
+}
 
 let snapshotDbPromise: Promise<IDBPDatabase | null> | null = null
 
@@ -137,6 +149,8 @@ export class SnapshotService extends Service {
   private lastDisconnectAt = 0
   private recentReconnects: number[] = []
   private inflightPull: Promise<boolean> | null = null
+  private agentSubRefCounts = new Map<string, number>()
+  private subSyncTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
   constructor(ctx: Context) {
@@ -156,7 +170,12 @@ export class SnapshotService extends Service {
         clearTimeout(this.idbWriteTimer)
         this.idbWriteTimer = null
       }
+      if (this.subSyncTimer !== null) {
+        clearTimeout(this.subSyncTimer)
+        this.subSyncTimer = null
+      }
       this.pendingIdbWrite = null
+      this.agentSubRefCounts.clear()
       const prev = this.socket
       this.socket = null
       try {
@@ -254,6 +273,82 @@ export class SnapshotService extends Service {
         this.messageHandlers.delete(type)
       }
     }
+  }
+
+  /**
+   * Send a JSON control frame (e.g. `subscriptions/set`) over the active WS connection.
+   * Returns `true` if sent immediately; `false` if socket is not open or disposed.
+   */
+  sendControl = (msg: Record<string, unknown>): boolean => {
+    if (this.disposed) return false
+    const ws = this.socket as (ReconnectingWebSocket & { readyState?: number; send?: (data: string) => void }) | null
+    if (!ws || ws.readyState !== WS_OPEN_READY_STATE || typeof ws.send !== 'function') {
+      return false
+    }
+    try {
+      ws.send(JSON.stringify(msg))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Returns the currently ref-counted subscribed agent IDs. */
+  getSubscribedAgents = (): string[] => [...this.agentSubRefCounts.keys()]
+
+  /**
+   * Ref-counted subscription for high-frequency Tier A WS streams (`session`, `inbox`, detailed `agent/state`)
+   * for a specific `agentId`. Batches rapid subscribe/unsubscribe changes into a single `subscriptions/set`
+   * control frame (30ms debounce) and automatically re-syncs on every `ws.onopen`.
+   */
+  subscribeAgent = (agentId: string): (() => void) => {
+    const id = typeof agentId === 'string' ? agentId.trim() : ''
+    if (!id || this.disposed) return () => {}
+    const prevCount = this.agentSubRefCounts.get(id) ?? 0
+    this.agentSubRefCounts.set(id, prevCount + 1)
+    if (prevCount === 0) {
+      this.scheduleSubscriptionsSync()
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const cur = this.agentSubRefCounts.get(id) ?? 0
+      if (cur <= 1) {
+        if (this.agentSubRefCounts.delete(id)) {
+          this.scheduleSubscriptionsSync()
+        }
+      } else {
+        this.agentSubRefCounts.set(id, cur - 1)
+      }
+    }
+  }
+
+  private scheduleSubscriptionsSync() {
+    if (this.disposed || !isWsV2ProtocolEnabled()) return
+    if (this.subSyncTimer !== null) {
+      clearTimeout(this.subSyncTimer)
+    }
+    this.subSyncTimer = setTimeout(() => {
+      this.subSyncTimer = null
+      this.flushSubscriptionsSet()
+    }, SUBSCRIPTION_SYNC_DEBOUNCE_MS)
+  }
+
+  private flushSubscriptionsSet() {
+    if (this.disposed || !isWsV2ProtocolEnabled()) return
+    if (this.subSyncTimer !== null) {
+      clearTimeout(this.subSyncTimer)
+      this.subSyncTimer = null
+    }
+    this.sendControl({
+      type: 'subscriptions/set',
+      payload: {
+        agents: [...this.agentSubRefCounts.keys()],
+        stateSummary: true,
+        capabilities: { stateBatch: true },
+      },
+    })
   }
 
   private notifyListeners() {
@@ -481,6 +576,7 @@ export class SnapshotService extends Service {
           if (preview) {
             params.set('landingPreview', '1')
           } else {
+            if (isWsV2ProtocolEnabled()) params.set('protocol', 'v2')
             if (workspaceId) params.set('workspaceId', workspaceId)
             if (typeof afterSeq === 'number' && afterSeq > 0) params.set('afterSeq', String(afterSeq))
           }
@@ -516,6 +612,8 @@ export class SnapshotService extends Service {
       this.socket = ws
       ws.onopen = () => {
         if (this.socket !== ws || this.disposed) return
+        // Re-assert active WS v2 agent subscriptions & state-batch capability on every open/reconnect.
+        this.flushSubscriptionsSet()
         const isInitialOpen = !this.hasConnectedOnce
         this.hasConnectedOnce = true
         if (isInitialOpen && (this.bootGotSnapshot || this.inflightPull)) {
@@ -616,29 +714,62 @@ export class SnapshotService extends Service {
           }
         }
         if (parsed.type === 'agent/state') {
-          const snapshot =
-            parsed.payload && typeof parsed.payload === 'object'
-              ? (parsed.payload as HostAgentStateSnapshot)
-              : null
-          if (
-            snapshot &&
-            typeof snapshot.agentId === 'string' &&
-            snapshot.agentId.trim() &&
-            typeof snapshot.revision === 'number' &&
-            Number.isFinite(snapshot.revision) &&
-            (snapshot.state === 'idle' ||
-              snapshot.state === 'working' ||
-              snapshot.state === 'waiting' ||
-              snapshot.state === 'error')
-          ) {
-            const view = this.ctx.get('sessionView') as
-              | { applyAgentState?: (snap: HostAgentStateSnapshot) => void }
-              | undefined
-            if (typeof view?.applyAgentState === 'function') {
-              view.applyAgentState(snapshot)
-            } else {
+          // Single-channel dispatch: when SessionViewService (or another subscriber) listens via
+          // `onMessage('agent/state')`, avoid duplicate direct `view.applyAgentState` invocation.
+          if (!this.messageHandlers.get('agent/state')?.size) {
+            const snapshot =
+              parsed.payload && typeof parsed.payload === 'object'
+                ? (parsed.payload as HostAgentStateSnapshot)
+                : null
+            if (
+              snapshot &&
+              typeof snapshot.agentId === 'string' &&
+              snapshot.agentId.trim() &&
+              typeof snapshot.revision === 'number' &&
+              Number.isFinite(snapshot.revision) &&
+              (snapshot.state === 'idle' ||
+                snapshot.state === 'working' ||
+                snapshot.state === 'waiting' ||
+                snapshot.state === 'error')
+            ) {
               applyHostAgentState(snapshot)
             }
+          }
+        }
+        if (parsed.type === 'agent/state-batch') {
+          const detail =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as { items?: unknown })
+              : null
+          const items = Array.isArray(detail?.items)
+            ? (detail.items as AgentStateBatchItem[])
+            : Array.isArray(parsed.payload)
+              ? (parsed.payload as AgentStateBatchItem[])
+              : null
+          if (items && items.length > 0 && !this.messageHandlers.get('agent/state-batch')?.size) {
+            applyHostAgentStateBatch(items)
+          }
+        }
+        if (parsed.type === 'subscriptions/ack') {
+          const detail =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as {
+                  workspaceSeq?: unknown
+                  agentHeadSeqs?: Record<string, number>
+                })
+              : null
+          if (typeof detail?.workspaceSeq === 'number' && Number.isFinite(detail.workspaceSeq)) {
+            this.recordWsSeq(scopeKey, detail.workspaceSeq)
+          }
+          if (
+            detail?.agentHeadSeqs &&
+            typeof detail.agentHeadSeqs === 'object' &&
+            !this.messageHandlers.get('subscriptions/ack')?.size
+          ) {
+            const view = this.ctx.get('sessionView') as
+              | { reconcileAgentHeadSeqs?: (headSeqs: Record<string, number>) => void }
+              | undefined
+            view?.reconcileAgentHeadSeqs?.(detail.agentHeadSeqs)
           }
         }
         if (parsed.type === 'terminal/session-exit') {

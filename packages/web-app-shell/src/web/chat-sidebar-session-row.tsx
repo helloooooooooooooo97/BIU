@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import {
@@ -12,6 +12,7 @@ import {
 } from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { SidebarMascot, resolveMascotStatus, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
+import { isAgentStateActive, useAgentCoarseState } from '@biu/web-client/agent-status'
 import { localizeSessionMascotTitle, type PipelineHandoffMode } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
@@ -293,7 +294,7 @@ export const SessionRow = memo(function SessionRow({
   iconRail?: boolean
   status?: AgentActivityState
   statusSummary?: string
-  busy: boolean
+  busy?: boolean
   dancing: boolean
   creator?: ChatMemberInfo | null
   showTime?: boolean
@@ -311,6 +312,9 @@ export const SessionRow = memo(function SessionRow({
   canDelete?: boolean
 }) {
   const { t, locale } = useI18n('shell')
+  // PERF-11: Subscribe atomically to this agent's coarse status bucket so status updates
+  // only re-render the affected visible row instead of the entire sidebar tree.
+  const coarseState = useAgentCoarseState(item.id)
   const pinned = Boolean(item.pinned)
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
   const [renaming, setRenaming] = useState(false)
@@ -349,7 +353,15 @@ export const SessionRow = memo(function SessionRow({
     setRenameDraft(displayTitle)
   }
   const isBlockedStep = Boolean(pipelineStep?.blocked)
-  const resolvedStatus = isBlockedStep ? 'idle' : resolveMascotStatus(status, busy)
+  const effectiveStatus = pipelineStep ? (status ?? coarseState?.state) : (coarseState?.state ?? status)
+  const effectiveBusy =
+    busy !== undefined
+      ? busy
+      : isAgentStateActive(effectiveStatus)
+  const effectiveStatusSummary =
+    statusSummary ??
+    (effectiveStatus === 'waiting' || effectiveStatus === 'error' ? coarseState?.summary : undefined)
+  const resolvedStatus = isBlockedStep ? 'idle' : resolveMascotStatus(effectiveStatus, effectiveBusy)
   const showsTimeNode =
     showTime &&
     !isBlockedStep &&
@@ -398,7 +410,7 @@ export const SessionRow = memo(function SessionRow({
         className="sidebar-session-time is-status-waiting shrink-0 text-[11px] font-semibold leading-none tabular-nums"
         data-testid="sidebar-session-status-hint"
         data-agent-status="waiting"
-        title={statusSummary || t('sidebar.statusWaiting')}
+        title={effectiveStatusSummary || t('sidebar.statusWaiting')}
       >
         {t('sidebar.statusWaiting')}
       </span>
@@ -407,7 +419,7 @@ export const SessionRow = memo(function SessionRow({
         className="sidebar-session-time is-status-error shrink-0 text-[11px] font-semibold leading-none tabular-nums"
         data-testid="sidebar-session-status-hint"
         data-agent-status="error"
-        title={statusSummary || t('sidebar.statusError')}
+        title={effectiveStatusSummary || t('sidebar.statusError')}
       >
         {t('sidebar.statusError')}
       </span>
@@ -427,7 +439,7 @@ export const SessionRow = memo(function SessionRow({
       displayTitle={displayTitle}
       size={mascotSize}
       status={resolvedStatus}
-      busy={isBlockedStep ? false : busy}
+      busy={isBlockedStep ? false : effectiveBusy}
       dancing={dancing}
     />
   )

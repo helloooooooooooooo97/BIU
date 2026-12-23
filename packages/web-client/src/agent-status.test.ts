@@ -4,15 +4,18 @@ import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import {
   REVIEW_SYNC_DEBOUNCE_MS,
   applyHostAgentState,
+  applyHostAgentStateBatch,
   clearAgentStatusesForTests,
   deriveAgentActivityState,
   deriveAgentStatesRecord,
   flushAgentReviewedSync,
   formatAgentActivitySummary,
+  getAgentCoarseState,
   getAgentEngine,
   getAgentStatus,
   getAgentStatusesSnapshot,
   getAgentTerminalBinding,
+  getWaitingAgentCount,
   hydrateHostAgentStates,
   isAgentBusy,
   markAgentReviewed,
@@ -20,7 +23,10 @@ import {
   readAgentReviewedAt,
   resetAgentStateRevisions,
   resetAgentStatuses,
+  subscribeAgentCoarseState,
+  subscribeAgentStatus,
   subscribeAgentStatuses,
+  subscribeWaitingAgentCount,
   switchAgentEngine,
   type HostAgentStateSnapshot,
 } from './agent-status.ts'
@@ -532,4 +538,88 @@ test('same-revision applyHostAgentState and hydrateHostAgentStates backfill miss
   assert.equal(getAgentStatus('rev1-hydrate')?.lastTurnEndedAt, 4000)
   // Server reviewedAt (5000) >= lastTurnEndedAt (4000) keeps state idle while preserving completion metadata
   assert.equal(getAgentStatus('rev1-hydrate')?.state, 'idle')
+})
+
+test('PERF-11: per-agent atomic buckets, coarse subscriptions, waiting count, and batched state-batch ingestion', () => {
+  let aFull = 0
+  let bFull = 0
+  let aCoarse = 0
+  let bCoarse = 0
+  let waitingCalls = 0
+  let globalCalls = 0
+
+  const offAFull = subscribeAgentStatus('a', () => {
+    aFull += 1
+  })
+  const offBFull = subscribeAgentStatus('b', () => {
+    bFull += 1
+  })
+  const offACoarse = subscribeAgentCoarseState('a', () => {
+    aCoarse += 1
+  })
+  const offBCoarse = subscribeAgentCoarseState('b', () => {
+    bCoarse += 1
+  })
+  const offWaiting = subscribeWaitingAgentCount(() => {
+    waitingCalls += 1
+  })
+  const offGlobal = subscribeAgentStatuses(() => {
+    globalCalls += 1
+  })
+
+  try {
+    // Updating agent A must NOT notify agent B's buckets
+    applyHostAgentState(makeHostState('a', { revision: 1, state: 'working', step: 1 }))
+    assert.equal(aFull, 1)
+    assert.equal(aCoarse, 1)
+    assert.equal(bFull, 0)
+    assert.equal(bCoarse, 0)
+    assert.equal(waitingCalls, 0)
+    assert.equal(getWaitingAgentCount(), 0)
+    assert.equal(globalCalls, 1)
+
+    // Step-only tick on agent A notifies full bucket, but NOT coarse bucket or waiting count
+    const coarseBeforeStep = getAgentCoarseState('a')
+    applyHostAgentState(makeHostState('a', { revision: 2, state: 'working', step: 2 }))
+    assert.equal(aFull, 2)
+    assert.equal(aCoarse, 1)
+    assert.equal(getAgentCoarseState('a'), coarseBeforeStep, 'coarse snapshot must stay referentially stable on step tick')
+    assert.equal(bFull, 0)
+    assert.equal(bCoarse, 0)
+    assert.equal(waitingCalls, 0)
+
+    // Batch update of A (waiting) and B (waiting) emits ONE global & ONE waiting-count notification
+    const changed = applyHostAgentStateBatch([
+      { agentId: 'a', revision: 3, state: 'waiting', waitingCount: 2 },
+      { agentId: 'b', revision: 1, state: 'waiting', waitingCount: 1 },
+      { agentId: 'b', revision: 0, state: 'idle' }, // stale -> dropped
+    ])
+    assert.deepEqual(changed.sort(), ['a', 'b'])
+    assert.equal(aFull, 3)
+    assert.equal(aCoarse, 2)
+    assert.equal(bFull, 1)
+    assert.equal(bCoarse, 1)
+    assert.equal(getWaitingAgentCount(), 2)
+    assert.equal(waitingCalls, 1)
+    assert.equal(globalCalls, 3)
+    assert.equal(getAgentCoarseState('a')?.summary, 'Waiting for 2 approvals')
+    assert.equal(getAgentStatus('a')?.engine.kind, 'native', 'batch item without engine preserves existing engine')
+
+    // Transition B to error reduces waiting count to 1 and leaves A buckets untouched
+    applyHostAgentStateBatch([{ agentId: 'b', revision: 2, state: 'error', errorReason: 'timeout' }])
+    assert.equal(aFull, 3)
+    assert.equal(aCoarse, 2)
+    assert.equal(bFull, 2)
+    assert.equal(bCoarse, 2)
+    assert.equal(getWaitingAgentCount(), 1)
+    assert.equal(waitingCalls, 2)
+    assert.equal(getAgentCoarseState('b')?.summary, 'Stopped (timeout)')
+  } finally {
+    offAFull()
+    offBFull()
+    offACoarse()
+    offBCoarse()
+    offWaiting()
+    offGlobal()
+  }
 })

@@ -35,6 +35,7 @@ const DND_MEASURING_EDIT = { droppable: { strategy: MeasuringStrategy.Always } }
 
 export const WorkbenchHome = memo(function WorkbenchHome({
   leafId,
+  active = true,
   homeOffers,
   sessions,
   onNavigate,
@@ -52,6 +53,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   const homeData = useHomeData({
     leafId,
+    active,
     homeOffers,
     sessions,
     onNavigate,

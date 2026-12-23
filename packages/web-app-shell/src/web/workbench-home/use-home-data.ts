@@ -2,7 +2,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState, use
 import { useI18n } from '@biu/public-i18n/react'
 import { normalizeRecordIconValue } from '@biu/biu-ui'
 import { apiFetch } from '@biu/web-client/api-client'
-import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, type FsdbChangeEventDetail } from '@biu/web-client/app-events'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { inspectorCollectionMeta, localizeBuiltinViewTitle } from '../inspector-panels.ts'
 import type { SessionHint } from '../shell-search.tsx'
@@ -45,9 +45,30 @@ import type {
 } from './types.ts'
 
 const EMPTY_RECENT_VISITS: readonly RecentVisitedEntry[] = []
+export const HOME_FSDB_DEBOUNCE_MS = 1000
+
+/**
+ * Ignore high-frequency `/agents` record/status churn so active agent turns never
+ * trigger full `/api/home-feed` reloads on WorkbenchHome.
+ */
+export function shouldIgnoreHomeFsdbChange(detail?: FsdbChangeEventDetail): boolean {
+  if (!detail || typeof detail !== 'object') return false
+  if (detail.source === 'session-realtime') return true
+  const path = typeof detail.path === 'string' ? detail.path.trim() : ''
+  const scope = typeof detail.scope === 'string' ? detail.scope.trim() : ''
+  if (path === '/agents' || path.startsWith('/agents/')) {
+    return scope !== 'views' && scope !== 'schema'
+  }
+  return false
+}
+
+function isHomeDocumentVisible(): boolean {
+  return typeof document === 'undefined' || !document.hidden
+}
 
 export interface UseHomeDataOptions {
   leafId: string
+  active?: boolean
   homeOffers: WorkbenchTabMeta[]
   sessions: SessionHint[]
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
@@ -61,6 +82,7 @@ export interface UseHomeDataOptions {
 
 export function useHomeData({
   leafId,
+  active = true,
   homeOffers,
   sessions,
   onNavigate,
@@ -69,6 +91,9 @@ export function useHomeData({
 }: UseHomeDataOptions) {
   const { t, locale } = useI18n('shell')
   const creatingPageRef = useRef(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const pendingRefreshRef = useRef(false)
   const [creatingPage, setCreatingPage] = useState(false)
   const [recentData, setRecentData] = useState<RecentDataRow[]>([])
   const [recentPages, setRecentPages] = useState<RecentPageRow[]>([])
@@ -93,19 +118,72 @@ export function useHomeData({
   useEffect(() => subscribeNoticesUnreadCount(setSharedUnreadNoticeCount), [])
 
   useEffect(() => {
+    let fsdbTimer: ReturnType<typeof setTimeout> | null = null
     let noticeTimer = 0
     let noticeAc: AbortController | null = null
-    const offFsdb = onAppEvent('fsdb:change', () => startTransition(() => setReloadTick((tick) => tick + 1)))
+
+    const clearFsdbTimer = () => {
+      if (fsdbTimer !== null) {
+        clearTimeout(fsdbTimer)
+        fsdbTimer = null
+      }
+    }
+
+    const flushPendingIfVisible = () => {
+      if (!pendingRefreshRef.current) return
+      if (!activeRef.current || !isHomeDocumentVisible()) return
+      pendingRefreshRef.current = false
+      clearFsdbTimer()
+      startTransition(() => setReloadTick((tick) => tick + 1))
+    }
+
+    const offFsdb = onAppEvent('fsdb:change', (detail) => {
+      if (shouldIgnoreHomeFsdbChange(detail)) return
+      if (!activeRef.current || !isHomeDocumentVisible()) {
+        pendingRefreshRef.current = true
+        clearFsdbTimer()
+        return
+      }
+      clearFsdbTimer()
+      fsdbTimer = setTimeout(() => {
+        fsdbTimer = null
+        if (!activeRef.current || !isHomeDocumentVisible()) {
+          pendingRefreshRef.current = true
+          return
+        }
+        startTransition(() => setReloadTick((tick) => tick + 1))
+      }, HOME_FSDB_DEBOUNCE_MS)
+    })
+
+    const onVisibilityChange = () => {
+      if (isHomeDocumentVisible()) {
+        flushPendingIfVisible()
+      }
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+
     const offWorkspace = onAppEvent('biu:workspace-switch', () =>
       startTransition(() => {
+        clearFsdbTimer()
+        pendingRefreshRef.current = false
         setFetchedUnreadNoticeCount(null)
         setSharedUnreadNoticeCount(getNoticesUnreadCount())
         setReloadTick((tick) => tick + 1)
       }),
     )
     const offNotices = onAppEvent('biu:notices-change', () => {
+      if (!activeRef.current || !isHomeDocumentVisible()) {
+        pendingRefreshRef.current = true
+        return
+      }
       window.clearTimeout(noticeTimer)
       noticeTimer = window.setTimeout(() => {
+        if (!activeRef.current || !isHomeDocumentVisible()) {
+          pendingRefreshRef.current = true
+          return
+        }
         noticeAc?.abort()
         const ac = new AbortController()
         noticeAc = ac
@@ -127,8 +205,12 @@ export function useHomeData({
       })
     })
     return () => {
+      clearFsdbTimer()
       window.clearTimeout(noticeTimer)
       noticeAc?.abort()
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       offFsdb()
       offWorkspace()
       offNotices()
@@ -137,6 +219,17 @@ export function useHomeData({
   }, [])
 
   useEffect(() => {
+    if (active && pendingRefreshRef.current && isHomeDocumentVisible()) {
+      pendingRefreshRef.current = false
+      startTransition(() => setReloadTick((tick) => tick + 1))
+    }
+  }, [active])
+
+  useEffect(() => {
+    if (!activeRef.current || !isHomeDocumentVisible()) {
+      pendingRefreshRef.current = true
+      return
+    }
     const ac = new AbortController()
     void fetchHomeFeedSnapshot(ac.signal).then((snap) => {
       if (!snap || ac.signal.aborted) return

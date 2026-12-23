@@ -1,6 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { clearAgentStatusesForTests, getAgentCoarseState, getAgentStatus } from '@biu/web-client/agent-status'
 import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import * as snapshot from './index.ts'
 
@@ -13,10 +14,14 @@ class FakeSocket extends EventTarget {
   readyState = FakeSocket.CONNECTING
   binaryType = 'blob'
   closed = false
+  sent: string[] = []
   constructor(url: string, collector: FakeSocket[]) {
     super()
     this.url = url
     collector.push(this)
+  }
+  send(data: string) {
+    this.sent.push(String(data))
   }
   emitOpen() {
     this.readyState = FakeSocket.OPEN
@@ -481,7 +486,9 @@ test('WS terminal/session-exit emits biu:terminal-session-exit app event and dis
     assert.deepEqual(appEvents, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
     assert.deepEqual(busPayloads, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
 
-    // Also verifies authoritative `agent/state` snapshot forwarding
+    // PERF-05: `agent/state` dispatches once via onMessage bus and never double-calls direct view.applyAgentState
+    const busAgentStates: unknown[] = []
+    const offAgentState = svc.onMessage('agent/state', (payload) => busAgentStates.push(payload))
     const snapPayload = {
       agentId: 'ag-9',
       revision: 42,
@@ -496,11 +503,155 @@ test('WS terminal/session-exit emits biu:terminal-session-exit app event and dis
         payload: snapPayload,
       }),
     )
-    assert.deepEqual(stateCalls, [snapPayload])
+    assert.equal(stateCalls.length, 0, 'direct sessionView.applyAgentState must not be double-dispatched')
+    assert.deepEqual(busAgentStates, [snapPayload])
+    offAgentState()
     off()
   } finally {
     window.removeEventListener('biu:terminal-session-exit', onAppExit)
     await fork.dispose()
+    globalThis.fetch = originalFetch
+    globalThis.WebSocket = originalWs
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
+  }
+})
+
+test('PERF-06: WS v2 protocol param, ref-counted subscribeAgent batching, reconnect re-send, subscriptions/ack, and agent/state-batch', async () => {
+  resetWorkspaceEndpoint()
+  clearAgentStatusesForTests()
+  localStorage.setItem('biu.account.token', 'tok_v2')
+  localStorage.setItem('biu.workspaceId', 'ws_v2')
+
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  const sockets: FakeSocket[] = []
+
+  class MockWebSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url, sockets)
+    }
+  }
+
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ seq: 1, plugins: [], collections: [] }),
+  }) as Response) as typeof fetch
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
+
+  const ackHeadSeqsCalls: Array<Record<string, number>> = []
+  const ctx = new Context()
+  ctx.provide('sessionView' as never)
+  ctx.set(
+    'sessionView' as never,
+    {
+      reconcileAgentHeadSeqs: (headSeqs: Record<string, number>) => {
+        ackHeadSeqsCalls.push(headSeqs)
+      },
+    } as never,
+  )
+
+  const fork = ctx.plugin(snapshot)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+
+    assert.equal(sockets.length, 1)
+    assert.match(sockets[0]!.url, /[?&]protocol=v2\b/)
+
+    // sendControl returns false before socket opens
+    assert.equal(svc.sendControl({ type: 'ping' }), false)
+
+    // Subscribe twice to same agent + once to another agent before open
+    const unsubA1 = svc.subscribeAgent('ag-a')
+    const unsubA2 = svc.subscribeAgent('ag-a')
+    const unsubB = svc.subscribeAgent('ag-b')
+    assert.deepEqual(svc.getSubscribedAgents(), ['ag-a', 'ag-b'])
+
+    // Opening WS immediately sends subscriptions/set with current agents + stateBatch capability
+    sockets[0]!.emitOpen()
+    assert.equal(sockets[0]!.sent.length, 1)
+    assert.deepEqual(JSON.parse(sockets[0]!.sent[0]!), {
+      type: 'subscriptions/set',
+      payload: {
+        agents: ['ag-a', 'ag-b'],
+        stateSummary: true,
+        capabilities: { stateBatch: true },
+      },
+    })
+
+    // Releasing one ref on ag-a keeps ag-a subscribed (no extra control frame sent)
+    unsubA1()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(sockets[0]!.sent.length, 1)
+    assert.deepEqual(svc.getSubscribedAgents(), ['ag-a', 'ag-b'])
+
+    // Rapid unsubscribe ag-b + subscribe ag-c coalesces into ONE subscriptions/set control frame
+    unsubB()
+    const unsubC = svc.subscribeAgent('ag-c')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(sockets[0]!.sent.length, 2)
+    assert.deepEqual(JSON.parse(sockets[0]!.sent[1]!), {
+      type: 'subscriptions/set',
+      payload: {
+        agents: ['ag-a', 'ag-c'],
+        stateSummary: true,
+        capabilities: { stateBatch: true },
+      },
+    })
+
+    // subscriptions/ack forwards agentHeadSeqs and records workspaceSeq
+    sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'subscriptions/ack',
+        payload: {
+          agents: ['ag-a', 'ag-c'],
+          agentHeadSeqs: { 'ag-a': 120, 'ag-c': 55 },
+          workspaceSeq: 900,
+        },
+      }),
+    )
+    assert.deepEqual(ackHeadSeqsCalls, [{ 'ag-a': 120, 'ag-c': 55 }])
+
+    // agent/state-batch applies all coarse items in one pass to atomic agent-status store
+    sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'agent/state-batch',
+        payload: {
+          items: [
+            { agentId: 'ag-a', revision: 4, state: 'working' },
+            { agentId: 'ag-c', revision: 7, state: 'waiting', waitingCount: 3 },
+          ],
+        },
+      }),
+    )
+    assert.equal(getAgentStatus('ag-a')?.state, 'working')
+    assert.equal(getAgentCoarseState('ag-c')?.state, 'waiting')
+    assert.equal(getAgentCoarseState('ag-c')?.summary, 'Waiting for 3 approvals')
+
+    // Reconnect re-sends current subscriptions automatically on new socket open
+    ;(svc as unknown as { connect: () => void }).connect()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(sockets.length, 2)
+    assert.match(sockets[1]!.url, /[?&]afterSeq=900\b/)
+    sockets[1]!.emitOpen()
+    assert.equal(sockets[1]!.sent.length, 1)
+    assert.deepEqual(JSON.parse(sockets[1]!.sent[0]!), {
+      type: 'subscriptions/set',
+      payload: {
+        agents: ['ag-a', 'ag-c'],
+        stateSummary: true,
+        capabilities: { stateBatch: true },
+      },
+    })
+
+    unsubA2()
+    unsubC()
+  } finally {
+    await fork.dispose()
+    clearAgentStatusesForTests()
     globalThis.fetch = originalFetch
     globalThis.WebSocket = originalWs
     localStorage.removeItem('biu.account.token')

@@ -2781,3 +2781,179 @@ test('refreshSessions preserves worktree delivery status across partial payloads
   assert.equal(view.get().sessions.find((s) => s.id === 'wt-2')?.project?.worktreeStatus, 'dirty')
   assert.equal(view.get().project?.worktreeStatus, 'dirty')
 })
+
+test('PERF-11: SessionViewService applyAgentState keeps sessions[] referentially stable on revision/state/step ticks and only clones on engine change', async () => {
+  mockFetch({
+    '/api/agents': () => ({
+      sessions: [
+        { id: 's-1', title: 'One', eventCount: 1, updatedAt: 100, runtime: 'native' },
+        { id: 's-2', title: 'Two', eventCount: 1, updatedAt: 90, runtime: 'native' },
+      ],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  try {
+    const view = ctx.sessionView as SessionViewService
+    await view.refreshSessions({ refresh: true })
+    const sessionsRef = view.get().sessions
+
+    // High-frequency revision / state / step updates must NOT clone sessions[]
+    view.applyAgentState({
+      agentId: 's-1',
+      revision: 1,
+      state: 'working',
+      step: 1,
+      engine: { kind: 'native' },
+      updatedAt: 200,
+    })
+    assert.equal(view.get().sessions, sessionsRef, 'working state tick must not clone sessions[]')
+
+    view.applyAgentState({
+      agentId: 's-1',
+      revision: 2,
+      state: 'working',
+      step: 2,
+      engine: { kind: 'native' },
+      updatedAt: 300,
+    })
+    assert.equal(view.get().sessions, sessionsRef, 'step tick must not clone sessions[]')
+
+    view.applyAgentState({
+      agentId: 's-1',
+      revision: 3,
+      state: 'waiting',
+      waitingCount: 1,
+      engine: { kind: 'native' },
+      updatedAt: 400,
+    })
+    assert.equal(view.get().sessions, sessionsRef, 'waiting transition without engine change must not clone sessions[]')
+
+    // Structural engine change (native -> acp) DOES update sessions[] cleanly
+    view.applyAgentState({
+      agentId: 's-1',
+      revision: 4,
+      state: 'idle',
+      engine: { kind: 'acp', acp: { preset: 'claude-code', command: 'claude' } },
+      updatedAt: 500,
+    })
+    assert.notEqual(view.get().sessions, sessionsRef)
+    assert.equal(view.get().sessions[0]?.runtime, 'acp')
+    assert.equal(view.get().sessions[0]?.acp?.preset, 'claude-code')
+    // Untouched sibling item preserves its object reference
+    assert.equal(view.get().sessions[1], sessionsRef[1])
+  } finally {
+    await fiber.dispose()
+  }
+})
+
+test('PERF-06: background session events skip GET /api/agents polling, active agent wires snapshot.subscribeAgent, and subscriptions/ack triggers afterSeq catch-up', async () => {
+  const prevToken = localStorage.getItem('biu.account.token')
+  localStorage.setItem('biu.account.token', 'tok-perf06')
+  const fetchedUrls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    fetchedUrls.push(url)
+    if (url === '/api/agents') {
+      return new Response(
+        JSON.stringify({
+          sessions: [
+            { id: 's-active', title: 'Active', eventCount: 2, updatedAt: 200 },
+            { id: 's-bg', title: 'Background', eventCount: 2, updatedAt: 100 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url === '/api/approvals') {
+      return new Response(JSON.stringify({ mode: 'auto', pending: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.startsWith('/api/agents/s-active?')) {
+      const isIncremental = url.includes('afterSeq=5')
+      return new Response(
+        JSON.stringify({
+          id: 's-active',
+          incremental: isIncremental,
+          afterSeq: isIncremental ? 5 : undefined,
+          events: isIncremental
+            ? [{ seq: 6, type: 'assistant/message', text: 'caught up', ts: 2000 }]
+            : [{ seq: 5, type: 'user/message', text: 'hello', ts: 1000 }],
+          hasMore: false,
+          totalTurns: 1,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ inbox: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  const subEvents: string[] = []
+  const bus = new Map<string, Set<(payload: unknown) => void>>()
+  const ctx = new Context()
+  ctx.provide('snapshot' as never)
+  ctx.set(
+    'snapshot' as never,
+    {
+      subscribeAgent: (agentId: string) => {
+        subEvents.push(`+${agentId}`)
+        return () => {
+          subEvents.push(`-${agentId}`)
+        }
+      },
+      onMessage: (type: string, handler: (payload: unknown) => void) => {
+        let set = bus.get(type)
+        if (!set) {
+          set = new Set()
+          bus.set(type, set)
+        }
+        set.add(handler)
+        return () => set.delete(handler)
+      },
+    } as never,
+  )
+
+  const fiber = await ctx.plugin(sessionView)
+  try {
+    const view = ctx.sessionView as SessionViewService
+    await view.load('s-active', { wait: true })
+    assert.deepEqual(subEvents, ['+s-active'])
+
+    // Background agent turn/end and user/message must NOT schedule GET /api/agents
+    const agentListCallsBefore = fetchedUrls.filter((u) => u === '/api/agents').length
+    view.ingest('s-bg', { type: 'user/message', text: 'bg hi', seq: 1, ts: 10 })
+    view.ingest('s-bg', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    const agentListCallsAfter = fetchedUrls.filter((u) => u === '/api/agents').length
+    assert.equal(agentListCallsAfter, agentListCallsBefore, 'background session events must not poll /api/agents')
+
+    // agent/state-batch updates background status in-place via snapshot bus
+    for (const fn of bus.get('agent/state-batch') ?? []) {
+      fn({ items: [{ agentId: 's-bg', revision: 9, state: 'waiting', waitingCount: 1 }] })
+    }
+    assert.equal(view.get().agentStates['s-bg'], 'waiting')
+
+    // subscriptions/ack with higher headSeq triggers incremental afterSeq catch-up
+    for (const fn of bus.get('subscriptions/ack') ?? []) {
+      fn({ agents: ['s-active'], agentHeadSeqs: { 's-active': 6 } })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(
+      fetchedUrls.some((u) => u.includes('/api/agents/s-active?') && u.includes('afterSeq=5')),
+      true,
+      'must catch up via incremental afterSeq when headSeq lags',
+    )
+    assert.equal(view.get().events.some((ev) => ev.seq === 6), true)
+  } finally {
+    await fiber.dispose()
+    if (prevToken === null) localStorage.removeItem('biu.account.token')
+    else localStorage.setItem('biu.account.token', prevToken)
+  }
+  assert.deepEqual(subEvents, ['+s-active', '-s-active'])
+})

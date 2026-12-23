@@ -458,9 +458,7 @@
 .workbench-home.has-backdrop-image .workbench-home-widget,
 .workbench-home.has-backdrop-image .workbench-home-fav-empty,
 .workbench-home.has-backdrop-image .workbench-home-canvas-empty {
-  background: color-mix(in srgb, var(--biu-color-bg-subtle) 78%, transparent);
-  backdrop-filter: blur(16px) saturate(1.2);
-  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  background: color-mix(in srgb, var(--surface, var(--biu-color-bg-subtle)) 88%, transparent);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card:hover {
@@ -800,9 +798,7 @@
   padding: 0;
   border: 0;
   border-radius: var(--biu-radius-full);
-  background: color-mix(in srgb, var(--biu-color-bg-elevated) 86%, transparent);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--surface, var(--biu-color-bg-elevated)) 88%, transparent);
   color: var(--biu-color-warning-on-surface);
   opacity: 0;
   cursor: pointer;

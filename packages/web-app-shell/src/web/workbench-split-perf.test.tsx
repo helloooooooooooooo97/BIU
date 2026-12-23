@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
@@ -22,7 +22,7 @@ import {
   saveCustomWorkbenchBind,
   setWorkbenchMode,
 } from './workbench-store.ts'
-import { WorkbenchLeafStage, type WorkbenchTabMeta } from './workbench-stage-pane.tsx'
+import { WorkbenchLeafStage, WorkbenchStagePane, type WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { useWorkbenchDisplayState } from './workbench/use-workbench-catalog.ts'
 
 afterEach(() => {
@@ -658,4 +658,61 @@ test('saveCustomWorkbenchBind skips workbenchStore snapshot updates when only ac
     'terminal::t2',
     'terminal::t3',
   ])
+})
+
+test('PERF-11: inactive Keep-Alive WorkbenchStagePane freezes hidden re-renders until re-activated', () => {
+  let renders = 0
+  let lastSeenSlot = ''
+
+  function HeavyKeepAlivePane({ renderSlot }: { renderSlot?: (name: string) => ReactNode }) {
+    renders += 1
+    lastSeenSlot = String(renderSlot?.('badge') ?? '')
+    return <div data-testid="frozen-pane-body">{lastSeenSlot}</div>
+  }
+
+  const slotV1 = () => 'v1'
+  const slotV2 = () => 'v2'
+  const slotV3 = () => 'v3'
+
+  const view = render(
+    <WorkbenchStagePane
+      paneId="database:/pages"
+      active={false}
+      focused={false}
+      component={HeavyKeepAlivePane}
+      entryProps={() => ({ version: 1 })}
+      renderSlot={slotV1}
+    />,
+  )
+  expect(renders).toBe(1)
+  expect(view.getByTestId('inspector-database:/pages').getAttribute('data-frozen')).toBe('true')
+
+  // Prop churn (new entryProps / renderSlot) while inactive MUST be completely frozen (0 re-renders)
+  view.rerender(
+    <WorkbenchStagePane
+      paneId="database:/pages"
+      active={false}
+      focused={false}
+      component={HeavyKeepAlivePane}
+      entryProps={() => ({ version: 2 })}
+      renderSlot={slotV2}
+    />,
+  )
+  expect(renders).toBe(1)
+  expect(lastSeenSlot).toBe('v1')
+
+  // Activating the pane immediately unfreezes and paints the latest props
+  view.rerender(
+    <WorkbenchStagePane
+      paneId="database:/pages"
+      active={true}
+      focused={true}
+      component={HeavyKeepAlivePane}
+      entryProps={() => ({ version: 3 })}
+      renderSlot={slotV3}
+    />,
+  )
+  expect(renders).toBe(2)
+  expect(lastSeenSlot).toBe('v3')
+  expect(view.getByTestId('inspector-database:/pages').getAttribute('data-frozen')).toBe('false')
 })
