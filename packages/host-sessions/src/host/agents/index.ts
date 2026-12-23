@@ -9,7 +9,13 @@ import type {
   RuntimeCapabilities,
   RuntimeDispatchInput,
 } from '@biu/types/agent-loop'
-import type { AgentRuntimeKind, InboxKind, SessionGoal } from '@biu/types/session'
+import {
+  buildResetAcpRemoteSessionPatch,
+  type AgentRuntimeKind,
+  type InboxKind,
+  type SessionGoal,
+} from '@biu/types/session'
+import { buildAcpCompactSummary } from '../loop/auto-compact.ts'
 import { currentAgentId } from '../session-scope.ts'
 import { isVisionArtifactUrl } from '../artifacts.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
@@ -826,6 +832,23 @@ export class AgentsService extends Service {
             await this.ctx.sessions.append(id, { type: 'assistant/message', text: control })
             return { text: control, steps: [] }
           }
+        }
+        if (/^\/clear$/i.test(trimmed) || /^\/compact$/i.test(trimmed)) {
+          const isClear = /^\/clear$/i.test(trimmed)
+          const currentRecord = await this.ctx.sessions.get(id)
+          const compactText = isClear ? '' : buildAcpCompactSummary(currentRecord?.events ?? [])
+          await this.ctx.sessions.append(id, { type: 'user/message', text: trimmed, kind: 'wake' })
+          await this.ctx.sessions.append(id, { type: 'system/compact', text: compactText })
+          const resetPatch = buildResetAcpRemoteSessionPatch(currentRecord?.config)
+          if (resetPatch) {
+            await this.ctx.sessions.patchConfig(id, resetPatch)
+          }
+          const acpRuntime =
+            typeof this.ctx.get === 'function'
+              ? (this.ctx.get('acpRuntime' as never) as { disposeSession?: (agentId: string) => boolean } | undefined)
+              : undefined
+          acpRuntime?.disposeSession?.(id)
+          return { text: isClear ? '已清空上下文。' : '已压缩上下文。', steps: [] }
         }
         if (live.disposed) throw new Error(`agent disposed: ${id}`)
         if (!live.workspaceId) {

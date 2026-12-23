@@ -159,6 +159,7 @@ export class AcpRuntimeService extends Service {
     const nextAcp = next?.acp
     const runtimeDisabled = next?.runtime !== 'acp'
     const acpCleared = !nextAcp
+    const remoteSessionReset = Boolean(prevAcp?.remoteSessionId?.trim()) && !nextAcp?.remoteSessionId?.trim()
     const commandOrEnvChanged =
       Boolean(prevAcp && nextAcp) &&
       (prevAcp!.command !== nextAcp!.command ||
@@ -170,7 +171,7 @@ export class AcpRuntimeService extends Service {
     const changedOptionEntries = Object.entries(nextOpts).filter(([k, v]) => prevOpts[k] !== v)
     const removedOptionKeys = Object.keys(prevOpts).filter((k) => !(k in nextOpts))
 
-    if (runtimeDisabled || acpCleared || commandOrEnvChanged || removedOptionKeys.length > 0) {
+    if (runtimeDisabled || acpCleared || remoteSessionReset || commandOrEnvChanged || removedOptionKeys.length > 0) {
       this.disposeSession(agentId)
       return
     }

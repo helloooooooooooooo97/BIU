@@ -739,3 +739,78 @@ test('AgentsService routes send/inject/steer/flush/cancel through registered ter
     await ctx.fiber.dispose()
   }
 })
+
+test('AgentsService /clear and /compact slash commands append system/compact and reset ACP remote session state', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(llm)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+  ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
+  const disposed: string[] = []
+  const acpRuntime = ctx.get('acpRuntime' as never) as unknown as { disposeSession: (id: string) => boolean }
+  const origDispose = acpRuntime.disposeSession.bind(acpRuntime)
+  acpRuntime.disposeSession = (id: string) => {
+    disposed.push(id)
+    return origDispose(id)
+  }
+
+  try {
+    const agent = await ctx.agents.create()
+    await ctx.sessions.patchConfig(agent.agentId, {
+      runtime: 'acp',
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+        remoteSessionId: 'remote-1',
+        syncedEventSeq: 4,
+      },
+      acpRemoteSessions: {
+        'gemini --acp': { sessionId: 'remote-1', syncedEventSeq: 4 },
+      },
+    })
+    await ctx.sessions.append(agent.agentId, { type: 'user/message', text: 'Working on auth flow', kind: 'wake' })
+    await ctx.sessions.append(agent.agentId, { type: 'assistant/message', text: 'Updated login handler' })
+
+    // /compact -> writes user/message + system/compact(summary), clears remoteSessionId & disposes ACP
+    disposed.length = 0
+    const compactTurn = await agent.send('/compact')
+    assert.equal(compactTurn.text, '已压缩上下文。')
+    assert.ok(disposed.includes(agent.agentId))
+    const afterCompact = await ctx.sessions.require(agent.agentId)
+    const compactEv = afterCompact.events.at(-1)
+    assert.equal(compactEv?.type, 'system/compact')
+    assert.ok(compactEv?.type === 'system/compact' && compactEv.text.includes('Working on auth flow'))
+    assert.equal(afterCompact.config?.acp?.remoteSessionId, undefined)
+    assert.equal(afterCompact.config?.acp?.syncedEventSeq, undefined)
+    assert.equal(afterCompact.config?.acpRemoteSessions, undefined)
+
+    // Re-seed remote session and run /clear -> writes empty system/compact & resets ACP
+    await ctx.sessions.patchConfig(agent.agentId, {
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+        remoteSessionId: 'remote-2',
+        syncedEventSeq: 9,
+      },
+    })
+    disposed.length = 0
+    const clearTurn = await agent.send('/clear')
+    assert.equal(clearTurn.text, '已清空上下文。')
+    assert.ok(disposed.includes(agent.agentId))
+    const afterClear = await ctx.sessions.require(agent.agentId)
+    const clearEv = afterClear.events.at(-1)
+    assert.equal(clearEv?.type, 'system/compact')
+    assert.equal(clearEv?.type === 'system/compact' ? clearEv.text : null, '')
+    assert.equal(afterClear.config?.acp?.remoteSessionId, undefined)
+    assert.equal(afterClear.config?.acp?.syncedEventSeq, undefined)
+    assert.equal(afterClear.config?.acpRemoteSessions, undefined)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

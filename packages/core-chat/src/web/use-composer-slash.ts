@@ -99,8 +99,8 @@ export function useComposerSlash({
   const executeCommand = useCallback(
     (editor: CoreEditor, range: Range, item: ToolCatalogItem) => {
       const ed = editor as unknown as Editor
-      if (item.name === 'goal') {
-        editor.chain().focus(undefined, { scrollIntoView: false }).insertContentAt(range, '/goal ').run()
+      if (item.name === 'goal' || item.name === 'clear' || item.name === 'compact') {
+        editor.chain().focus(undefined, { scrollIntoView: false }).insertContentAt(range, `/${item.name} `).run()
         const packed = serializeComposer(ed)
         scheduleCanSubmit(packed.plain, picked, packed.refs.length)
         return

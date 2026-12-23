@@ -13,8 +13,10 @@ import {
 import { getAccountPort, getChatPort, getMcpPort, getSkillsPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
+  buildResetAcpRemoteSessionPatch,
   formatLiveUiContext,
   isSameAcpEngine,
+  isSessionCompactPoint,
   type ContentEditFile,
   type SessionAcpConfig,
   type SessionConfig,
@@ -31,6 +33,11 @@ import {
   type HandoffTemplateSkill,
   type TerminalAgentHandoffResult,
 } from '../handoff.ts'
+import {
+  buildAcpCompactSummary,
+  resolveAcpContextWindowTokens,
+  shouldAutoCompact,
+} from '../loop/auto-compact.ts'
 import { runWithAgent } from '../session-scope.ts'
 import {
   buildAgentTokenContextForSession,
@@ -1133,6 +1140,7 @@ export class AcpAgentRunner implements AgentRunner {
 
     const record = await session.get(this.agentId)
     const priorEvents: SessionEvent[] = record?.events ? [...record.events] : []
+    const priorLatestSeq = priorEvents.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1)
     const turn = record ? record.events.filter((e) => e.type === 'turn/start').length + 1 : 1
     await session.append(this.agentId, { type: 'turn/start', turn })
 
@@ -1243,6 +1251,7 @@ export class AcpAgentRunner implements AgentRunner {
     const toolCalls = new Map<string, TrackedToolCall>()
     const collectedEdits: ContentEditFile[] = []
     let usage: { inputTokens: number; outputTokens: number; totalTokens?: number; cacheReadTokens?: number } | undefined
+    let reportedContextWindowTokens: number | undefined
 
     let chunkBuf = ''
     let chunkChannel: 'text' | 'reasoning' = 'text'
@@ -1410,6 +1419,10 @@ export class AcpAgentRunner implements AgentRunner {
               update.cacheReadTokens ??
               0,
           ) || 0
+        const reportedSize = Number(update.size ?? agyMeta?.contextWindowTokens ?? 0)
+        if (Number.isFinite(reportedSize) && reportedSize >= 16_000) {
+          reportedContextWindowTokens = Math.floor(reportedSize)
+        }
         if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
           usage = {
             inputTokens,
@@ -1586,6 +1599,7 @@ export class AcpAgentRunner implements AgentRunner {
       }
 
       const finalText = assistantText.trim() || '（空回复）'
+      const endReason = normalizeAcpTurnEndReason(result?.stopReason)
       const tailEvents: SessionEventBody[] = [
         ...(collectedEdits.length ? [{ type: 'content/edits' as const, turn, files: collectedEdits }] : []),
         {
@@ -1594,21 +1608,72 @@ export class AcpAgentRunner implements AgentRunner {
           ...(usage ? { usage } : {}),
         },
         { type: 'step/end', turn, step: 0 },
-        { type: 'turn/end', turn, reason: normalizeAcpTurnEndReason(result?.stopReason) },
+        { type: 'turn/end', turn, reason: endReason },
       ]
       await this.appendMany(tailEvents)
       const afterTurn = await session.get(this.agentId).catch(() => undefined)
       const latestSeq = afterTurn?.events?.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1) ?? -1
-      if (latestSeq >= 0) {
-        entry.syncedEventSeq = latestSeq
-        entry.acp = { ...entry.acp, remoteSessionId: entry.remoteSessionId, syncedEventSeq: latestSeq }
-        const liveAcpConfig = afterTurn?.config?.acp
-        if (!liveAcpConfig || isSameAcpEngine(liveAcpConfig, acpConfig)) {
-          await session
-            .patchConfig(this.agentId, {
-              acp: { ...(liveAcpConfig ?? acpConfig), remoteSessionId: entry.remoteSessionId, syncedEventSeq: latestSeq },
+      const liveAcpConfig = afterTurn?.config?.acp
+      const sameEngine = !liveAcpConfig || isSameAcpEngine(liveAcpConfig, acpConfig)
+      const compactedDuringTurn = Boolean(
+        afterTurn?.events?.some((ev) => ev.seq > priorLatestSeq && isSessionCompactPoint(ev)),
+      )
+      const remoteClearedExternally = Boolean(liveAcpConfig && sameEngine && !liveAcpConfig.remoteSessionId?.trim())
+
+      if (compactedDuringTurn || remoteClearedExternally) {
+        // 本轮执行期间已被 clear/compact 重置上下文：绝不把旧 remoteSessionId 写回，并释放池中旧进程。
+        if (this.pool.get(this.agentId) === entry) {
+          this.pool.dispose(this.agentId)
+        }
+      } else {
+        let autoCompacted = false
+        if (endReason === 'complete' && !this.signal.aborted && usage && usage.inputTokens > 0) {
+          try {
+            const effectiveConfig = afterTurn?.config ?? record?.config
+            const contextWindow = resolveAcpContextWindowTokens(liveAcpConfig ?? entry.acp, {
+              currentModelId: entry.models?.currentModelId,
+              reportedWindowTokens: reportedContextWindowTokens,
             })
-            .catch(() => undefined)
+            const turnToolCalls = [...toolCalls.values()].map((tc) => ({
+              id: tc.id,
+              name: tc.name,
+              arguments: tc.argsText,
+            }))
+            if (
+              shouldAutoCompact({
+                inputTokens: usage.inputTokens,
+                contextWindowTokens: contextWindow,
+                ...(effectiveConfig ? { config: effectiveConfig } : {}),
+                toolCalls: turnToolCalls,
+              })
+            ) {
+              const summary = buildAcpCompactSummary(afterTurn?.events ?? priorEvents)
+              await session.append(this.agentId, { type: 'system/compact', text: summary })
+              const resetPatch = buildResetAcpRemoteSessionPatch(effectiveConfig)
+              if (resetPatch) {
+                await session.patchConfig(this.agentId, resetPatch).catch(() => undefined)
+              }
+              this.pool.dispose(this.agentId)
+              autoCompacted = true
+            }
+          } catch {
+            // 自动压缩失败不得中断已完成的当轮回复
+          }
+        }
+        if (!autoCompacted && latestSeq >= 0) {
+          entry.syncedEventSeq = latestSeq
+          entry.acp = { ...entry.acp, remoteSessionId: entry.remoteSessionId, syncedEventSeq: latestSeq }
+          if (sameEngine) {
+            await session
+              .patchConfig(this.agentId, {
+                acp: {
+                  ...(liveAcpConfig ?? acpConfig),
+                  remoteSessionId: entry.remoteSessionId,
+                  syncedEventSeq: latestSeq,
+                },
+              })
+              .catch(() => undefined)
+          }
         }
       }
       this.ctx.emit('agent/finished', { agentId: this.agentId, text: finalText })

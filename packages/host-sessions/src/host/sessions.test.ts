@@ -770,17 +770,60 @@ test('statInputComposition: mixed history + current turn (sum to 1)', () => {
   assert.ok(out.histPct > 0 && out.histPct < 1) // curPct=1-histPct 亦 >0
 })
 
-test('statInputComposition: system prompt counts toward current turn', () => {
-  const events = [
+test('statInputComposition: system prompt counts toward current turn and system/compact resets prior history', () => {
+  const promptEvents = [
     ev({ type: 'turn/start', turn: 1, seq: 0 }),
     ev({ type: 'user/message', text: 'u', kind: 'wake', seq: 1 }),
     ev({ type: 'turn/end', turn: 1, reason: 'complete', seq: 2 }),
+    ev({ type: 'system/prompt', text: 'SYS-PROMPT', seq: 3 }),
+  ]
+  const outPrompt = statInputComposition(promptEvents)
+  assert.equal(outPrompt.curChars, 'SYS-PROMPT'.length + 'u'.length)
+  assert.equal(outPrompt.histChars, 0)
+
+  const compactEvents = [
+    ev({ type: 'turn/start', turn: 1, seq: 0 }),
+    ev({ type: 'user/message', text: 'old-turn-content', kind: 'wake', seq: 1 }),
+    ev({ type: 'turn/end', turn: 1, reason: 'complete', seq: 2 }),
     ev({ type: 'system/compact', text: 'COMPACTED-META', seq: 3 }),
   ]
-  // idle：本次 = 最近已完成 turn(1)，system/compact 计入本次(cur)，不归历史
-  const out = statInputComposition(events)
-  assert.equal(out.curChars, 'COMPACTED-META'.length + 'u'.length)
-  assert.equal(out.histChars, 0)
+  // system/compact 作为压缩点裁掉更早 turn，同时摘要文本计入本次(cur)
+  const outCompact = statInputComposition(compactEvents)
+  assert.equal(outCompact.curChars, 'COMPACTED-META'.length)
+  assert.equal(outCompact.histChars, 0)
+})
+
+test('deriveMessages honors system/compact summary and hard clear (empty text)', () => {
+  const withSummary = deriveMessages([
+    ev({ type: 'system/prompt', text: 'SYS', seq: 0 }),
+    ev({ type: 'user/message', text: 'old-q', kind: 'wake', seq: 1 }),
+    ev({ type: 'assistant/message', text: 'old-a', seq: 2 }),
+    ev({ type: 'system/compact', text: 'SUMMARY-1', seq: 3 }),
+    ev({ type: 'user/message', text: 'new-q', kind: 'wake', seq: 4 }),
+  ])
+  assert.deepEqual(
+    withSummary.map((m) => [m.role, m.content]),
+    [
+      ['system', 'SYS'],
+      ['system', '[已压缩的历史摘要] SUMMARY-1'],
+      ['user', 'new-q'],
+    ],
+  )
+
+  const afterClear = deriveMessages([
+    ev({ type: 'system/prompt', text: 'SYS', seq: 0 }),
+    ev({ type: 'user/message', text: 'old-q', kind: 'wake', seq: 1 }),
+    ev({ type: 'system/compact', text: 'OLD-SUMMARY', seq: 2 }),
+    ev({ type: 'system/compact', text: '', seq: 3 }),
+    ev({ type: 'user/message', text: 'fresh-q', kind: 'wake', seq: 4 }),
+  ])
+  assert.deepEqual(
+    afterClear.map((m) => [m.role, m.content]),
+    [
+      ['system', 'SYS'],
+      ['user', 'fresh-q'],
+    ],
+  )
 })
 
 test('statInputComposition: idle with multiple turns -> latest turn is "this", earlier are hist', () => {

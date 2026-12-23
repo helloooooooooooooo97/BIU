@@ -6,7 +6,8 @@ import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import type {
-  SessionAcpConfig,
+  SessionAcpConfigPatch,
+  SessionAcpRemoteSessionState,
   SessionConfig,
   SessionEvent,
   SessionProject,
@@ -36,6 +37,7 @@ export type SessionConfigPatch = Omit<
   | 'title'
   | 'runtime'
   | 'acp'
+  | 'acpRemoteSessions'
   | 'systemPrompt'
   | 'inspector'
   | 'goal'
@@ -50,7 +52,8 @@ export type SessionConfigPatch = Omit<
 > & {
   title?: string | null
   runtime?: SessionRuntime | null
-  acp?: SessionAcpConfig | null
+  acp?: SessionAcpConfigPatch | null
+  acpRemoteSessions?: Record<string, SessionAcpRemoteSessionState> | null
   systemPrompt?: string | null
   inspector?: SessionConfig['inspector'] | null
   goal?: SessionConfig['goal'] | null

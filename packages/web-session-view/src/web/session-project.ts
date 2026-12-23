@@ -15,6 +15,7 @@ export type SessionEvent = {
   | { type: 'step/start'; turn: number; step: number }
   | { type: 'step/end'; turn: number; step: number }
   | { type: 'system/prompt'; text: string }
+  | { type: 'system/compact'; text: string }
   | {
       type: 'user/message'
       text: string
@@ -610,6 +611,14 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
         r.toolIndices.set(event.id, r.parts.length)
         r.parts.push(part)
       }
+    } else if (event.type === 'system/compact') {
+      flushReply(undefined, true)
+      const hasSummary = typeof event.text === 'string' && event.text.trim().length > 0
+      nodes.push({
+        id: `compact-${event.seq}`,
+        kind: 'turn',
+        text: t(hasSummary ? 'context.compacted' : 'context.cleared', undefined, { ns: SESSION_VIEW_I18N_NS }),
+      })
     } else if (event.type === 'content/edits') {
       const r = ensureReply(event.seq)
       r.contentEdits = mergeContentEditFiles(r.contentEdits ?? [], event.files)

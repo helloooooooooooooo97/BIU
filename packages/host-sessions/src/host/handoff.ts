@@ -200,11 +200,6 @@ export function buildAcpHandoffPrefix(opts: {
   let latestCompactRaw = ''
   for (let i = scopedEvents.length - 1; i >= 0; i -= 1) {
     const ev = scopedEvents[i]!
-    if (ev.type === 'system/compact') {
-      latestCompactIndex = i
-      latestCompactRaw = ev.text
-      break
-    }
     if (isSessionCompactPoint(ev)) {
       latestCompactIndex = i
       latestCompactRaw = sessionCompactSummaryText(ev)
@@ -215,11 +210,21 @@ export function buildAcpHandoffPrefix(opts: {
     latestCompactIndex >= 0 && latestCompactRaw.trim()
       ? truncateHandoffMessage(latestCompactRaw.trim(), MAX_HANDOFF_SUMMARY_CHARS)
       : ''
+  const preCompactCallIds = new Set<string>()
+  if (latestCompactIndex >= 0) {
+    for (let i = 0; i <= latestCompactIndex; i += 1) {
+      const ev = scopedEvents[i]!
+      if (ev.type === 'tool/call' && ev.id) preCompactCallIds.add(ev.id)
+    }
+  }
   const eventsForTurns = latestCompactIndex >= 0 ? scopedEvents.slice(latestCompactIndex + 1) : scopedEvents
 
   const rawTurns: Array<{ role: 'User' | 'Assistant'; text: string; breadcrumbs?: string }> = []
   let pendingToolEvents: SessionEvent[] = []
   for (const ev of eventsForTurns) {
+    if (ev.type === 'tool/result' && preCompactCallIds.has(ev.id)) {
+      continue
+    }
     if (ev.type === 'user/message') {
       if (pendingToolEvents.length) {
         const crumbs = summarizeToolBreadcrumbs(pendingToolEvents)

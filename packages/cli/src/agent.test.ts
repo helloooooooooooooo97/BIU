@@ -917,6 +917,16 @@ describe('biu attach (interactive dock: alt-screen viewport)', () => {
     await setup()
     const res = await cli(['attach', 'agent-old'], { stdin: '/help\n/exit\n' })
     expect(res.out).toContain('PgUp/PgDn')
+    expect(res.out).toContain('/clear-context')
+  })
+
+  it('/clear-context calls /api/db/action clear for the attached agent', async () => {
+    await setup()
+    const res = await cli(['attach', 'agent-old'], { stdin: '/clear-context\n/exit\n' })
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('context cleared')
+    const actionReq = host.find('POST', '/api/db/action')[0]
+    expect(actionReq?.body).toEqual({ path: '/agents/agent-old', action: 'clear' })
   })
 
   it('leaves process SIGTERM/SIGHUP listeners untouched for injected (non-process) IO', async () => {

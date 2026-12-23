@@ -392,4 +392,77 @@ describe('SessionConfigDialog polling visibility', () => {
       globalThis.fetch = prevFetch
     }
   })
+
+  it('shows auto-compact input and Clear context action in Context tab for ACP sessions and invokes /api/db/action clear', async () => {
+    const prevFetch = globalThis.fetch
+    const actionBodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/agents/s-acp-ctx/inspector') {
+        return new Response(
+          JSON.stringify({
+            agentId: 's-acp-ctx',
+            title: 'ACP Context Agent',
+            agentMode: 'standard',
+            extraTools: [],
+            config: {
+              runtime: 'acp',
+              acp: { preset: 'gemini', command: 'gemini', args: ['--acp'], remoteSessionId: 'sid-1' },
+              autoCompactInputTokens: 320_000,
+            },
+            effective: { runtime: 'acp' },
+            tools: [],
+            contextWindow: '1m',
+            contextWindowTokens: 1_000_000,
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/db/action' && init?.method === 'POST') {
+        actionBodies.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true, agentId: 's-acp-ctx', acpReset: true }), { status: 200 })
+      }
+      if (url === '/api/db/tags') {
+        return new Response(JSON.stringify({ tags: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    const ctx = new Context()
+    const fiber = await ctx.plugin(sessionView)
+    const view = ctx.sessionView as SessionViewService
+    view.ingest('s-acp-ctx', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+    const useSessionView = bindSessionView(view)
+
+    try {
+      await act(async () => {
+        render(
+          <SessionConfigDialog
+            open
+            onClose={() => undefined}
+            useSessionView={useSessionView}
+            sessionView={view}
+          />,
+        )
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      fireEvent.click(screen.getByTestId('config-nav-context'))
+      const autoCompactInput = screen.getByTestId('config-auto-compact') as HTMLInputElement
+      assert.equal(autoCompactInput.value, '320000')
+
+      const clearBtn = screen.getByTestId('config-clear-context')
+      await act(async () => {
+        fireEvent.click(clearBtn)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      assert.equal(actionBodies.length, 1)
+      assert.deepEqual(actionBodies[0], { path: '/agents/s-acp-ctx', action: 'clear' })
+    } finally {
+      await fiber.dispose()
+      globalThis.fetch = prevFetch
+    }
+  })
 })

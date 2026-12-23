@@ -1,14 +1,22 @@
-/** 压缩点：真正改窗口前缀的 tool/call（含旧独立工具名与 db_action）。 */
+/** 压缩点：真正改窗口前缀的事件（system/compact 以及旧独立工具名 / db_action 的 tool/call）。 */
 
 export function sessionCompactSummaryText(event: {
   type?: string
+  text?: string
   name?: string
   arguments?: string
+  partial?: boolean
 }): string {
-  if (event.type !== 'tool/call') return ''
+  if (event.type === 'system/compact') {
+    return String(event.text ?? '').trim()
+  }
+  if (event.type !== 'tool/call' || event.partial) return ''
+  const name = event.name || ''
+  if (name === 'context_clear') return ''
   try {
     const args = JSON.parse(event.arguments || '{}') as Record<string, unknown>
-    if (event.name === 'db_action') {
+    if (name === 'db_action') {
+      if (String(args.action ?? '') === 'clear') return ''
       const nested =
         args.args && typeof args.args === 'object' && !Array.isArray(args.args)
           ? (args.args as Record<string, unknown>)
@@ -35,10 +43,13 @@ function isSessionsDbAction(args: Record<string, unknown>): boolean {
 
 export function isSessionCompactPoint(event: {
   type?: string
+  text?: string
   name?: string
   arguments?: string
+  partial?: boolean
 }): boolean {
-  if (event.type !== 'tool/call') return false
+  if (event.type === 'system/compact') return true
+  if (event.type !== 'tool/call' || event.partial) return false
   const name = event.name || ''
   if (name === 'context_compact_submit' || name === 'context_clear') return true
   if (name === 'session_compact') return sessionCompactSummaryText(event).length > 0

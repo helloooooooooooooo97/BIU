@@ -19,6 +19,7 @@ import { attachRecordWarnings, recordBuiltinValues, normalizeSchemaValue } from 
 import {
   AGENT_ACTIVITY_STATE_ORDER,
   agentActivityStateRank,
+  buildResetAcpRemoteSessionPatch,
   detectDependsOnCycle,
   formatAcpCommandLine,
   isAgentStateActive,
@@ -35,8 +36,11 @@ import {
   type MessageSender,
   type PipelineHandoffMode,
   type SessionAcpConfig,
+  type SessionAcpConfigPatch,
+  type SessionAcpRemoteSessionState,
   type SessionConfig,
   type SessionEvent,
+  type SessionEventBody,
   type SessionRuntime,
   type SessionSummary,
 } from '@biu/types/session'
@@ -124,11 +128,12 @@ type SessionsLike = {
     id: string,
     patch: Omit<
       SessionConfig,
-      'maxSteps' | 'runtime' | 'acp' | 'dependsOn' | 'pipelineTitle' | 'pipelinePrompt' | 'handoffMode'
+      'maxSteps' | 'runtime' | 'acp' | 'acpRemoteSessions' | 'dependsOn' | 'pipelineTitle' | 'pipelinePrompt' | 'handoffMode'
     > & {
       maxSteps?: number | null
       runtime?: SessionRuntime | null
-      acp?: SessionAcpConfig | null
+      acp?: SessionAcpConfigPatch | null
+      acpRemoteSessions?: Record<string, SessionAcpRemoteSessionState> | null
       dependsOn?: string[] | null
       pipelineTitle?: string | null
       pipelinePrompt?: string | null
@@ -138,6 +143,8 @@ type SessionsLike = {
   delete: (id: string) => Promise<boolean>
   create?: (opts?: { id?: string; title?: string; config?: SessionConfig }) => Promise<{ id: string }>
   require?: (id: string) => Promise<SessionRecordLike>
+  append?: (id: string, body: SessionEventBody) => Promise<unknown>
+  disposeAcpSession?: (id: string) => boolean | void | Promise<boolean | void>
   setProject?: (id: string, project: { path: string } | null) => Promise<unknown>
   getAgentState?: (
     id: string,
@@ -1854,12 +1861,24 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             }
           }
           if (!sessions.require) throw new Error('session compact unavailable')
-          await sessions.require(id)
+          const record = await sessions.require(id)
+          if (sessions.append) {
+            await sessions.append(id, { type: 'system/compact', text })
+          }
+          const resetPatch = buildResetAcpRemoteSessionPatch(record.config)
+          if (resetPatch) {
+            await sessions.patchConfig(id, resetPatch)
+          }
+          const disposed = Boolean(await sessions.disposeAcpSession?.(id))
+          const acpReset = Boolean(resetPatch) || disposed
           return {
             ok: true,
             kind: 'compacted',
             agentId: id,
-            note: '已提交压缩点：本次 db_action 即新前缀。旧细节用 action=retrieve。',
+            ...(acpReset ? { acpReset: true } : {}),
+            note: acpReset
+              ? '已提交压缩点并重置 ACP 远端会话：下一轮将开启全新远端上下文并注入摘要。旧细节用 action=retrieve。'
+              : '已提交压缩点：本次压缩点即新前缀。旧细节用 action=retrieve。',
           }
         },
       },
@@ -1872,11 +1891,23 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           '丢掉这一个代理的摘要，硬切压缩点。比 compact 更狠。旧细节仍可用 retrieve。',
         run: async (id) => {
           if (!sessions.require) throw new Error('session clear unavailable')
-          await sessions.require(id)
+          const record = await sessions.require(id)
+          if (sessions.append) {
+            await sessions.append(id, { type: 'system/compact', text: '' })
+          }
+          const resetPatch = buildResetAcpRemoteSessionPatch(record.config)
+          if (resetPatch) {
+            await sessions.patchConfig(id, resetPatch)
+          }
+          const disposed = Boolean(await sessions.disposeAcpSession?.(id))
+          const acpReset = Boolean(resetPatch) || disposed
           return {
             ok: true,
             agentId: id,
-            note: '已清空上下文：本次 db_action 即压缩点，不保留摘要。旧细节用 action=retrieve。',
+            ...(acpReset ? { acpReset: true } : {}),
+            note: acpReset
+              ? '已清空上下文并重置 ACP 远端会话：下一轮将开启全新远端上下文且不保留摘要。旧细节用 action=retrieve。'
+              : '已清空上下文：本次压缩点不保留摘要。旧细节用 action=retrieve。',
           }
         },
       },

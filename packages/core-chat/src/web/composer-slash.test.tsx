@@ -5,8 +5,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { EmbeddedChatComposer, type ChatComposerTarget } from './composer.tsx'
 import { ComposerSlashMenu } from './composer-slash-menu.tsx'
+import { resetChatConfigGet } from './chat-config.ts'
 
 beforeEach(() => {
+  resetChatConfigGet()
   localStorage.clear()
   const rect = () => ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) })
   if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
@@ -23,6 +25,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetChatConfigGet()
   localStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -110,6 +113,73 @@ test('EmbeddedChatComposer /slash suggestion supports ArrowDown, IME guard, Esca
   await waitFor(() => {
     assert.equal(sent.length, 1)
     assert.deepEqual(sent[0]?.extraTools, ['search'])
+  })
+})
+
+test('EmbeddedChatComposer /clear and /compact insert slash commands as text rather than extraTools chips', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/chat/config')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'deepseek',
+            model: 'deepseek-v4',
+            toolCatalog: [
+              { name: 'clear', description: '清空当前上下文' },
+              { name: 'compact', description: '压缩当前上下文' },
+            ],
+            providers: { deepseek: { configured: true } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    }),
+  )
+
+  const sent: Array<{ text: string; extraTools?: string[] }> = []
+  const target: ChatComposerTarget = {
+    agentId: 'sess-clear-slash',
+    pending: false,
+    inbox: [],
+    send: async (text, _kind, extraTools) => {
+      sent.push({ text, extraTools })
+    },
+    cancel: async () => undefined,
+    flushInbox: async () => undefined,
+    dropInboxItem: async () => true,
+    controlGoal: async () => undefined,
+    ensureSession: async () => 'sess-clear-slash',
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/agents/sess-clear-slash']}>
+      <EmbeddedChatComposer target={target} />
+    </MemoryRouter>,
+  )
+
+  const textbox = await waitFor(() => screen.getByRole('textbox', { name: '会话输入' }))
+  fireEvent.click(screen.getByRole('button', { name: '添加工具' }))
+  const listbox = await waitFor(() => screen.getByRole('listbox', { name: '工具列表' }))
+  await waitFor(() => {
+    assert.equal(listbox.querySelectorAll('[role="option"]').length, 2)
+  })
+
+  // Enter picks /clear -> inserts "/clear" into editor without creating an extraTool chip
+  fireEvent.keyDown(textbox, { key: 'Enter' })
+  await waitFor(() => {
+    assert.equal(screen.queryByRole('listbox', { name: '工具列表' }), null)
+    assert.equal(screen.queryByRole('button', { name: /\/clear/ }), null)
+  })
+
+  // Pressing Enter submits "/clear" with empty extraTools
+  fireEvent.keyDown(textbox, { key: 'Enter' })
+  await waitFor(() => {
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0]?.text, '/clear')
+    assert.deepEqual(sent[0]?.extraTools, [])
   })
 })
 

@@ -70,6 +70,7 @@ export {
   type GitWorktreeInfo,
 } from './git-worktree.ts'
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
+export { buildAcpCompactSummary, resolveAcpContextWindowTokens } from './loop/auto-compact.ts'
 export { liftToolImages, MAX_TOOL_IMAGES } from './tool-images.ts'
 
 import { extractLastTurnEnd, type SessionLastTurnEnd } from './session-summary.ts'
@@ -192,6 +193,14 @@ export class SessionsService extends Service {
           delete: (id) => this.delete(id),
           create: (opts) => this.create(opts?.id, opts),
           require: (id) => this.require(id),
+          append: (id, body) => this.append(id, body),
+          disposeAcpSession: (id) => {
+            const acpRuntime =
+              typeof this.ctx.get === 'function'
+                ? (this.ctx.get('acpRuntime' as never) as { disposeSession?: (agentId: string) => boolean } | undefined)
+                : undefined
+            return acpRuntime?.disposeSession?.(id) ?? false
+          },
           setProject: (id, project) => this.setProject(id, project),
           getAgentState: (id, hints): HostAgentStateSnapshot | undefined =>
             this.getAgentStateService()?.getSnapshot(id, hints),

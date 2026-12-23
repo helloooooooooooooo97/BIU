@@ -763,7 +763,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
       if (Array.isArray(payload.tags)) patch.tags = payload.tags.map((name) => String(name))
       if (typeof payload.pinned === 'boolean') patch.pinned = payload.pinned
-      if (typeof payload.autoCompactInputTokens === 'number') {
+      if (
+        payload.autoCompactInputTokens === null ||
+        (typeof payload.autoCompactInputTokens === 'number' && payload.autoCompactInputTokens <= 0)
+      ) {
+        patch.autoCompactInputTokens = 0
+      } else if (typeof payload.autoCompactInputTokens === 'number' && Number.isFinite(payload.autoCompactInputTokens)) {
         const cap = chat.contextWindowFor(route.params.id) === '1m' ? 1_000_000 : 200_000
         patch.autoCompactInputTokens = Math.min(Math.max(1, Math.floor(payload.autoCompactInputTokens)), cap)
       }
