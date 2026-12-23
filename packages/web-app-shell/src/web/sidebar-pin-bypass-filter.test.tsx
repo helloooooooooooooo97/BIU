@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -575,5 +577,15 @@ describe('unified agent pin stays in Agents section and bypasses filters', () =>
 
     assert.deepEqual(mock.pinCalls, [{ id: 'legacy-1', pinned: true }])
     assert.equal(localStorage.getItem(LEGACY_NAV_PINNED_AGENTS_STORAGE_KEY), null)
+  })
+
+  it('does not render a bottom divider or extra bottom spacing under pinned agents in web/sidebar.css', () => {
+    const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8')
+    const blocks = sidebarCss.match(/\.sidebar-pinned-sessions[^{]*\{[^}]*\}/g) ?? []
+    for (const block of blocks) {
+      assert.doesNotMatch(block, /border-bottom\s*:/)
+      assert.doesNotMatch(block, /padding-bottom\s*:/)
+      assert.doesNotMatch(block, /margin-bottom\s*:/)
+    }
   })
 })
