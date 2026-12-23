@@ -166,7 +166,7 @@ function NodeView({
     const showExpandFade = hasBubbleText && !expanded && overflows
     return (
       <div
-        className="chat-user-card"
+        className={`chat-user-card${expanded ? ' is-expanded' : ''}`}
         {...pickDomAttrs('message', node.id, pickPreview(picked.rest || displayText || node.text) || 'user')}
       >
         <div className="chat-user-card-body text-(--biu-color-text)">

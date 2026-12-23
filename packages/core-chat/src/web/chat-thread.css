@@ -61,6 +61,8 @@
 .chat-user-card {
   display: flex;
   width: 100%;
+  max-height: 66.67vh;
+  max-height: calc(100dvh * 2 / 3);
   flex-direction: column;
   overflow: hidden;
   border: var(--biu-stroke-width) solid var(--biu-color-bg-muted);
@@ -70,8 +72,17 @@
 
 .chat-user-card-body {
   position: relative;
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: var(--biu-chat-pad-y) var(--biu-chat-pad-x);
   font-weight: var(--biu-font-weight-regular);
+}
+
+.chat-user-card > .user-turn-bar {
+  flex-shrink: 0;
 }
 
 .chat-user-card-fade {
