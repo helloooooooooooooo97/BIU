@@ -1629,6 +1629,25 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   color: var(--biu-color-text-muted);
 }
 
+/* worktree 分组标题行右侧的代理数量默认隐藏，仅在悬浮、菜单打开或聚焦时展开展示 */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head.sidebar-worktree-head .sidebar-chat-count {
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity 150ms ease;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head.sidebar-worktree-head:hover .sidebar-chat-count,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head.sidebar-worktree-head.is-menu-open .sidebar-chat-count,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head.sidebar-worktree-head:focus-within .sidebar-chat-count {
+  width: auto;
+  min-width: 24px;
+  opacity: 1;
+  color: var(--biu-color-text-muted);
+}
+
 .sidebar-view-switch-btn {
   display: inline-grid;
   width: 24px;
@@ -1850,7 +1869,8 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 .app-side-bar .chat-session-row-star,
 .app-side-bar .sidebar-add,
 .app-side-bar .sidebar-trail-icon,
-.app-side-bar .sidebar-chat-count {
+.app-side-bar .sidebar-chat-count,
+.app-side-bar .sidebar-group-head.sidebar-worktree-head .sidebar-chat-count {
   transition: none;
 }
 
@@ -1885,7 +1905,8 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 
 .app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover > .chat-session-row-delete,
 .app-side-bar [data-chat-scroll].is-scrolling .chat-session-row:not(.is-menu-open):hover > .chat-session-row-star:not(.is-on),
-.app-side-bar [data-chat-scroll].is-scrolling :is(.chat-session-row, .sidebar-section-head, .sidebar-group-head):hover > .sidebar-add {
+.app-side-bar [data-chat-scroll].is-scrolling :is(.chat-session-row, .sidebar-section-head, .sidebar-group-head):hover > .sidebar-add,
+.app-side-bar [data-chat-scroll].is-scrolling .sidebar-worktree-head:not(.is-menu-open):not(:focus-within):hover .sidebar-chat-count {
   width: 0;
   min-width: 0;
   opacity: 0;
