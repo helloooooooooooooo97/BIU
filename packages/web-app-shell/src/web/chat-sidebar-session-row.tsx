@@ -273,6 +273,29 @@ export interface SessionRowPipelineStepMeta {
   togglingHandoffMode?: boolean
 }
 
+export interface SessionRowSpawnMeta {
+  /** 0-indexed logical spawn depth within the visible spawn tree (0 = root, >= 1 = spawned child). */
+  depth: number
+  /** Capped visual indent depth relative to the list container. */
+  visualDepth: number
+  /** Effective total indentation depth (baseDepth + visualDepth), capped at 5. */
+  effectiveDepth: number
+  /** Visible parent agent ID when nested (depth > 0). */
+  parentId?: string
+  /** Number of visible descendants under this agent. */
+  descendantCount: number
+  /** Whether spawned children are currently collapsed. */
+  collapsed: boolean
+  /** Aggregated status of descendants when collapsed. */
+  collapsedStatus?: AgentActivityState
+  /** Toggle collapse/expand of spawned children. */
+  onToggleChildren?: () => void
+  /** Concise worktree/branch badge when running in a different linked worktree than its parent. */
+  worktreeBadge?: string
+  /** Full tooltip text for worktreeBadge. */
+  worktreeTooltip?: string
+}
+
 function buildBiuCliCommand(agentId?: string): string {
   const id = agentId?.trim() || ''
   return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
@@ -301,6 +324,7 @@ export const SessionRow = memo(function SessionRow({
   creator,
   showTime = true,
   pipelineStep,
+  spawnMeta,
   rowMainProps,
   onDelete,
   onPin,
@@ -322,6 +346,7 @@ export const SessionRow = memo(function SessionRow({
   creator?: ChatMemberInfo | null
   showTime?: boolean
   pipelineStep?: SessionRowPipelineStepMeta
+  spawnMeta?: SessionRowSpawnMeta
   rowMainProps: SessionRowMainProps
   onDelete?: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
@@ -388,6 +413,16 @@ export const SessionRow = memo(function SessionRow({
       <span className={`sidebar-label min-w-0 flex-1 truncate font-medium${autoNaming ? ' opacity-70' : ''}`}>
         {displayTitle}
       </span>
+      {spawnMeta?.worktreeBadge && !iconRail ? (
+        <span
+          className="sidebar-spawn-worktree-badge"
+          data-testid="sidebar-spawn-worktree-badge"
+          title={spawnMeta.worktreeTooltip ?? spawnMeta.worktreeBadge}
+        >
+          <GitWorktreeGlyph className="size-2.5 shrink-0 opacity-75" />
+          <span className="min-w-0 truncate">{spawnMeta.worktreeBadge}</span>
+        </span>
+      ) : null}
       {autoNaming ? (
         <SparklesIcon
           className="size-3.5 shrink-0 text-(--biu-color-accent)"
@@ -642,6 +677,44 @@ export const SessionRow = memo(function SessionRow({
       runtimeButton
     )
   ) : null
+  const spawnToggleLabel =
+    spawnMeta && spawnMeta.descendantCount > 0
+      ? t(spawnMeta.collapsed ? 'sidebar.expandSpawnedChildren' : 'sidebar.collapseSpawnedChildren', {
+          title: displayTitle,
+          count: spawnMeta.descendantCount,
+        })
+      : ''
+  const spawnToggleButton =
+    spawnMeta && spawnMeta.descendantCount > 0 && spawnMeta.onToggleChildren && !iconRail ? (
+      <button
+        type="button"
+        className={`sidebar-spawn-toggle${spawnMeta.collapsed ? ' is-collapsed' : ''}`}
+        data-testid="sidebar-spawn-toggle"
+        data-spawn-toggle-for={item.id}
+        aria-expanded={!spawnMeta.collapsed}
+        aria-label={spawnToggleLabel}
+        title={spawnToggleLabel}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          spawnMeta.onToggleChildren?.()
+        }}
+      >
+        {spawnMeta.collapsed && spawnMeta.collapsedStatus && spawnMeta.collapsedStatus !== 'idle' ? (
+          <span
+            className={`sidebar-spawn-status-dot is-${spawnMeta.collapsedStatus}`}
+            data-testid="sidebar-spawn-collapsed-status"
+            data-spawn-status={spawnMeta.collapsedStatus}
+            aria-hidden="true"
+          />
+        ) : null}
+        <ChevronRightIcon
+          className={`size-3 shrink-0 sidebar-chevron${spawnMeta.collapsed ? '' : ' is-open'}`}
+          aria-hidden="true"
+        />
+        <span className="tabular-nums">{spawnMeta.descendantCount}</span>
+      </button>
+    ) : null
   const creatorTrail = creator ? (
     <span
       className="sidebar-creator-avatar ml-1.5"
@@ -652,6 +725,15 @@ export const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
+  const combinedTrail =
+    spawnToggleButton && creatorTrail ? (
+      <>
+        {spawnToggleButton}
+        {creatorTrail}
+      </>
+    ) : (
+      spawnToggleButton ?? creatorTrail
+    )
   const menuItems = useMemo<SidebarRowMenuItem[]>(() => {
     const items: SidebarRowMenuItem[] = []
     if (onConfig) {
@@ -700,13 +782,22 @@ export const SessionRow = memo(function SessionRow({
     return items
   }, [autoNaming, canEdit, iconRail, item, onAutoName, onConfig, onPin, onRename, pinned, startRename, t])
   const rowActive = active
+  const spawnIndentClass =
+    spawnMeta && spawnMeta.visualDepth > 0 && !iconRail
+      ? ` sidebar-spawn-row is-spawn-indent-${Math.min(5, Math.max(1, spawnMeta.effectiveDepth))}`
+      : ''
   return (
-    <div className={`min-w-0${isBlockedStep ? ' is-pipeline-blocked' : ''}`}>
+    <div
+      className={`min-w-0${isBlockedStep ? ' is-pipeline-blocked' : ''}${spawnIndentClass}`}
+      {...(spawnMeta && spawnMeta.depth > 0 ? { 'data-spawn-depth': String(spawnMeta.depth) } : {})}
+      {...(spawnMeta && spawnMeta.visualDepth > 0 ? { 'data-spawn-visual-depth': String(spawnMeta.visualDepth) } : {})}
+      {...(spawnMeta?.parentId ? { 'data-spawn-parent': spawnMeta.parentId } : {})}
+    >
       <SidebarRow
         active={rowActive}
         pinned={pinned}
         main={main}
-        trail={creatorTrail}
+        trail={combinedTrail}
         endTrail={runtimeTrail}
         menuItems={menuItems}
         onDelete={canDelete && onDelete ? () => onDelete(item) : undefined}
@@ -724,6 +815,12 @@ export const SessionRow = memo(function SessionRow({
           'data-agent-status': resolvedStatus,
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
+          ...(spawnMeta && spawnMeta.depth > 0 ? { 'data-spawn-depth': String(spawnMeta.depth) } : {}),
+          ...(spawnMeta && spawnMeta.visualDepth > 0 ? { 'data-spawn-visual-depth': String(spawnMeta.visualDepth) } : {}),
+          ...(spawnMeta?.parentId ? { 'data-spawn-parent': spawnMeta.parentId } : {}),
+          ...(spawnMeta && spawnMeta.descendantCount > 0
+            ? { 'data-spawn-children-count': String(spawnMeta.descendantCount) }
+            : {}),
           ...(pipelineStep ? { 'data-pipeline-layer': String(pipelineStep.layer) } : {}),
           ...(stepHandoffMode ? { 'data-handoff-mode': stepHandoffMode } : {}),
           ...(pipelineStep?.blocked ? { 'data-pipeline-blocked': 'true' } : {}),

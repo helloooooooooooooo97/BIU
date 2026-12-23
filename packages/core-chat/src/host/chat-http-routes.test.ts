@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
-import { currentPromptLocale, runWithAccount, runWithAgent, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import {
+  currentPromptLocale,
+  runWithAccount,
+  runWithAgent,
+  runWithAgentTokenContext,
+  runWithRequestWorkspace,
+} from '@biu/host-runtime/data-paths'
 import type { AgentDispatchPort, BlobStorePort } from '@biu/host-runtime/ports'
 import * as agents from '@biu/host-sessions/agents'
 import * as agentLoop from '@biu/host-sessions/loop'
@@ -1828,3 +1834,95 @@ test('worktree HTTP routes list candidates, persist biuBase, refresh status, and
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }, 60_000)
+
+test('POST /api/agents and GET /api/agents persist and expose spawnedBy and createdByAgent for spawned agents', async () => {
+  const { ctx, invoke } = await setupRoutesHarness()
+  try {
+    // 1. Human creates root parent agent -> no spawnedBy / createdByAgent
+    const parentRes = await invoke('POST', '/api/agents', {
+      json: { id: 'ag-parent', title: 'Parent Orchestrator' },
+    })
+    assert.equal(parentRes.status, 201)
+    const parentBody = parentRes.json as Record<string, unknown>
+    assert.equal(parentBody.spawnedBy, undefined)
+    assert.equal(parentBody.createdByAgent, undefined)
+
+    // 2. Agent spawns child via bound AgentTokenContext (biu spawn from ACP)
+    const childRes = await runWithAgentTokenContext(
+      { callerAgentId: 'ag-parent', spawnDepth: 0, callChain: ['ag-parent'] },
+      () =>
+        runWithAgent('ag-parent', () =>
+          invoke('POST', '/api/agents', {
+            json: { id: 'ag-child', title: 'Spawned Worker' },
+          }),
+        ),
+    )
+    assert.equal(childRes.status, 201)
+    const childBody = childRes.json as {
+      id: string
+      spawnedBy?: string
+      spawnDepth?: number
+      createdByAgent?: { kind: string; agentId: string; name?: string; mascot?: { shape: string; color: string } }
+      config?: { spawnedBy?: string; spawnDepth?: number }
+    }
+    assert.equal(childBody.spawnedBy, 'ag-parent')
+    assert.equal(childBody.spawnDepth, 1)
+    assert.equal(childBody.config?.spawnedBy, 'ag-parent')
+    assert.equal(childBody.config?.spawnDepth, 1)
+    assert.equal(childBody.createdByAgent?.kind, 'agent')
+    assert.equal(childBody.createdByAgent?.agentId, 'ag-parent')
+    assert.equal(childBody.createdByAgent?.name, 'Parent Orchestrator')
+    assert.ok(childBody.createdByAgent?.mascot?.shape)
+
+    // 3. Child spawns grandchild via ALS runWithAgent
+    const grandRes = await runWithAgent('ag-child', () =>
+      invoke('POST', '/api/agents', {
+        json: { id: 'ag-grand', title: 'Grandchild Worker' },
+      }),
+    )
+    assert.equal(grandRes.status, 201)
+    const grandBody = grandRes.json as {
+      spawnedBy?: string
+      spawnDepth?: number
+      createdByAgent?: { kind: string; agentId: string; name?: string }
+    }
+    assert.equal(grandBody.spawnedBy, 'ag-child')
+    assert.equal(grandBody.spawnDepth, 2)
+    assert.equal(grandBody.createdByAgent?.agentId, 'ag-child')
+    assert.equal(grandBody.createdByAgent?.name, 'Spawned Worker')
+
+    // 4. GET /api/agents exposes lineage fields for children and omits them for human-created root
+    const listRes = await invoke('GET', '/api/agents')
+    assert.equal(listRes.status, 200)
+    const sessionsList = (listRes.json as {
+      sessions: Array<{
+        id: string
+        spawnedBy?: string
+        spawnDepth?: number
+        createdByAgent?: { kind: string; agentId: string; name?: string; mascot?: { shape: string; color: string } }
+      }>
+    }).sessions
+    const listedParent = sessionsList.find((s) => s.id === 'ag-parent')
+    const listedChild = sessionsList.find((s) => s.id === 'ag-child')
+    const listedGrand = sessionsList.find((s) => s.id === 'ag-grand')
+    assert.ok(listedParent)
+    assert.equal(listedParent.spawnedBy, undefined)
+    assert.equal(listedParent.createdByAgent, undefined)
+
+    assert.ok(listedChild)
+    assert.equal(listedChild.spawnedBy, 'ag-parent')
+    assert.equal(listedChild.spawnDepth, 1)
+    assert.equal(listedChild.createdByAgent?.kind, 'agent')
+    assert.equal(listedChild.createdByAgent?.agentId, 'ag-parent')
+    assert.equal(listedChild.createdByAgent?.name, 'Parent Orchestrator')
+    assert.ok(listedChild.createdByAgent?.mascot?.shape)
+
+    assert.ok(listedGrand)
+    assert.equal(listedGrand.spawnedBy, 'ag-child')
+    assert.equal(listedGrand.spawnDepth, 2)
+    assert.equal(listedGrand.createdByAgent?.agentId, 'ag-child')
+    assert.equal(listedGrand.createdByAgent?.name, 'Spawned Worker')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

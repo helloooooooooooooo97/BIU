@@ -111,6 +111,14 @@ export interface CreateAgentResponse {
     raceId?: string
   }
   config?: Record<string, unknown>
+  spawnedBy?: string
+  spawnDepth?: number
+  createdByAgent?: {
+    kind: 'agent'
+    agentId: string
+    name?: string
+    mascot?: { shape: string; color: string; eye?: number }
+  }
   [key: string]: unknown
 }
 

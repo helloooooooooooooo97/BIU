@@ -654,3 +654,25 @@ test('disposing the subagents service kills every managed child and frees slots'
   assert.equal(ctx.agents.get(idle.agentId), undefined)
   assert.equal(svc.activeCount(), 0)
 })
+
+test('subagent_spawn persists spawnedBy and spawnDepth for both fresh and inherited children', async () => {
+  const ctx = await spine()
+  const parent = await ctx.sessions.create('sub-parent', { title: 'Parent' })
+
+  const fresh = (await ctx.subagents.spawn({
+    prompt: 'fresh-work',
+    parentAgentId: parent.id,
+  })) as { agentId: string }
+  const freshRec = await ctx.sessions.get(fresh.agentId)
+  assert.equal(freshRec?.config?.spawnedBy, parent.id)
+  assert.equal(freshRec?.config?.spawnDepth, 1)
+
+  const inherited = (await ctx.subagents.spawn({
+    prompt: 'inherit-work',
+    parentAgentId: parent.id,
+    inherit: true,
+  })) as { agentId: string }
+  const inheritedRec = await ctx.sessions.get(inherited.agentId)
+  assert.equal(inheritedRec?.config?.spawnedBy, parent.id)
+  assert.equal(inheritedRec?.config?.spawnDepth, 1)
+})

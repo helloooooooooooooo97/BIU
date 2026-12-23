@@ -662,6 +662,8 @@ export const zhCN: Record<string, string> = {
   'sidebar.pipelineWaitingPrereqs': '待前置',
   'sidebar.pipelineWaitingPrereqsCount': '待前置 ({done}/{total})',
   'sidebar.sessionsDialogAria': '代理',
+  'sidebar.expandSpawnedChildren': '展开 {title} 的 {count} 个子代理',
+  'sidebar.collapseSpawnedChildren': '收起 {title} 的 {count} 个子代理',
   'sidebar.creator': '创建人：{name}',
   'sidebar.config': '配置',
   'sidebar.rename': '重命名',

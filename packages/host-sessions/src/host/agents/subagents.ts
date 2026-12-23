@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Service, type Context } from 'cordis'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
-import { currentAgentId } from '../session-scope.ts'
+import { currentAgentId, runWithAgent } from '../session-scope.ts'
 import type { AgentHandle, AgentTurn } from '@biu/types/agent-loop'
 
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 3
@@ -507,9 +507,29 @@ export class SubagentsService extends Service {
 
     try {
       const forkFrom = opts.parentAgentId?.trim() || currentAgentId()?.trim()
-      const child = opts.inherit && forkFrom
-        ? await this.ctx.sessions.fork(forkFrom)
-        : await this.ctx.sessions.create()
+      const createChild = async () => {
+        if (opts.inherit && forkFrom) {
+          return this.ctx.sessions.fork(forkFrom)
+        }
+        const parentDepth =
+          parentKey
+            ? (this.ctx.sessions.peek?.(parentKey)?.config?.spawnDepth ??
+                this.ctx.sessions.peekSummary?.(parentKey)?.config?.spawnDepth ??
+                0)
+            : 0
+        return this.ctx.sessions.create(
+          undefined,
+          parentKey
+            ? {
+                config: {
+                  spawnedBy: parentKey,
+                  spawnDepth: Math.max(1, (Number.isFinite(parentDepth) ? Math.floor(parentDepth) : 0) + 1),
+                },
+              }
+            : undefined,
+        )
+      }
+      const child = parentKey ? await runWithAgent(parentKey, createChild) : await createChild()
       rec.agentId = child.id
       if (opts.signal?.aborted || this.statusOf(rec) === 'killed') throw new Error('cancelled')
       await this.configureChild(child.id, role, rec.model)

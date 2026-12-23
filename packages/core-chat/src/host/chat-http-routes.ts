@@ -636,6 +636,27 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         return route.send(400, { error: error instanceof Error ? error.message : String(error) })
       }
     }
+    const spawnedBy =
+      typeof record.config?.spawnedBy === 'string' &&
+      record.config.spawnedBy.trim() &&
+      record.config.spawnedBy.trim() !== record.id
+        ? record.config.spawnedBy.trim()
+        : ''
+    let createdByAgent:
+      | { kind: 'agent'; agentId: string; name: string; mascot?: { shape: string; color: string; eye?: number } }
+      | undefined
+    if (spawnedBy) {
+      const parentSummary =
+        ctx.sessions.peekSummary?.(spawnedBy) ??
+        (await ctx.sessions.peekSummaryAsync?.(spawnedBy).catch(() => null)) ??
+        null
+      createdByAgent = {
+        kind: 'agent',
+        agentId: spawnedBy,
+        name: parentSummary?.title?.trim() || spawnedBy.slice(0, 8),
+        ...(parentSummary?.mascot ? { mascot: parentSummary.mascot } : {}),
+      }
+    }
     route.send(201, {
       id: record.id,
       version: record.version,
@@ -643,6 +664,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       ...(record.project ? { project: record.project } : {}),
       ...(record.mascot ? { mascot: record.mascot } : {}),
       ...(record.config ? { config: record.config } : {}),
+      ...(spawnedBy ? { spawnedBy } : {}),
+      ...(typeof record.config?.spawnDepth === 'number' && record.config.spawnDepth > 0
+        ? { spawnDepth: record.config.spawnDepth }
+        : {}),
+      ...(createdByAgent ? { createdByAgent } : {}),
     })
   })
 
@@ -1001,9 +1027,46 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     ) {
       await chat.pipelineLoopStore.hydrateAsync().catch(() => undefined)
     }
+    const itemsById = new Map(items.map((item) => [item.id, item]))
+    const tagsStore = databaseOf(ctx)?.tags
+    const recordMetaMap =
+      typeof tagsStore?.recordMetasBatchAsync === 'function' && items.length > 0
+        ? await tagsStore
+            .recordMetasBatchAsync(
+              '/agents',
+              items.map((item) => item.id),
+            )
+            .catch(() => null)
+        : null
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
+        const metaCreatedBy = recordMetaMap?.get(item.id)?.createdBy
+        const metaAgentId =
+          metaCreatedBy?.kind === 'agent' && typeof metaCreatedBy.agentId === 'string'
+            ? metaCreatedBy.agentId.trim()
+            : ''
+        const rawSpawnedBy =
+          (typeof item.config?.spawnedBy === 'string' ? item.config.spawnedBy.trim() : '') || metaAgentId
+        const spawnedBy = rawSpawnedBy && rawSpawnedBy !== item.id ? rawSpawnedBy : ''
+        const parentSummary = spawnedBy ? itemsById.get(spawnedBy) ?? ctx.sessions.peekSummary?.(spawnedBy) : null
+        const createdByAgent = spawnedBy
+          ? {
+              kind: 'agent' as const,
+              agentId: spawnedBy,
+              name:
+                parentSummary?.title?.trim() ||
+                (metaCreatedBy?.kind === 'agent' && typeof metaCreatedBy.name === 'string'
+                  ? metaCreatedBy.name.trim()
+                  : '') ||
+                spawnedBy.slice(0, 8),
+              ...(parentSummary?.mascot
+                ? { mascot: parentSummary.mascot }
+                : metaCreatedBy?.kind === 'agent' && metaCreatedBy.mascot
+                  ? { mascot: metaCreatedBy.mascot }
+                  : {}),
+            }
+          : undefined
         const itemWithEnd = item as typeof item & { lastTurnEndedAt?: number; lastTurnEndReason?: string }
         const agentState = readAgentStateSnapshot(ctx, item.id, {
           config: item.config,
@@ -1036,6 +1099,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ...(item.config?.tag ? { tag: item.config.tag } : {}),
           pinned: pinnedSet ? pinnedSet.has(item.id) : Boolean(item.config?.pinned),
           ...(createdBy ? { createdBy } : {}),
+          ...(spawnedBy ? { spawnedBy } : {}),
+          ...(typeof item.config?.spawnDepth === 'number' && item.config.spawnDepth > 0
+            ? { spawnDepth: item.config.spawnDepth }
+            : {}),
+          ...(createdByAgent ? { createdByAgent } : {}),
           ...(item.config?.inspector ? { inspector: item.config.inspector } : {}),
           ...(item.config?.goal ? { goal: item.config.goal } : {}),
           ...(item.config?.runtime === 'acp' ? { runtime: 'acp' as const } : {}),

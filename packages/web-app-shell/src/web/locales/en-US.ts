@@ -662,6 +662,8 @@ export const enUS: Record<string, string> = {
   'sidebar.pipelineWaitingPrereqs': 'Waiting',
   'sidebar.pipelineWaitingPrereqsCount': 'Waiting ({done}/{total})',
   'sidebar.sessionsDialogAria': 'Agents',
+  'sidebar.expandSpawnedChildren': 'Expand {count} subagents of {title}',
+  'sidebar.collapseSpawnedChildren': 'Collapse {count} subagents of {title}',
   'sidebar.creator': 'Created by: {name}',
   'sidebar.config': 'Configuration',
   'sidebar.rename': 'Rename',

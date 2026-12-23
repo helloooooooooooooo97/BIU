@@ -22,6 +22,13 @@ export interface ApprovalItem {
 
 export type SessionProjectSummary = Omit<SessionProject, 'path'> & { path?: string }
 
+export interface SessionAgentCreator {
+  kind: 'agent'
+  agentId: string
+  name?: string
+  mascot?: { shape: string; color: string; eye?: number }
+}
+
 export interface SessionListItem {
   id: string
   title: string
@@ -39,6 +46,12 @@ export interface SessionListItem {
   pinned?: boolean
   /** 创建者账号 ID（云端协作空间中用于展示其他创建人头像）。 */
   createdBy?: string
+  /** 派生此代理的上游代理 ID（由其他 Agent 派生时填充）。 */
+  spawnedBy?: string
+  /** 派生深度（真人创建缺省或为 0）。 */
+  spawnDepth?: number
+  /** 创建此代理的来源代理信息（kind === 'agent'）。 */
+  createdByAgent?: SessionAgentCreator
   /** 云端记录。本机只留缓存，改动走云端接口。 */
   remote?: boolean
   inspector?: SessionInspectorBind
@@ -261,6 +274,10 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.mascot?.eye !== right.mascot?.eye ||
       !jsonOptionalEqual(left.agentState, right.agentState) ||
       Boolean(left.pinned) !== Boolean(right.pinned) ||
+      (left.createdBy ?? '') !== (right.createdBy ?? '') ||
+      (left.spawnedBy ?? '') !== (right.spawnedBy ?? '') ||
+      (left.spawnDepth ?? 0) !== (right.spawnDepth ?? 0) ||
+      !jsonOptionalEqual(left.createdByAgent, right.createdByAgent) ||
       !tagsEqual(left.tag?.tags, right.tag?.tags) ||
       !jsonOptionalEqual(left.inspector, right.inspector) ||
       !jsonOptionalEqual(left.goal, right.goal) ||

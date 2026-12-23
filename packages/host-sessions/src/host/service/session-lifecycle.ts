@@ -1,5 +1,11 @@
 import type { Context } from 'cordis'
-import { currentPromptLocale, normalizePromptLocale } from '@biu/host-runtime/data-paths'
+import {
+  currentAgentId,
+  currentAgentTokenContext,
+  currentPromptLocale,
+  normalizePromptLocale,
+  runWithAgent,
+} from '@biu/host-runtime/data-paths'
 import { getDatabasePort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { allocateRecordId, type CollectionListPageQuery } from '@biu/type-file-system'
@@ -72,6 +78,53 @@ export class SessionLifecycleController {
     return used
   }
 
+  private async resolveSpawnLineage(
+    targetId: string,
+    config?: SessionConfig,
+  ): Promise<{ spawnedBy?: string; spawnDepth?: number }> {
+    const explicitSpawnedBy = typeof config?.spawnedBy === 'string' ? config.spawnedBy.trim() : ''
+    const callerTokenCtx = currentAgentTokenContext()
+    const callerId = callerTokenCtx?.callerAgentId?.trim() || currentAgentId()?.trim() || ''
+    const spawnedBy =
+      explicitSpawnedBy && explicitSpawnedBy !== targetId
+        ? explicitSpawnedBy
+        : callerId && callerId !== targetId
+          ? callerId
+          : ''
+    if (!spawnedBy) return {}
+
+    let spawnDepth =
+      typeof config?.spawnDepth === 'number' && Number.isInteger(config.spawnDepth) && config.spawnDepth >= 0
+        ? config.spawnDepth
+        : undefined
+    if (spawnDepth === undefined) {
+      let parentDepth: number | undefined =
+        callerTokenCtx && callerTokenCtx.callerAgentId?.trim() === spawnedBy
+          ? callerTokenCtx.spawnDepth
+          : undefined
+      if (parentDepth === undefined) {
+        const parentSummary = this.peekSummary(spawnedBy) ?? (await this.peekSummaryAsync(spawnedBy))
+        parentDepth = parentSummary?.config?.spawnDepth
+      }
+      spawnDepth =
+        typeof parentDepth === 'number' && Number.isFinite(parentDepth) && parentDepth >= 0
+          ? Math.floor(parentDepth) + 1
+          : 1
+    }
+    return { spawnedBy, spawnDepth }
+  }
+
+  private async touchSessionActor(recordId: string, spawnedBy?: string): Promise<void> {
+    const db = getDatabasePort(this.ctx)
+    if (!db?.touchActor) return
+    const activeCaller = currentAgentTokenContext()?.callerAgentId?.trim() || currentAgentId()?.trim() || ''
+    if (spawnedBy && !activeCaller) {
+      await runWithAgent(spawnedBy, () => db.touchActor!('/agents', recordId))
+      return
+    }
+    await db.touchActor('/agents', recordId)
+  }
+
   async create(
     id: string = allocateRecordId(),
     opts: { title?: string; config?: SessionConfig; locale?: string } = {},
@@ -84,8 +137,11 @@ export class SessionLifecycleController {
     const mascot = pickSessionMascot(id, used)
     const title = opts.title?.trim() || nameFromSessionMascot(mascot, normalizedLocale ?? opts.locale)
     const now = Date.now()
+    const lineage = await this.resolveSpawnLineage(id, opts.config)
     const seeded = normalizeSessionConfig({
       ...(opts.config ?? {}),
+      ...(lineage.spawnedBy ? { spawnedBy: lineage.spawnedBy } : {}),
+      ...(lineage.spawnDepth !== undefined ? { spawnDepth: lineage.spawnDepth } : {}),
       ...(normalizedLocale ? { locale: normalizedLocale } : {}),
       title,
       createdAt: Number(opts.config?.createdAt) > 0 ? opts.config?.createdAt : now,
@@ -99,7 +155,7 @@ export class SessionLifecycleController {
     }
     await this.persist(record)
     await this.deps.visibility.attachSessionAsync(record.id)
-    await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
+    await this.touchSessionActor(record.id, seeded?.spawnedBy)
     return record
   }
 
@@ -246,6 +302,8 @@ export class SessionLifecycleController {
     const sourceConfig = { ...(source.config ?? {}) }
     delete sourceConfig.inspector
     delete sourceConfig.acpRemoteSessions
+    delete sourceConfig.spawnedBy
+    delete sourceConfig.spawnDepth
     if (sourceConfig.acp) {
       const { remoteSessionId: _dropSid, syncedEventSeq: _dropSeq, ...cleanAcp } = sourceConfig.acp
       sourceConfig.acp = cleanAcp
@@ -262,21 +320,25 @@ export class SessionLifecycleController {
         .map((seq) => seqMap.get(seq))
         .filter((seq): seq is number => seq !== undefined)
     }
+    const lineage = await this.resolveSpawnLineage(childId)
+    const forkedConfig = normalizeSessionConfig({
+      ...sourceConfig,
+      ...(lineage.spawnedBy ? { spawnedBy: lineage.spawnedBy } : {}),
+      ...(lineage.spawnDepth !== undefined ? { spawnDepth: lineage.spawnDepth } : {}),
+      title: forkSessionTitle(source),
+      createdAt: Date.now(),
+    })
     const record: SessionRecord = {
       id: childId,
       version: source.version,
       events,
       ...(source.project ? { project: { ...source.project } } : {}),
       mascot,
-      config: normalizeSessionConfig({
-        ...sourceConfig,
-        title: forkSessionTitle(source),
-        createdAt: Date.now(),
-      }),
+      config: forkedConfig,
     }
     await this.persist(record)
     await this.deps.visibility.attachSessionAsync(record.id)
-    await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
+    await this.touchSessionActor(record.id, forkedConfig?.spawnedBy)
     return record
   }
 

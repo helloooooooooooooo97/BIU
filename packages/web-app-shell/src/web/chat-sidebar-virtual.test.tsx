@@ -2380,3 +2380,185 @@ test('ChatSidebar renders restrained inline worktree delivery indicator, rich ho
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
 })
+
+test('ChatSidebar renders indented collapsible spawned-agent tree, auto-expands active child, and falls back when parent is filtered out', () => {
+  const mainProj = { name: 'biu', path: '/Users/me/biu', repoRoot: '/Users/me/biu', isWorktree: false, branch: 'main', boundAt: 1 }
+  const childWtProj = {
+    name: 'feat-indent',
+    path: '/Users/me/biu/.worktrees/feat-indent',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'feat-indent',
+    branch: 'feat/sidebar-indent',
+    boundAt: 2,
+  }
+  const sessions: SessionListItem[] = [
+    { id: 'lead', title: '总控代理', project: mainProj, eventCount: 3, updatedAt: 10 },
+    {
+      id: 'worker-1',
+      title: '子代理 A',
+      project: childWtProj,
+      eventCount: 2,
+      updatedAt: 50,
+      spawnedBy: 'lead',
+      createdByAgent: { kind: 'agent', agentId: 'lead', name: '总控代理' },
+    },
+    {
+      id: 'grand-1',
+      title: '孙代理 B',
+      project: childWtProj,
+      eventCount: 1,
+      updatedAt: 60,
+      spawnedBy: 'worker-1',
+      createdByAgent: { kind: 'agent', agentId: 'worker-1', name: '子代理 A' },
+    },
+    {
+      id: 'orphan-1',
+      title: '孤儿代理',
+      project: mainProj,
+      eventCount: 1,
+      updatedAt: 20,
+      spawnedBy: 'deleted-parent',
+    },
+  ]
+  const state = {
+    sessions,
+    agentId: 'lead',
+    agentStates: { 'worker-1': 'working' } as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'none', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="lead" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // Root lead has 2 descendants (worker-1 + grand-1), rendered nested inside .sidebar-spawn-node
+    const leadNode = view.container.querySelector('[data-testid="sidebar-spawn-node"][data-spawn-agent-id="lead"]')!
+    assert.ok(leadNode)
+    const leadToggle = leadNode.querySelector(':scope > .min-w-0 [data-testid="sidebar-spawn-toggle"][data-spawn-toggle-for="lead"]') as HTMLButtonElement
+    assert.ok(leadToggle)
+    assert.equal(leadToggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(leadToggle.textContent?.trim(), '2')
+
+    const workerRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="worker-1"]')!
+    assert.ok(workerRow)
+    assert.equal(workerRow.getAttribute('data-spawn-depth'), '1')
+    assert.equal(workerRow.getAttribute('data-spawn-parent'), 'lead')
+    assert.equal(workerRow.querySelector('[data-testid="sidebar-spawn-worktree-badge"]')?.textContent?.trim(), 'feat/sidebar-indent')
+
+    const grandRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="grand-1"]')!
+    assert.ok(grandRow)
+    assert.equal(grandRow.getAttribute('data-spawn-depth'), '2')
+    assert.equal(grandRow.getAttribute('data-spawn-parent'), 'worker-1')
+    // grand-1 shares worker-1's worktree path -> no redundant worktree badge
+    assert.equal(grandRow.querySelector('[data-testid="sidebar-spawn-worktree-badge"]'), null)
+
+    // Orphan renders as normal top-level row
+    const orphanRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="orphan-1"]')!
+    assert.ok(orphanRow)
+    assert.equal(orphanRow.getAttribute('data-spawn-depth'), null)
+
+    // Clicking toggle collapses lead's children and surfaces working status dot on the toggle
+    fireEvent.click(leadToggle)
+    assert.equal(leadToggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(view.container.querySelector('[data-biu-id="worker-1"]'), null)
+    assert.equal(view.container.querySelector('[data-biu-id="grand-1"]'), null)
+    const collapsedDot = leadToggle.querySelector('[data-testid="sidebar-spawn-collapsed-status"]')
+    assert.equal(collapsedDot?.getAttribute('data-spawn-status'), 'working')
+
+    // Navigating routeAgentId to grand-1 auto-expands lead so grand-1 becomes visible
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="grand-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.ok(view.container.querySelector('[data-biu-id="grand-1"]'))
+    assert.equal(leadToggle.getAttribute('aria-expanded'), 'true')
+
+    // Quick-filtering to working hides idle lead -> worker-1 degrades gracefully to top-level row (never lost)
+    const workingFilterBtn = view.container.querySelector('[data-testid="sidebar-working-filter"]') as HTMLButtonElement
+    assert.ok(workingFilterBtn)
+    fireEvent.click(workingFilterBtn)
+    assert.equal(view.container.querySelector('[data-biu-id="lead"]'), null)
+    const filteredWorker = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="worker-1"]')!
+    assert.ok(filteredWorker)
+    assert.equal(filteredWorker.getAttribute('data-spawn-depth'), null)
+  } finally {
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar project mode hoists same-repo worktree child under parent without duplicate rows', () => {
+  const mainProj = { name: 'biu', path: '/Users/me/biu', repoRoot: '/Users/me/biu', isWorktree: false, branch: 'main', boundAt: 1 }
+  const childWtProj = {
+    name: 'feat-indent',
+    path: '/Users/me/biu/.worktrees/feat-indent',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'feat-indent',
+    branch: 'feat/sidebar-indent',
+    boundAt: 2,
+  }
+  const sessions: SessionListItem[] = [
+    { id: 'lead', title: '总控', project: mainProj, eventCount: 2, updatedAt: 10 },
+    { id: 'child-wt', title: '分支子代理', project: childWtProj, eventCount: 2, updatedAt: 40, spawnedBy: 'lead' },
+  ]
+  const state = { sessions, agentId: 'lead', agentStates: {} as Record<string, AgentActivityState> }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="lead" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // child-wt rendered exactly once, indented under lead with worktree badge, and empty worktree folder omitted
+    const childMatches = view.container.querySelectorAll('[data-biu-kind="agent"][data-biu-id="child-wt"]')
+    assert.equal(childMatches.length, 1)
+    assert.equal(childMatches[0]!.getAttribute('data-spawn-depth'), '1')
+    assert.equal(childMatches[0]!.getAttribute('data-spawn-parent'), 'lead')
+    assert.equal(
+      childMatches[0]!.querySelector('[data-testid="sidebar-spawn-worktree-badge"]')?.textContent?.trim(),
+      'feat/sidebar-indent',
+    )
+    assert.equal(view.container.querySelector('[data-testid="sidebar-worktree-group"]'), null)
+  } finally {
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

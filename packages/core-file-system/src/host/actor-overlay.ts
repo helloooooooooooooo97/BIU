@@ -1,4 +1,4 @@
-import { currentAccountId, currentAgentId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentAgentId, currentAgentTokenContext } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { readWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
@@ -238,7 +238,7 @@ function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): Person
 }
 
 export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<PersonValue> {
-  const aid = currentAgentId()?.trim()
+  const aid = currentAgentTokenContext()?.callerAgentId?.trim() || currentAgentId()?.trim()
   if (!aid) {
     const accountId = currentAccountId()
     const member = accountId
@@ -308,13 +308,12 @@ export function applyRecordPersonOverlay(
   const rowCreatedBy = rawCreatedBy
     ? ({ kind: 'user', accountId: rawCreatedBy, name: rawCreatedBy } as PersonValue)
     : asPerson(row.createdBy)
-  const resolvedCreatedBy = wantCreatedBy
-    ? meta?.createdBy
-      ? resolveNamedPerson(host, meta.createdBy)
+  const preferredCreatedBy =
+    meta?.createdBy && !(meta.createdBy.kind !== 'agent' && rowCreatedBy?.kind === 'agent')
+      ? meta.createdBy
       : rowCreatedBy
-        ? resolveNamedPerson(host, rowCreatedBy)
-        : null
-    : null
+  const resolvedCreatedBy =
+    wantCreatedBy && preferredCreatedBy ? resolveNamedPerson(host, preferredCreatedBy) : null
   const rawEditors = wantUpdatedBy
     ? meta && asPersonList(meta.updatedBy).length
       ? asPersonList(meta.updatedBy)

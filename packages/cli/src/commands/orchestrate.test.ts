@@ -586,6 +586,28 @@ describe('biu spawn (AC-15)', () => {
     })
   })
 
+  it('includes spawnedBy and createdByAgent in --json output when host returns agent lineage', async () => {
+    host.route('POST /api/agents', (req) => ({
+      status: 201,
+      body: {
+        id: 'ag-child-lineage',
+        title: (req.body as { title?: string }).title,
+        spawnedBy: 'ag-parent-1',
+        spawnDepth: 1,
+        createdByAgent: { kind: 'agent', agentId: 'ag-parent-1', name: 'Lead Agent' },
+        config: { spawnedBy: 'ag-parent-1', spawnDepth: 1 },
+      },
+    }))
+    const res = await cli(['spawn', 'Worker Child', '--json'])
+    expect(res.code).toBe(0)
+    expect(JSON.parse(res.out)).toMatchObject({
+      agentId: 'ag-child-lineage',
+      title: 'Worker Child',
+      spawnedBy: 'ag-parent-1',
+      createdByAgent: { kind: 'agent', agentId: 'ag-parent-1', name: 'Lead Agent' },
+    })
+  })
+
   it('binds --cwd as resolved projectPath and rejects mutually exclusive path flags', async () => {
     const ok = await runSpawnWithGit(['Local Worker', '--cwd', './sub/dir', '--json'], { cwd: '/workspace/root' })
     expect(ok.code).toBe(0)
