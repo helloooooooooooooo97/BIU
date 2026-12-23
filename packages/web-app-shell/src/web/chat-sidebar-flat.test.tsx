@@ -197,8 +197,14 @@ test('flattenSidebarSectionNodes covers group-header, worktree-header, pipeline-
   })
   assert.equal(spawnedNodes.find((n) => n.kind === 'group-header')?.depth, 0)
   assert.equal(spawnedNodes.find((n) => n.kind === 'session-row' && n.session.id === 'parent-1')?.depth, 1)
-  assert.equal(spawnedNodes.find((n) => n.kind === 'worktree-header')?.depth, 2)
-  assert.equal(spawnedNodes.find((n) => n.kind === 'session-row' && n.session.id === 'child-wt-1')?.depth, 3)
+  const spawnedWtNode = spawnedNodes.find((n) => n.kind === 'worktree-header')
+  const spawnedChildNode = spawnedNodes.find((n) => n.kind === 'session-row' && n.session.id === 'child-wt-1')
+  assert.equal(spawnedWtNode?.depth, 2)
+  assert.equal(spawnedChildNode?.depth, 3)
+  assert.deepEqual(spawnedWtNode?.treeGuideDepths, [1])
+  assert.deepEqual(spawnedWtNode?.spawnGuideDepths, [2])
+  assert.deepEqual(spawnedChildNode?.treeGuideDepths, [1, 3])
+  assert.deepEqual(spawnedChildNode?.spawnGuideDepths, [2])
 
   // Collapsing repo-0 removes its child worktrees, pipeline, and session rows from the flat list
   const collapsedNodes = flattenSidebarSectionNodes(sections[0]!, {
@@ -244,6 +250,15 @@ test('PERF-11: ChatSidebar renders >40 grouped project/worktree/pipeline nodes i
   const paintedNodes = flatWindows[0]!.querySelectorAll('[data-flat-node-kind]').length
   assert.ok(paintedNodes > 0)
   assert.ok(paintedNodes < 40, `flat virtualizer must window grouped nodes, painted ${paintedNodes}`)
+  // Tree guide overlays render on indented flat rows so `.has-tree-guides` shows continuous 1px vertical lines
+  assert.ok(
+    flatWindows[0]!.querySelectorAll('[data-flat-guide="tree-1"]').length > 0,
+    'flat virtualized child rows must render depth-1 tree guide overlay',
+  )
+  assert.ok(
+    flatWindows[0]!.querySelectorAll('[data-flat-guide="tree-2"]').length > 0,
+    'flat virtualized worktree/pipeline child rows must render depth-2 tree guide overlay',
+  )
 
   // Collapsing the first visible project group dynamically shrinks total flat count
   const firstGroupToggle = flatWindows[0]!.querySelector('[data-sidebar-group-key] [role="button"]')!

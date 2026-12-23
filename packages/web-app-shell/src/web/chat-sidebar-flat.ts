@@ -33,84 +33,93 @@ export function isFlatSidebarForced(): boolean {
   return readStorageString(FLAT_SIDEBAR_STORAGE_KEY) === 'force'
 }
 
-export type FlatSidebarNode =
-  | {
-      kind: 'group-header'
-      key: string
-      depth: 0
-      section: SidebarSection
-      group: SessionSidebarGroup
-      collapsed: boolean
-      isTimeGroup: boolean
-      totalCount: number
-    }
-  | {
-      kind: 'race-header'
-      key: string
-      depth: number
-      section: SidebarSection
-      race: SessionRaceGroup
-      collapsed: boolean
-      totalCount: number
-    }
-  | {
-      kind: 'worktree-header'
-      key: string
-      depth: number
-      section: SidebarSection
-      worktree: SessionWorktreeGroup
-      collapsed: boolean
-      totalCount: number
-    }
-  | {
-      kind: 'pipeline-header'
-      key: string
-      depth: number
-      section: SidebarSection
-      worktree: SessionWorktreeGroup
-      collapsed: boolean
-      totalCount: number
-    }
-  | {
-      kind: 'pipeline-loop-iter-header'
-      key: string
-      depth: number
-      section: SidebarSection
-      worktree: SessionWorktreeGroup
-      loop: SessionPipelineLoopGroup
-      iteration: SessionPipelineLoopIteration
-      collapsed: boolean
-    }
-  | {
-      kind: 'session-row'
-      key: string
-      depth: number
-      rowKey: string
-      session: SessionListItem
-      pinnedShortcut?: boolean
-      baseDepth: number
-      spawnNode?: SessionSpawnTreeNode
-      spawnCollapsed?: boolean
-      spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>
-      spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>
-    }
-  | {
-      kind: 'pipeline-step-row'
-      key: string
-      depth: number
-      rowKey: string
-      worktree: SessionWorktreeGroup
-      loop?: SessionPipelineLoopGroup
-      iteration?: SessionPipelineLoopIteration
-      step: SessionPipelineStep
-    }
-  | {
-      kind: 'load-more'
-      key: string
-      depth: number
-      groupKey: string
-      remainingCount: number
-    }
+type FlatSidebarGuideFields = {
+  /** Ancestor `.sidebar-tree-branch.is-depth-{d}` guide depths (rendered when `.has-tree-guides` is on). */
+  treeGuideDepths?: readonly number[]
+  /** Ancestor `.sidebar-spawn-branch.is-spawn-guide-{d}` guide depths (always rendered for spawn trees). */
+  spawnGuideDepths?: readonly number[]
+}
+
+export type FlatSidebarNode = FlatSidebarGuideFields &
+  (
+    | {
+        kind: 'group-header'
+        key: string
+        depth: 0
+        section: SidebarSection
+        group: SessionSidebarGroup
+        collapsed: boolean
+        isTimeGroup: boolean
+        totalCount: number
+      }
+    | {
+        kind: 'race-header'
+        key: string
+        depth: number
+        section: SidebarSection
+        race: SessionRaceGroup
+        collapsed: boolean
+        totalCount: number
+      }
+    | {
+        kind: 'worktree-header'
+        key: string
+        depth: number
+        section: SidebarSection
+        worktree: SessionWorktreeGroup
+        collapsed: boolean
+        totalCount: number
+      }
+    | {
+        kind: 'pipeline-header'
+        key: string
+        depth: number
+        section: SidebarSection
+        worktree: SessionWorktreeGroup
+        collapsed: boolean
+        totalCount: number
+      }
+    | {
+        kind: 'pipeline-loop-iter-header'
+        key: string
+        depth: number
+        section: SidebarSection
+        worktree: SessionWorktreeGroup
+        loop: SessionPipelineLoopGroup
+        iteration: SessionPipelineLoopIteration
+        collapsed: boolean
+      }
+    | {
+        kind: 'session-row'
+        key: string
+        depth: number
+        rowKey: string
+        session: SessionListItem
+        pinnedShortcut?: boolean
+        baseDepth: number
+        spawnNode?: SessionSpawnTreeNode
+        spawnCollapsed?: boolean
+        spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>
+        spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>
+      }
+    | {
+        kind: 'pipeline-step-row'
+        key: string
+        depth: number
+        rowKey: string
+        worktree: SessionWorktreeGroup
+        loop?: SessionPipelineLoopGroup
+        iteration?: SessionPipelineLoopIteration
+        step: SessionPipelineStep
+      }
+    | {
+        kind: 'load-more'
+        key: string
+        depth: number
+        groupKey: string
+        remainingCount: number
+      }
+  )
 
 export interface FlattenSidebarSectionOptions {
   collapsedProjects: Readonly<Record<string, boolean>>
@@ -123,6 +132,24 @@ export interface FlattenSidebarSectionOptions {
 
 function clampDepth(depth: number): number {
   return Math.min(5, Math.max(0, depth))
+}
+
+const EMPTY_GUIDES: readonly number[] = []
+
+function appendGuideDepth(prev: readonly number[], depth: number): readonly number[] {
+  const clamped = Math.min(5, Math.max(1, depth))
+  if (prev.includes(clamped)) return prev
+  return [...prev, clamped]
+}
+
+function guideFields(
+  treeGuides: readonly number[],
+  spawnGuides: readonly number[],
+): FlatSidebarGuideFields {
+  return {
+    ...(treeGuides.length > 0 ? { treeGuideDepths: treeGuides } : {}),
+    ...(spawnGuides.length > 0 ? { spawnGuideDepths: spawnGuides } : {}),
+  }
 }
 
 /**
@@ -145,6 +172,8 @@ export function flattenSidebarSectionNodes(
     spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
     flatOnly = false,
     pinnedShortcut = false,
+    treeGuides: readonly number[] = EMPTY_GUIDES,
+    spawnGuides: readonly number[] = EMPTY_GUIDES,
   ) => {
     if (!sessions.length) return
     const hasAnySpawnLink =
@@ -162,6 +191,7 @@ export function flattenSidebarSectionNodes(
           ? expandedLimits?.[rowKey] ?? perGroupLimit
           : undefined
       const limit = cap !== undefined && sessions.length > cap ? cap : sessions.length
+      const guides = guideFields(treeGuides, spawnGuides)
       for (let i = 0; i < limit; i += 1) {
         const session = sessions[i]!
         out.push({
@@ -172,6 +202,7 @@ export function flattenSidebarSectionNodes(
           session,
           ...(pinnedShortcut ? { pinnedShortcut: true } : {}),
           baseDepth,
+          ...guides,
         })
       }
       if (limit < sessions.length) {
@@ -181,6 +212,7 @@ export function flattenSidebarSectionNodes(
           depth: clampDepth(baseDepth),
           groupKey: rowKey,
           remainingCount: sessions.length - limit,
+          ...guides,
         })
       }
       return
@@ -192,7 +224,8 @@ export function flattenSidebarSectionNodes(
       spawnedRacesByParent,
     })
 
-    const visitTree = (nodes: readonly SessionSpawnTreeNode[]) => {
+    const visitTree = (nodes: readonly SessionSpawnTreeNode[], curSpawnGuides: readonly number[]) => {
+      const guides = guideFields(treeGuides, curSpawnGuides)
       for (const node of nodes) {
         const item = node.session
         const hasSubtree =
@@ -212,26 +245,28 @@ export function flattenSidebarSectionNodes(
           spawnCollapsed,
           spawnedWorktreesByParent,
           spawnedRacesByParent,
+          ...guides,
         })
         if (!hasSubtree || spawnCollapsed) continue
         const guideDepth = Math.min(5, Math.max(1, baseDepth + node.visualDepth + 1))
+        const nextSpawnGuides = appendGuideDepth(curSpawnGuides, guideDepth)
         if (node.children.length > 0) {
-          visitTree(node.children)
+          visitTree(node.children, nextSpawnGuides)
         }
         if (node.races?.length) {
           for (const race of node.races) {
-            pushRaceGroup(race, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+            pushRaceGroup(race, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent, treeGuides, nextSpawnGuides)
           }
         }
         if (node.worktrees?.length) {
           for (const wt of node.worktrees) {
-            pushWorktreeGroup(wt, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+            pushWorktreeGroup(wt, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent, treeGuides, nextSpawnGuides)
           }
         }
       }
     }
 
-    visitTree(spawnTree)
+    visitTree(spawnTree, spawnGuides)
   }
 
   const pushWorktreeGroup = (
@@ -239,6 +274,8 @@ export function flattenSidebarSectionNodes(
     rawDepth: number,
     spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
     spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    treeGuides: readonly number[] = EMPTY_GUIDES,
+    spawnGuides: readonly number[] = EMPTY_GUIDES,
   ) => {
     const depth = Math.min(5, Math.max(1, rawDepth))
     const collapsed = Boolean(collapsedProjects[wt.key])
@@ -252,15 +289,18 @@ export function flattenSidebarSectionNodes(
       worktree: wt,
       collapsed,
       totalCount,
+      ...guideFields(treeGuides, spawnGuides),
     })
     if (collapsed) return
 
     const childSessionDepth = clampDepth(depth + 1)
+    const childTreeGuides = appendGuideDepth(treeGuides, childSessionDepth)
     if (isPipelineWt) {
       if (wt.pipelineLoop) {
         const loop = wt.pipelineLoop
         const iterDepth = childSessionDepth
         const stepDepth = clampDepth(iterDepth + 1)
+        const stepTreeGuides = appendGuideDepth(childTreeGuides, stepDepth)
         for (const iter of loop.iterations) {
           const iterCollapsed =
             iter.key in collapsedProjects ? Boolean(collapsedProjects[iter.key]) : !iter.isLatest
@@ -273,6 +313,7 @@ export function flattenSidebarSectionNodes(
             loop,
             iteration: iter,
             collapsed: iterCollapsed,
+            ...guideFields(childTreeGuides, spawnGuides),
           })
           if (!iterCollapsed) {
             for (const step of iter.steps) {
@@ -285,6 +326,7 @@ export function flattenSidebarSectionNodes(
                 loop,
                 iteration: iter,
                 step,
+                ...guideFields(stepTreeGuides, spawnGuides),
               })
             }
           }
@@ -299,17 +341,38 @@ export function flattenSidebarSectionNodes(
             rowKey: wt.key,
             worktree: wt,
             step,
+            ...guideFields(childTreeGuides, spawnGuides),
           })
         }
       }
       if (wt.sessions.length > 0) {
-        pushSessionRows(wt.key, wt.sessions, childSessionDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+        pushSessionRows(
+          wt.key,
+          wt.sessions,
+          childSessionDepth,
+          spawnedWorktreesByParent,
+          spawnedRacesByParent,
+          false,
+          false,
+          childTreeGuides,
+          spawnGuides,
+        )
       }
       return
     }
 
     if (wt.sessions.length > 0) {
-      pushSessionRows(wt.key, wt.sessions, childSessionDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+      pushSessionRows(
+        wt.key,
+        wt.sessions,
+        childSessionDepth,
+        spawnedWorktreesByParent,
+        spawnedRacesByParent,
+        false,
+        false,
+        childTreeGuides,
+        spawnGuides,
+      )
     }
   }
 
@@ -318,6 +381,8 @@ export function flattenSidebarSectionNodes(
     rawDepth: number,
     spawnedWorktreesByParent?: Readonly<Record<string, SessionWorktreeGroup[]>>,
     spawnedRacesByParent?: Readonly<Record<string, SessionRaceGroup[]>>,
+    treeGuides: readonly number[] = EMPTY_GUIDES,
+    spawnGuides: readonly number[] = EMPTY_GUIDES,
   ) => {
     const depth = Math.min(5, Math.max(1, rawDepth))
     const collapsed = Boolean(collapsedProjects[race.key])
@@ -330,11 +395,13 @@ export function flattenSidebarSectionNodes(
       race,
       collapsed,
       totalCount,
+      ...guideFields(treeGuides, spawnGuides),
     })
     if (collapsed) return
     const wtDepth = Math.min(5, depth + 1)
+    const childTreeGuides = appendGuideDepth(treeGuides, wtDepth)
     for (const wt of race.worktrees) {
-      pushWorktreeGroup(wt, wtDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+      pushWorktreeGroup(wt, wtDepth, spawnedWorktreesByParent, spawnedRacesByParent, childTreeGuides, spawnGuides)
     }
   }
 
@@ -347,6 +414,7 @@ export function flattenSidebarSectionNodes(
   }
 
   if (section.groups?.length) {
+    const groupChildTreeGuides = appendGuideDepth(EMPTY_GUIDES, 1)
     for (const group of section.groups) {
       const collapsed = Boolean(collapsedProjects[group.key])
       const isTimeGroup = group.key.startsWith('time:')
@@ -369,16 +437,34 @@ export function flattenSidebarSectionNodes(
           1,
           group.spawnedWorktreesByParent,
           group.spawnedRacesByParent,
+          false,
+          false,
+          groupChildTreeGuides,
+          EMPTY_GUIDES,
         )
       }
       if (group.races?.length) {
         for (const race of group.races) {
-          pushRaceGroup(race, 1, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+          pushRaceGroup(
+            race,
+            1,
+            group.spawnedWorktreesByParent,
+            group.spawnedRacesByParent,
+            groupChildTreeGuides,
+            EMPTY_GUIDES,
+          )
         }
       }
       if (group.worktrees?.length) {
         for (const wt of group.worktrees) {
-          pushWorktreeGroup(wt, 1, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+          pushWorktreeGroup(
+            wt,
+            1,
+            group.spawnedWorktreesByParent,
+            group.spawnedRacesByParent,
+            groupChildTreeGuides,
+            EMPTY_GUIDES,
+          )
         }
       }
     }
