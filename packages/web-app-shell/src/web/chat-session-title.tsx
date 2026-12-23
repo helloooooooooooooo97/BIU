@@ -439,23 +439,31 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
   useSessionView,
   sessionView,
   project,
+  targetAgentId,
+  onSelectAgent,
+  onCreateAgent: onCreateAgentOverride,
   renaming = false,
   onRenameDone,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
   project?: { name: string; path?: string } | null
+  targetAgentId?: string | null
+  onSelectAgent?: (agentId: string) => void
+  onCreateAgent?: (projectPath?: string) => void
   renaming?: boolean
   onRenameDone?: () => void
 }) {
   const { t, locale } = useI18n('shell')
   const sessionSource = sessionView ?? useSessionView
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const storeAgentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const agentId = targetAgentId !== undefined ? (targetAgentId || null) : storeAgentId
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const activeSession = useMemo(
     () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
     [sessions, agentId],
   )
+  const effectiveProject = project ?? activeSession?.project ?? null
   const title = activeSession
     ? localizeSessionMascotTitle(activeSession.title, activeSession.mascot, locale) || activeSession.title || ''
     : ''
@@ -466,8 +474,8 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const trailRef = useRef<HTMLElement>(null)
 
-  const currentProjectKey = project?.path?.trim() || project?.name?.trim() || ''
-  const projectDisplayLabel = project?.name?.trim() || t('shell.ungrouped')
+  const currentProjectKey = effectiveProject?.path?.trim() || effectiveProject?.name?.trim() || ''
+  const projectDisplayLabel = effectiveProject?.name?.trim() || t('shell.ungrouped')
 
   const rootOptions = useMemo<CrumbOption[]>(
     () => [
@@ -539,12 +547,20 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
     }
     if (option.kind === 'root-agents') return
     if (option.agentId && option.agentId !== agentId) {
-      emitAppEvent('biu:open-agent', { agentId: option.agentId })
+      if (onSelectAgent) {
+        onSelectAgent(option.agentId)
+      } else {
+        emitAppEvent('biu:open-agent', { agentId: option.agentId })
+      }
     }
   }
 
   const handleCreateAgent = () => {
-    void sessionView.newSession({ projectPath: project?.path })
+    if (onCreateAgentOverride) {
+      onCreateAgentOverride(effectiveProject?.path)
+      return
+    }
+    void sessionView.newSession({ projectPath: effectiveProject?.path })
   }
 
   const activeOptions =
@@ -557,7 +573,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
       aria-label={t('shell.breadcrumbAria')}
       data-testid="agent-chat-breadcrumb"
     >
-      <span className="chat-crumb">
+      <span className="chat-crumb chat-crumb-root" data-crumb="root">
         <button
           type="button"
           className={`chat-crumb-btn${openMenu === 'root' ? ' is-open' : ''}`}
@@ -581,12 +597,12 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
         <span className="chat-crumb-sep" aria-hidden>/</span>
       </span>
 
-      <span className="chat-crumb">
+      <span className="chat-crumb chat-crumb-project" data-crumb="project">
         <button
           type="button"
           className={`chat-crumb-btn${openMenu === 'project' ? ' is-open' : ''}`}
           data-testid="chat-crumb-project"
-          title={project?.path ?? projectDisplayLabel}
+          title={effectiveProject?.path ?? projectDisplayLabel}
           aria-haspopup="menu"
           aria-expanded={openMenu === 'project'}
           onClick={(event) => {
@@ -606,7 +622,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
         <span className="chat-crumb-sep" aria-hidden>/</span>
       </span>
 
-      <span className="chat-crumb">
+      <span className="chat-crumb chat-crumb-leaf" data-crumb="agent">
         {renaming ? (
           <div className="chat-view-session-title-wrap">
             <CrumbAgentMascot sessionSource={sessionSource} agentId={agentId} identity={activeIdentity} />
@@ -673,6 +689,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   useSessionView,
   sessionView,
   localOnly,
+  targetAgentId,
   onStartRename,
   onOpenConfig,
   isSplit = false,
@@ -683,6 +700,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
   localOnly: boolean
+  targetAgentId?: string | null
   onStartRename: () => void
   onOpenConfig: () => void
   isSplit?: boolean
@@ -692,7 +710,8 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
 }) {
   const t = useT('shell')
   const sessionSource = sessionView ?? useSessionView
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const storeAgentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const agentId = targetAgentId !== undefined ? (targetAgentId || null) : storeAgentId
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const activeSession = useMemo(
     () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
@@ -723,7 +742,11 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
 
   const handleOpenTrajectory = () => {
     if (!agentId) return
-    void sessionView.ensureTrajectory()
+    if (storeAgentId && agentId !== storeAgentId) {
+      void sessionView.load(agentId, { view: 'chat' }).then(() => sessionView.ensureTrajectory())
+    } else {
+      void sessionView.ensureTrajectory()
+    }
     emitAppEvent('biu:workbench-open')
     emitAppEvent('biu:workbench-tab', { tabId: 'trajectory', focus: true })
   }

@@ -35,7 +35,7 @@ export interface ChatSplitState {
   dropTarget: ChatSplitDropTarget | null
 
   syncPrimaryAgent: (agentId: string | null) => void
-  focusLeaf: (leafId: string) => void
+  focusLeaf: (leafId: string) => string | null
   setDraggingAgentId: (agentId: string | null) => void
   setDropTarget: (target: ChatSplitDropTarget | null) => void
   clearDrag: () => void
@@ -165,6 +165,11 @@ export function paintLiveChatSplitLayout(stage: HTMLElement | null, tree: SplitN
   }
 }
 
+export function getFocusedSplitAgentId(state: Pick<ChatSplitState, 'splitTree' | 'focusedLeafId'>): string | null {
+  const leaf = findLeaf(state.splitTree, state.focusedLeafId) ?? listLeaves(state.splitTree)[0]
+  return leaf?.activeTab?.trim() || null
+}
+
 export function createChatSplitStore(initialTree?: SplitNode): ChatSplitStore {
   const startTree = initialTree ?? createSingleLeaf([], '', ROOT_LEAF_ID)
   return createStore<ChatSplitState>((set, get) => {
@@ -209,9 +214,12 @@ export function createChatSplitStore(initialTree?: SplitNode): ChatSplitStore {
 
       focusLeaf(leafId) {
         const state = get()
-        if (state.focusedLeafId === leafId) return
-        if (!findLeaf(state.splitTree, leafId)) return
-        set({ focusedLeafId: leafId })
+        const leaf = findLeaf(state.splitTree, leafId)
+        if (!leaf) return null
+        if (state.focusedLeafId !== leafId) {
+          set({ focusedLeafId: leafId })
+        }
+        return leaf.activeTab || null
       },
 
       setDraggingAgentId(agentId) {
@@ -293,7 +301,20 @@ export function createChatSplitStore(initialTree?: SplitNode): ChatSplitStore {
         const leaves = listLeaves(state.splitTree)
         if (leaves.length <= 1) return null
         if (leafId === ROOT_LEAF_ID) {
-          return get().collapseAll()
+          const fallback =
+            leaves.find((leaf) => leaf.id !== ROOT_LEAF_ID && leaf.id === state.focusedLeafId) ??
+            leaves.find((leaf) => leaf.id !== ROOT_LEAF_ID)
+          if (!fallback) return get().collapseAll()
+          const res = closeLeafInTree(state.splitTree, fallback.id)
+          if (!res) return get().collapseAll()
+          const promotedAgent = fallback.activeTab || ''
+          const nextTree = updateLeaf(res.tree, ROOT_LEAF_ID, (leaf) => ({
+            ...leaf,
+            opened: promotedAgent ? [promotedAgent] : [],
+            activeTab: promotedAgent,
+          }))
+          const nextFocus = state.focusedLeafId === fallback.id ? ROOT_LEAF_ID : state.focusedLeafId
+          return commit(nextTree, nextFocus)
         }
         const res = closeLeafInTree(state.splitTree, leafId)
         if (!res) return null
@@ -303,8 +324,9 @@ export function createChatSplitStore(initialTree?: SplitNode): ChatSplitStore {
 
       collapseAll() {
         const state = get()
+        const focusedLeaf = findLeaf(state.splitTree, state.focusedLeafId)
         const rootLeaf = findLeaf(state.splitTree, ROOT_LEAF_ID) ?? listLeaves(state.splitTree)[0]
-        const keepAgent = rootLeaf?.activeTab || ''
+        const keepAgent = focusedLeaf?.activeTab || rootLeaf?.activeTab || ''
         const next = createSingleLeaf(keepAgent ? [keepAgent] : [], keepAgent, ROOT_LEAF_ID)
         return commit(next, ROOT_LEAF_ID)
       },
