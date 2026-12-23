@@ -459,6 +459,29 @@ function buildTemplateAcpConfig(tpl: AgentTemplate): SessionAcpConfig | undefine
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
   const configCache = new ChatConfigResponseCache()
+  const worktreeRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const scheduleWorktreeStatusBroadcast = (workspaceId: string) => {
+    const key = workspaceId.trim()
+    if (worktreeRefreshTimers.has(key)) return
+    const timer = setTimeout(() => {
+      worktreeRefreshTimers.delete(key)
+      try {
+        if (typeof ctx.http?.broadcast === 'function') {
+          ctx.http.broadcast('database', { scope: 'records', path: '/agents' }, key || undefined)
+        }
+      } catch {
+        /* ignore broadcast errors on teardown */
+      }
+    }, 300)
+    timer.unref?.()
+    worktreeRefreshTimers.set(key, timer)
+  }
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      for (const timer of worktreeRefreshTimers.values()) clearTimeout(timer)
+      worktreeRefreshTimers.clear()
+    })
+  }
   if (typeof ctx.on === 'function') {
     ctx.on('hub/change', () => {
       configCache.invalidate()
@@ -1000,6 +1023,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     let pinnedSet: Set<string> | null = null
     let ownerMap: Map<string, string> | null = null
     let accountId = ''
+    let workspaceId = ''
     try {
       accountId = currentAccountId()
       const store = getAccountPort(ctx)?.store
@@ -1007,7 +1031,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         const prefs = await store.workspacePrefsAsync(accountId)
         pinnedSet = new Set(prefs.pinnedAgents)
       }
-      const workspaceId =
+      workspaceId =
         currentRequestWorkspaceId() ||
         (await store?.activeWorkspaceIdAsync?.()) ||
         ''
@@ -1049,11 +1073,19 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         })
       }
     }
-    const gitInfoByPath = getRuntimePolicy().allowHostPathBinding
-      ? await resolveGitWorktreeInfoBatch(
-          items.map((item) => item.project?.path ?? '').filter(Boolean),
-        )
-      : null
+    const uniqueProjectPaths = getRuntimePolicy().allowHostPathBinding
+      ? [...new Set(items.map((item) => item.project?.path?.trim() ?? '').filter(Boolean))]
+      : []
+    const gitInfoByPath =
+      uniqueProjectPaths.length > 0
+        ? await resolveGitWorktreeInfoBatch(uniqueProjectPaths, {
+            // For multi-worktree workspaces (>2 paths), never block GET /api/agents on cold
+            // git subprocesses: return pure-FS grouping immediately (<2ms) and push live
+            // delivery badges via debounced WS broadcast once background probes settle.
+            nonBlocking: uniqueProjectPaths.length > 2,
+            onBackgroundUpdated: () => scheduleWorktreeStatusBroadcast(workspaceId),
+          })
+        : null
     const sessionsWithCursors = ctx.sessions as typeof ctx.sessions & {
       hydrateReviewedAts?: (ids: ReadonlyArray<string>, accountId?: string) => Promise<Map<string, number>>
     }
@@ -1066,6 +1098,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         : new Map<string, number>()
     if (
       chat.pipelineLoopStore &&
+      !chat.pipelineLoopStore.isHydrated?.() &&
       items.some((item) => item.config?.loopRunId && !chat.pipelineLoopStore.peek(item.config.loopRunId))
     ) {
       await chat.pipelineLoopStore.hydrateAsync().catch(() => undefined)

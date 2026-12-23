@@ -168,6 +168,82 @@ export class SessionVisibilityController {
     return this.recordReadableAsync(id)
   }
 
+  /** Batch workspace & RBAC visibility filter resolving actor/membership once per call instead of N times. */
+  async filterVisibleAsync<T extends { id: string }>(
+    listed: readonly T[],
+    preloaded?: {
+      authorization?: ReturnType<SessionVisibilityController['authorization']>
+      actor?: Awaited<ReturnType<NonNullable<ReturnType<SessionVisibilityController['authorization']>>['currentActorAsync']>> | null
+    },
+  ): Promise<T[]> {
+    if (!listed.length) return []
+    const authorization = preloaded ? preloaded.authorization : this.authorization()
+    const actor = preloaded ? preloaded.actor : authorization ? await authorization.currentActorAsync() : null
+    if (authorization && actor) {
+      const allowed = await Promise.all(
+        listed.map(async (item) => {
+          const resource = {
+            type: 'record' as const,
+            workspaceId: actor.workspaceId,
+            collection: '/agents',
+            recordId: item.id,
+          }
+          if ((await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed) return true
+          return this._viewAccess(item.id, item)
+        }),
+      )
+      return listed.filter((_item, idx) => allowed[idx])
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) return []
+    const store = this.collabStore()
+    if (!store) return rbac ? [] : [...listed]
+    const activeWs = (await store.activeWorkspaceIdAsync?.()) ?? null
+    if (!activeWs) return rbac ? [] : [...listed]
+
+    if (typeof store.membershipAsync === 'function') {
+      const membership = await store.membershipAsync()
+      const allowed = await Promise.all(
+        listed.map(async (item) => {
+          if (this._viewAccess(item.id, item)) return true
+          const key = `/agents\t${item.id}`
+          if (membership.mine.has(key)) return this.recordReadableAsync(item.id)
+          if (membership.any.has(key)) return false
+          if (membership.strict) return false
+          if (membership.active !== membership.home) return false
+          return this.recordReadableAsync(item.id)
+        }),
+      )
+      return listed.filter((_item, idx) => allowed[idx])
+    }
+    if (
+      typeof store.recordIdsAsync === 'function' &&
+      typeof store.homeWorkspaceIdAsync === 'function' &&
+      typeof store.isRecordTakenByOtherWorkspaceAsync === 'function'
+    ) {
+      const [mine, home] = await Promise.all([
+        store.recordIdsAsync(activeWs, '/agents'),
+        store.homeWorkspaceIdAsync(),
+      ])
+      const hasAcct = Boolean(currentAccountId())
+      const allowed = await Promise.all(
+        listed.map(async (item) => {
+          if (this._viewAccess(item.id, item)) return true
+          if (mine.has(item.id)) return this.recordReadableAsync(item.id)
+          if (hasAcct) return false
+          if (activeWs !== home) return false
+          if (await store.isRecordTakenByOtherWorkspaceAsync!(activeWs, '/agents', item.id)) return false
+          return this.recordReadableAsync(item.id)
+        }),
+      )
+      return listed.filter((_item, idx) => allowed[idx])
+    }
+    const allowed = await Promise.all(
+      listed.map(async (item) => this._viewAccess(item.id, item) || this.recordReadableAsync(item.id)),
+    )
+    return listed.filter((_item, idx) => allowed[idx])
+  }
+
   async attachSessionAsync(id: string): Promise<void> {
     const store = this.collabStore()
     const workspaceId = store ? (await store.activeWorkspaceIdAsync?.()) ?? null : null

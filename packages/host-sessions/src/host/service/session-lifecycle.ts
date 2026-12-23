@@ -692,10 +692,7 @@ export class SessionLifecycleController {
     let items: SessionSummary[]
     try {
       const listed = await this.ctx.sessionStore.listSummaries(filter)
-      const visibility = await Promise.all(
-        listed.map((item) => this.deps.visibility.inWorkspaceAsync(item.id, item)),
-      )
-      items = listed.filter((_item, idx) => visibility[idx])
+      items = await this.deps.visibility.filterVisibleAsync(listed, { authorization, actor })
     } finally {
       if (preloadedActor && authorization && typeof authorization.releaseCollection === 'function') {
         authorization.releaseCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
