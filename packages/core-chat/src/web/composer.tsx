@@ -728,6 +728,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
           filtered={filtered}
           activeIndex={activeIndex}
           keyboardNavSeq={keyboardNavSeq}
+          anchorRef={formRef}
           onHoverIndex={setActiveIndex}
           onPickTool={pickTool}
         />
