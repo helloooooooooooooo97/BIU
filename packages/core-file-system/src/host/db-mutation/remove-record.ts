@@ -246,6 +246,7 @@ export async function removeRecords(
     } else {
       host.bump(spec.path)
     }
+    const softWorkspaceId = resolveScopedWorkspaceId(host.ctx)
     for (const row of matched) {
       const title = String(row.title ?? row.name ?? row.id ?? '').trim()
       host.logMemberActivity({
@@ -254,6 +255,14 @@ export async function removeRecords(
         recordId: String(row.id ?? ''),
         recordTitle: title,
         detail: detachedIdSet.has(String(row.id ?? '')) ? '移除独立快照副本' : '移入回收站',
+      })
+      host.emitMutation?.({
+        op: 'delete',
+        collection: spec.path,
+        recordId: String(row.id ?? ''),
+        workspaceId: softWorkspaceId,
+        before: withoutContent(spec, row),
+        hard: false,
       })
     }
     return { kind: 'deleted' as const, path: spec.path, ids, ...(normalIds.length ? { trash: true } : {}) }
@@ -351,5 +360,16 @@ export async function removeRecords(
     host.bump(spec.path)
   }
   host.getRecycleAssets()?.()
+  const hardWorkspaceId = resolveScopedWorkspaceId(host.ctx)
+  for (const row of matched) {
+    host.emitMutation?.({
+      op: 'delete',
+      collection: spec.path,
+      recordId: String(row.id ?? ''),
+      workspaceId: hardWorkspaceId,
+      before: withoutContent(spec, row),
+      hard: true,
+    })
+  }
   return { kind: 'deleted' as const, path: spec.path, ids }
 }

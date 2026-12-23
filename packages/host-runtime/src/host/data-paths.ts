@@ -101,9 +101,20 @@ export function currentPromptLocale(): PromptLocale | undefined {
   return promptLocaleScope.getStore()
 }
 
+export type AutomationCauseContext = {
+  /** 触发本次级联执行链的根事件 ID。 */
+  rootEventId: string
+  /** 当前递归深度（人类/外部首次触发为 0，自动化产生的写入递增为 1，以此类推）。 */
+  depth: number
+  /** 已触发过的自动化规则 ID 链路，用于拦截自触发与 A→B→A 环路。 */
+  chainRuleIds: readonly string[]
+}
+
 export type AgentCallChain = {
   /** 代理互发调用链（有序去重前的完整路径，用于检测 A→B→A 死循环与限制最大跳数）。 */
   chain: readonly string[]
+  /** 若当前代理回合由文件系统自动化触发，透传因果链以阻止跨 Agent 死循环。 */
+  automationCause?: AutomationCauseContext
 }
 
 export type AgentTokenContext = {
@@ -113,6 +124,8 @@ export type AgentTokenContext = {
   spawnDepth: number
   /** 当前代理的调用链（包含自身 callerAgentId，用于跨进程防环路与防自发）。 */
   callChain: readonly string[]
+  /** 若代理回合由自动化触发，透传因果链以拦截跨进程 MCP 回写环路。 */
+  automationCause?: AutomationCauseContext
   /** 当前代理生效模板的 baseMode（用于 ACP 回连 BIU API 时的写操作硬拦截，如 'plan' 只读）。 */
   templateBaseMode?: 'standard' | 'minimal' | 'file' | 'plan'
   /** 过期时间戳（ms）。 */
@@ -120,6 +133,7 @@ export type AgentTokenContext = {
 }
 
 const agentCallChainScope = new AsyncLocalStorage<AgentCallChain>()
+const automationCauseScope = new AsyncLocalStorage<AutomationCauseContext>()
 const agentTokenContextScope = new AsyncLocalStorage<AgentTokenContext>()
 const agentTokenRegistry = new Map<string, AgentTokenContext>()
 
@@ -130,6 +144,7 @@ export function bindAgentTokenContext(token: string, ctx: AgentTokenContext): vo
     callerAgentId: ctx.callerAgentId,
     spawnDepth: Math.max(0, Math.floor(ctx.spawnDepth)),
     callChain: [...ctx.callChain],
+    ...(ctx.automationCause ? { automationCause: ctx.automationCause } : {}),
     ...(ctx.templateBaseMode ? { templateBaseMode: ctx.templateBaseMode } : {}),
     ...(typeof ctx.expiresAt === 'number' && Number.isFinite(ctx.expiresAt) ? { expiresAt: ctx.expiresAt } : {}),
   })
@@ -179,6 +194,20 @@ export function currentAgentCallChain(): AgentCallChain | null {
 export function runWithAgentCallChain<T>(chain: AgentCallChain | null | undefined, fn: () => T): T {
   if (!chain) return fn()
   return agentCallChainScope.run(chain, fn)
+}
+
+export function currentAutomationCause(): AutomationCauseContext | null {
+  return (
+    automationCauseScope.getStore() ??
+    agentCallChainScope.getStore()?.automationCause ??
+    agentTokenContextScope.getStore()?.automationCause ??
+    null
+  )
+}
+
+export function runWithAutomationCause<T>(cause: AutomationCauseContext | null | undefined, fn: () => T): T {
+  if (!cause) return fn()
+  return automationCauseScope.run(cause, fn)
 }
 
 export function currentAgentId(): string | undefined {

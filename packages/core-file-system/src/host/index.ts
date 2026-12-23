@@ -56,6 +56,9 @@ import { PageRevisionStore } from './page-revisions-store.ts'
 import { RecordViewsStore, wrapCollectionRecordViews } from './record-views.ts'
 import { SavedViewsStore, viewsCollection, type StoredView } from './saved-views.ts'
 import { SharesStore } from './shares-store.ts'
+import { AutomationsStore } from './automations/store.ts'
+import { AutomationEngine } from './automations/engine.ts'
+import { AutomationScheduler } from './automations/scheduler.ts'
 import { tagsCollection } from './tags-collection.ts'
 import { TagStore } from './tags-store.ts'
 import { trashCollection } from './trash-collection.ts'
@@ -93,6 +96,9 @@ export class DatabaseService extends Service implements Database {
   shares = new SharesStore()
   revisions = new PageRevisionStore()
   assets = new FileSystemAssets()
+  automations = new AutomationsStore()
+  automationEngine: AutomationEngine
+  automationScheduler: AutomationScheduler
   viewCatalog?: {
     viewsFor(collectionPath: string, accountId?: string): SharedViewDef[]
     remove?(id: string, accountId?: string): unknown
@@ -149,6 +155,8 @@ export class DatabaseService extends Service implements Database {
       listContentBlocks: (path) => this.listContentBlocks(path),
       mutateContentBlock: (path, input, expectedVersion) => this.mutateContentBlock(path, input, expectedVersion),
       contentTitle: (path) => this.contentTitle(path),
+      hasAutomationCandidates: (workspaceId, collection) =>
+        this.automations.mightHaveEnabledRules(workspaceId, collection),
     })
     this.access = this.engines.access
     this.queryEngine = this.engines.queryEngine
@@ -156,6 +164,34 @@ export class DatabaseService extends Service implements Database {
     this.mutationEngine = this.engines.mutationEngine
     this.broadcastHub = this.engines.broadcastHub
     this.accessGuards = this.engines.accessGuards
+    this.automationEngine = new AutomationEngine({
+      ctx: this.ctx,
+      store: this.automations,
+      tags: this.tags,
+      access: this.access,
+      getSavedViews: () => this.savedViews,
+      collection: (pathOrId) => this.collection(pathOrId),
+      authorization: () => this.engines.authController.current(),
+      deviceWorkspace: () => resolveActiveDataLocation(this.ctx) !== 'cloud',
+      read: (path) => this.read(path),
+      list: (path, filter, page) => this.list(path, filter, page),
+      create: (path, content, options) => this.create(path, content, options),
+      update: (path, content) => this.update(path, content),
+      action: (path, actionId, args) => this.action(path, actionId, args),
+    })
+    this.automationScheduler = new AutomationScheduler(
+      this.automations,
+      this.automationEngine,
+      async (collectionPath, limit) => {
+        const listed = (await this.list(collectionPath, undefined, { limit, offset: 0 })) as { items?: DbRecord[] }
+        return listed?.items ?? []
+      },
+    )
+    const offMutation = this.engines.mutationBus.on((event) => {
+      this.automationEngine.handleMutationEvent(event)
+    })
+    this.ctx.effect(() => offMutation, 'database.automation-mutation-bus')
+    this.ctx.effect(() => this.automationScheduler.start(), 'database.automation-scheduler')
   }
 
   cacheGeneration() { return this.queryEngine.cacheGeneration() }
@@ -165,6 +201,7 @@ export class DatabaseService extends Service implements Database {
     this.shares.setSqlDriver(driver)
     this.recordViews.setSqlDriver(driver)
     this.savedViews?.setSqlDriver(driver)
+    this.automations.setSqlDriver(driver)
     return this
   }
 
@@ -323,7 +360,17 @@ export const inject = ['tools']
 export function apply(ctx: Context) {
   const db = new DatabaseService(ctx)
   const sqlDriver = getSqlDriverPort(ctx)
-  if (sqlDriver) db.tags.setSqlDriver(sqlDriver)
+  if (sqlDriver) {
+    db.tags.setSqlDriver(sqlDriver)
+    db.automations.setSqlDriver(sqlDriver)
+  }
+  ctx.inject(['sqlDriver'], (inner) => {
+    const drv = getSqlDriverPort(inner)
+    if (drv) db.automations.setSqlDriver(drv)
+  })
+  ctx.on('workspace/deleted', ({ workspaceId }) => {
+    if (workspaceId) void db.automations.deleteWorkspaceDataAsync(workspaceId).catch(() => undefined)
+  })
   wireRecordMetaDeletedBus(ctx, db.tags)
 
   const savedViews = new SavedViewsStore()

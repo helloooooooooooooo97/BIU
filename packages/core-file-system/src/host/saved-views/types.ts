@@ -20,6 +20,7 @@ export type PolicyViewGuard = {
   isWorkspaceAdmin?(workspaceId: string, accountId: string): boolean
   isInternalMember?(workspaceId: string, accountId: string): boolean
   memberViewGrantCount?(workspaceId: string, viewId: string): number
+  automationViewRefCount?(workspaceId: string, collection: string, viewId: string): number
   onMemberViewChanged?(workspaceId: string, viewId: string): void
   canSeeView?(workspaceId: string, collection: string, view: StoredView, accountId: string): boolean
   canModifyView?(workspaceId: string, collection: string, view: StoredView, accountId: string): boolean

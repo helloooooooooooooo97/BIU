@@ -163,6 +163,12 @@ export function assertCanRemoveView(
   if (prev?.locked === true) {
     throw new Error('permission denied: VIEW_LOCKED — 视图已锁定，请先解锁后再删除')
   }
+  const autoRefCount = policyGuard?.automationViewRefCount?.(workspaceId, path, viewId) ?? 0
+  if (autoRefCount > 0) {
+    throw new Error(
+      `AUTOMATION_VIEW_REFERENCED: 该视图正被 ${autoRefCount} 条自动化规则动态引用，请先将规则条件转为独立快照或暂停后再删除`,
+    )
+  }
   if (policyGuard?.canRemoveView && accountId && prev) {
     if (!policyGuard.canRemoveView(workspaceId, path, prev, accountId)) {
       throw new Error('permission denied: VIEW_DELETE_REQUIRED')

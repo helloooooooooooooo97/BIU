@@ -106,6 +106,10 @@ export function ViewSettingsMenu({
   groupFields,
   setGroupKey,
   setGroupSettings,
+  automationCount,
+  boundViewAutomationsCount,
+  onOpenAutomations,
+  onDetachViewAutomations,
   onClose,
 }: {
   tab: ViewSettingsTab
@@ -152,6 +156,10 @@ export function ViewSettingsMenu({
   groupFields: QueryField[]
   setGroupKey: (next: string) => void
   setGroupSettings: (next: GroupConfig | undefined) => void
+  automationCount?: number
+  boundViewAutomationsCount?: number
+  onOpenAutomations?: () => void
+  onDetachViewAutomations?: () => Promise<void>
   onClose: () => void
 }) {
   const locale = useLocale()
@@ -955,6 +963,28 @@ export function ViewSettingsMenu({
               </div>
             ) : null}
 
+            {!sheet && onOpenAutomations ? (
+              <div className="fsdb-group-acc-row" data-testid="fsdb-vset-automations-row">
+                <button
+                  type="button"
+                  className="fsdb-group-acc-btn"
+                  data-testid="fsdb-vset-automations-btn"
+                  onClick={() => {
+                    onClose()
+                    onOpenAutomations()
+                  }}
+                >
+                  <span className="fsdb-group-panel-label">{t('automation.settings.row')}</span>
+                  <span className="fsdb-group-acc-val">
+                    <span className="fsdb-group-acc-val-text">
+                      {t('automation.settings.count', { count: automationCount ?? 0 })}
+                    </span>
+                    <ChevronRightIcon aria-hidden className="size-3.5 fsdb-col-menu-chev" />
+                  </span>
+                </button>
+              </div>
+            ) : null}
+
             <GroupAccordionSelect
               testId="fsdb-vset-pagesize-row"
               label={t('view.settings.pageSize')}
@@ -974,12 +1004,28 @@ export function ViewSettingsMenu({
         {tab === 'columns' ? renderVisibleColumnsFlyout() : null}
 
         {tab === 'filter' ? (
-          <FilterQueryMenu
-            tree={filterTree}
-            fields={filterFields}
-            valueOptions={filterValueOptions}
-            onChange={applyFilterTree}
-          />
+          <>
+            {boundViewAutomationsCount && boundViewAutomationsCount > 0 ? (
+              <div className="fsdb-auto-banner is-warn" style={{ margin: '6px 8px 4px' }} data-testid="fsdb-filter-viewref-banner">
+                <span>{t('automation.viewRef.filterBanner', { count: boundViewAutomationsCount })}</span>
+                {onDetachViewAutomations ? (
+                  <button
+                    type="button"
+                    className="fsdb-auto-btn"
+                    onClick={() => void onDetachViewAutomations()}
+                  >
+                    {t('automation.viewRef.detachAll')}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            <FilterQueryMenu
+              tree={filterTree}
+              fields={filterFields}
+              valueOptions={filterValueOptions}
+              onChange={applyFilterTree}
+            />
+          </>
         ) : null}
 
         {tab === 'sort' ? (

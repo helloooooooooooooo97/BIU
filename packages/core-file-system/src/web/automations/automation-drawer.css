@@ -1,0 +1,429 @@
+.fsdb-auto-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.fsdb-auto-drawer {
+  width: min(540px, 96vw);
+  height: 100%;
+  background: var(--bg, #ffffff);
+  color: var(--fg, #111827);
+  border-left: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 13px;
+}
+
+.fsdb-auto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  flex: none;
+}
+
+.fsdb-auto-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fsdb-auto-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fsdb-auto-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.fsdb-auto-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fsdb-auto-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fsdb-auto-pill {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: transparent;
+  color: var(--fg-muted, #6b7280);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fsdb-auto-pill.is-active {
+  background: var(--surface-muted, rgba(0, 0, 0, 0.06));
+  color: var(--fg, #111827);
+  border-color: var(--border-strong, rgba(0, 0, 0, 0.18));
+  font-weight: 500;
+}
+
+.fsdb-auto-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--surface, transparent);
+  color: var(--fg, #111827);
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.fsdb-auto-btn:hover:not(:disabled) {
+  background: var(--surface-muted, rgba(0, 0, 0, 0.05));
+}
+
+.fsdb-auto-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fsdb-auto-btn.is-primary {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+  color: #ffffff;
+}
+
+.fsdb-auto-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.fsdb-auto-btn.is-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+.fsdb-auto-btn.is-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.fsdb-auto-card {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fsdb-auto-card.is-clickable {
+  cursor: pointer;
+}
+
+.fsdb-auto-card.is-clickable:hover {
+  border-color: var(--border-strong, rgba(0, 0, 0, 0.22));
+}
+
+.fsdb-auto-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fsdb-auto-card-title {
+  font-weight: 600;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fsdb-auto-card-summary {
+  font-size: 12px;
+  color: var(--fg-muted, #6b7280);
+  line-height: 1.45;
+}
+
+.fsdb-auto-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--fg-muted, #6b7280);
+}
+
+.fsdb-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-muted, rgba(0, 0, 0, 0.06));
+  color: var(--fg-muted, #6b7280);
+}
+
+.fsdb-auto-badge.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+
+.fsdb-auto-badge.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+
+.fsdb-auto-badge.is-err {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+}
+
+.fsdb-auto-switch {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  border: none;
+  background: var(--border-strong, rgba(120, 120, 128, 0.32));
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease;
+}
+
+.fsdb-auto-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.fsdb-auto-switch.is-on {
+  background: var(--accent, #2563eb);
+}
+
+.fsdb-auto-switch.is-on::after {
+  transform: translateX(14px);
+}
+
+.fsdb-auto-section {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fsdb-auto-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--fg-muted, #6b7280);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.fsdb-auto-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fsdb-auto-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted, #6b7280);
+}
+
+.fsdb-auto-input,
+.fsdb-auto-select,
+.fsdb-auto-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  border-radius: 6px;
+  background: var(--bg, #ffffff);
+  color: var(--fg, #111827);
+  padding: 6px 8px;
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.fsdb-auto-textarea {
+  min-height: 68px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.fsdb-auto-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.fsdb-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fsdb-auto-row > .fsdb-auto-field {
+  flex: 1;
+}
+
+.fsdb-auto-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.fsdb-auto-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--surface-muted, rgba(0, 0, 0, 0.04));
+  color: var(--fg, #111827);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.fsdb-auto-chip:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.fsdb-auto-chip.is-selected {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.fsdb-auto-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fsdb-auto-banner.is-warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: #b45309;
+}
+
+.fsdb-auto-banner.is-err {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: #dc2626;
+}
+
+.fsdb-auto-banner.is-ok {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  color: #059669;
+}
+
+.fsdb-auto-action-card {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  border-radius: 7px;
+  padding: 10px;
+  background: var(--surface-muted, rgba(0, 0, 0, 0.02));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fsdb-auto-step {
+  border-left: 2px solid var(--border-strong, rgba(0, 0, 0, 0.16));
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.fsdb-auto-step.is-ok {
+  border-left-color: #10b981;
+}
+
+.fsdb-auto-step.is-err {
+  border-left-color: #ef4444;
+}
+
+.fsdb-auto-pre {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-muted, rgba(0, 0, 0, 0.05));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.fsdb-auto-empty {
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--fg-muted, #6b7280);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.fsdb-auto-dot-warn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.fsdb-auto-dot-err {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #ef4444;
+}

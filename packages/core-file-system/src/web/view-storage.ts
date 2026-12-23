@@ -345,7 +345,11 @@ async function fetchSavedViewNow(collectionPath: string, viewId: string): Promis
   return listed ? normalizeSavedView(listed) : null
 }
 
-type SavedViewsPatch = { upsert?: SavedViewFieldPatch[]; remove?: string[] }
+type SavedViewsPatch = {
+  upsert?: SavedViewFieldPatch[]
+  remove?: string[]
+  detachAutomations?: 'snapshot' | 'pause'
+}
 
 function viewPatchKey(view: SavedView) {
   return JSON.stringify(normalizeSavedView(view))
@@ -375,6 +379,8 @@ type SavedViewsMutationOutcome = {
   status: SavedViewsWriteResult
   views?: SavedView[]
   error?: string
+  code?: string
+  automations?: Array<{ id: string; name: string }>
 }
 
 /** 字段级增量推视图，解析服务端返回的权威视图列表与具体报错原因。 */
@@ -395,16 +401,27 @@ export async function pushSavedViewsMutation(
         path: collectionPath,
         upsert: upsert.map(patchWirePayload),
         remove,
+        ...(patch.detachAutomations ? { detachAutomations: patch.detachAutomations } : {}),
       }),
     })
     if (workspaceGen !== startGen || currentWorkspaceStorageId() !== startWs) {
       return { status: 'failed', error: fsT('mutation.workspaceSwitched') }
     }
     const text = await res.text()
-    let parsed: { views?: unknown; error?: unknown } | null = null
+    let parsed: {
+      views?: unknown
+      error?: unknown
+      code?: unknown
+      automations?: Array<{ id: string; name: string }>
+    } | null = null
     if (text && text.trim().startsWith('{')) {
       try {
-        parsed = JSON.parse(text) as { views?: unknown; error?: unknown }
+        parsed = JSON.parse(text) as {
+          views?: unknown
+          error?: unknown
+          code?: unknown
+          automations?: Array<{ id: string; name: string }>
+        }
       } catch {
         parsed = null
       }
@@ -414,7 +431,18 @@ export async function pushSavedViewsMutation(
         typeof parsed?.error === 'string' && parsed.error.trim()
           ? parsed.error.trim()
           : fsT('mutation.saveFailedStatus', { status: res.status })
-      return { status: 'failed', error: msg }
+      const code =
+        typeof parsed?.code === 'string' && parsed.code
+          ? parsed.code
+          : msg.includes('AUTOMATION_VIEW_REFERENCED')
+            ? 'AUTOMATION_VIEW_REFERENCED'
+            : undefined
+      return {
+        status: 'failed',
+        error: msg,
+        ...(code ? { code } : {}),
+        ...(Array.isArray(parsed?.automations) ? { automations: parsed.automations } : {}),
+      }
     }
     let views: SavedView[] | undefined
     if (Array.isArray(parsed?.views)) {

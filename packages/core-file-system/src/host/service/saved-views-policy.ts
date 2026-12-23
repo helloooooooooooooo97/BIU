@@ -7,10 +7,12 @@ import { matchListFilterRecord } from '../../query-logic.ts'
 import { viewRecordId, type SavedViewsStore } from '../saved-views.ts'
 import type { SharesStore } from '../shares-store.ts'
 import type { TagStore } from '../tags-store.ts'
+import type { AutomationsStore } from '../automations/store.ts'
 
 export interface SavedViewsPolicyDatabaseHost {
   readonly shares: SharesStore
   readonly tags: TagStore
+  readonly automations?: AutomationsStore
   collection(pathOrId: string): CollectionSpec | undefined
   applyTagOverlay(spec: CollectionSpec, row: DbRecord, packs?: ReturnType<TagStore['list']>): DbRecord
 }
@@ -61,6 +63,9 @@ export function bindSavedViewsPolicyGuard(
 
   savedViews.setPolicyGuard({
     withWarmedPolicy: async (workspaceId, accountId, viewIds, fn) => {
+      if (db.automations?.hasSqlDriver()) {
+        await db.automations.warmViewRefCountsAsync(workspaceId)
+      }
       if (!account?.store || !workspaceId) return await fn()
       const store = account.store
       const auth = account.authorization
@@ -156,6 +161,8 @@ export function bindSavedViewsPolicyGuard(
       }
       return 0
     },
+    automationViewRefCount: (workspaceId, collection, viewId) =>
+      db.automations?.cachedViewRefCount(workspaceId, collection, viewId) ?? 0,
     onMemberViewChanged: (workspaceId) => {
       if (workspaceId) account?.authorization?.invalidateWorkspace(workspaceId)
       else account?.authorization?.invalidateAll()

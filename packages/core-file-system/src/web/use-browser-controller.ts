@@ -804,6 +804,15 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
           resolve,
         })
       }),
+    confirmDetachAutomationView: (info) =>
+      new Promise<'snapshot' | 'pause' | null>((resolve) => {
+        bulkUi.setDlg({
+          kind: 'detach-automation-view',
+          viewName: info.viewName,
+          automations: info.automations,
+          resolve,
+        })
+      }),
     externalViews: hasExternalViews
       ? {
           onChange: (nextViews, nextActiveId) => externalViewsOnChangeRef.current?.(nextViews, nextActiveId),

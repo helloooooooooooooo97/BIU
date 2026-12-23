@@ -54,6 +54,7 @@ import { currentAgentId } from './session-scope.ts'
 import {
   currentAgentCallChain,
   currentAgentTokenContext,
+  currentAutomationCause,
   currentPromptLocale,
   normalizePromptLocale,
   runWithAgentCallChain,
@@ -1597,7 +1598,11 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           await sessions.require?.(id)
           const wait = args?.wait !== false
           const sender: MessageSender | undefined = callerId ? { type: 'session', agentId: callerId } : undefined
-          const nextChain: AgentCallChain = { chain: nextChainEntries }
+          const activeAutomationCause = currentAutomationCause() ?? outerChain?.automationCause
+          const nextChain: AgentCallChain = {
+            chain: nextChainEntries,
+            ...(activeAutomationCause ? { automationCause: activeAutomationCause } : {}),
+          }
           const invoke = () =>
             runWithAgentCallChain(nextChain, () =>
               sessions.sendMessage!(id, text, { wait, ...(sender ? { sender } : {}) }),
