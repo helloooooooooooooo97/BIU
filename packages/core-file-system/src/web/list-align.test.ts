@@ -55,6 +55,8 @@ test('list and detail share the chat column max width with side padding', () => 
   assert.match(css, /\.fsdb-detail-title-icon svg\{[^}]*width:78px/)
   assert.match(css, /\.fsdb-page \.fsdb-detail-aside \.tasks-table\{[^}]*table-layout:fixed/)
   assert.match(css, /\.fsdb-page \.fsdb-detail-aside \.tasks-table\{[^}]*border-right:0/)
+  assert.doesNotMatch(css, /\.fsdb-detail-extras\{[^}]*border-top:/)
+  assert.match(css, /\.fsdb-detail-extras\{[^}]*padding-top:0/)
   assert.match(css, /\.fsdb-page \.fsdb-detail-aside \.tasks-table\{[^}]*min-width:0/)
   assert.match(css, /\.fsdb-detail-aside \.tasks-table th:first-child,\.fsdb-detail-aside \.tasks-table td:first-child\{[^}]*width:12rem/)
   assert.match(css, /\.fsdb-page \.fsdb-detail-aside \.tasks-table th:last-child,\.fsdb-page \.fsdb-detail-aside \.tasks-table td:last-child\{[^}]*overflow:hidden/)

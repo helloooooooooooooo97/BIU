@@ -1225,7 +1225,7 @@ button.fsdb-detail-title-icon.is-avatar:hover{filter:brightness(1.03)}
 @media (prefers-reduced-motion:reduce){.fsdb-main > .tasks-toolbar > .tasks-toolbar-left,.fsdb-detail-main > .tasks-toolbar > .tasks-toolbar-left,.fsdb-main > .tasks-toolbar > .tasks-toolbar-right,.fsdb-detail-main > .tasks-toolbar > .tasks-toolbar-right,.fsdb-main > .tasks-toolbar::before,.fsdb-detail-main > .tasks-toolbar::before,.fsdb-main > .tasks-toolbar::after,.fsdb-detail-main > .tasks-toolbar::after{transition:none}}
 .fsdb-detail-main > .fsdb-detail-aside{padding-top:0}
 .fsdb-detail-aside .tasks-table{border-top:0;border-right:0}
-.fsdb-detail-extras{display:flex;flex-direction:column;gap:20px;margin-top:8px;padding-top:16px;border-top:var(--biu-stroke-width) solid var(--biu-color-border)}
+.fsdb-detail-extras{display:flex;flex-direction:column;gap:20px;margin-top:8px;padding-top:0}
 .fsdb-prop-tr:not(.is-open):has(.fsdb-prop-val.is-pane) td{vertical-align:middle;height:32px}
 .fsdb-prop-tr:not(.is-open) .fsdb-prop-val.is-pane{display:flex;align-items:center;min-width:0;height:22px;overflow:hidden;white-space:nowrap}
 .fsdb-prop-tr:not(.is-open) .fsdb-prop-val.is-pane .tasks-detail-pane{flex:none;width:100%;min-height:0;height:22px;padding:0;overflow:hidden}
