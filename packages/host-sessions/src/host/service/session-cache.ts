@@ -382,7 +382,9 @@ export class SessionCacheStore {
         bytes: byteLen,
         seq: ev.seq,
       }
-      ;(ev as unknown as { detail: unknown }).detail = placeholder
+      // Replace the event slot with a shallow clone so in-memory stores or callers holding
+      // the original event object never have their `detail` string mutated in place.
+      record.events[i] = { ...ev, detail: placeholder } as unknown as SessionEvent
       state.truncatedDetailSeqs.add(ev.seq)
       changed = true
     }

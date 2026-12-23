@@ -4,7 +4,13 @@ import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
 import { recordToSessionSummary } from '../session-summary.ts'
-import { WINDOW_MAX_EVENTS, type SessionMeta, type SessionTailResult } from '../service/record-helpers.ts'
+import {
+  WINDOW_MAX_EVENTS,
+  getRecordWindowState,
+  isTruncatedToolDetail,
+  type SessionMeta,
+  type SessionTailResult,
+} from '../service/record-helpers.ts'
 import { AsyncSqlSessionStore, SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sql-session-store.ts'
 
 export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, AsyncSqlSessionStore, type SessionSummaryFilter }
@@ -119,7 +125,38 @@ export class MemorySessionStore implements SessionStore {
   }
 
   async save(record: SessionRecord) {
-    this.records.set(record.id, { ...record, events: [...record.events] })
+    const forceReplace = Boolean(
+      (record as SessionRecord & { [SESSION_FORCE_REPLACE]?: boolean })[SESSION_FORCE_REPLACE],
+    )
+    const prev = forceReplace ? undefined : this.records.get(record.id)
+    const windowState = getRecordWindowState(record)
+    let prevBySeq: Map<number, SessionRecord['events'][number]> | null = null
+    const mergedEvents: SessionRecord['events'] = []
+    if (prev && windowState && windowState.trimmedHeadCount > 0) {
+      const firstSeq = record.events.find((e) => e.seq >= 0)?.seq ?? Number.POSITIVE_INFINITY
+      for (const oldEv of prev.events) {
+        if (oldEv.seq >= 0 && oldEv.seq < firstSeq) {
+          mergedEvents.push({ ...oldEv })
+        }
+      }
+    }
+    for (const ev of record.events) {
+      if (ev.type === 'tool/result' && isTruncatedToolDetail(ev.detail) && prev) {
+        if (!prevBySeq) {
+          prevBySeq = new Map()
+          for (const oldEv of prev.events) {
+            if (oldEv.seq >= 0) prevBySeq.set(oldEv.seq, oldEv)
+          }
+        }
+        const restored = prevBySeq.get(ev.seq)
+        if (restored && restored.type === 'tool/result' && typeof restored.detail === 'string') {
+          mergedEvents.push({ ...ev, detail: restored.detail })
+          continue
+        }
+      }
+      mergedEvents.push({ ...ev })
+    }
+    this.records.set(record.id, { ...record, events: mergedEvents })
     this.touched.set(record.id, Date.now())
   }
 

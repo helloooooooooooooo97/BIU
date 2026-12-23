@@ -82,7 +82,10 @@ export function apply(ctx: Context) {
       sessionView: view,
       slots: ctx.slots,
       snapshot: ctx.get('snapshot') as
-        | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+        | {
+            onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+            subscribeAgent?: (agentId: string) => () => void
+          }
         | undefined,
     }),
   })
@@ -194,7 +197,10 @@ export function apply(ctx: Context) {
     void import('./sessions-chrome.tsx').then((mod) => {
       if (disposed) return
       const snapshot = ctx.get('snapshot') as
-        | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+        | {
+            onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+            subscribeAgent?: (agentId: string) => () => void
+          }
         | undefined
       const renderAgentChat = (props: FsContentProps) =>
         createElement(mod.SessionRecordChat, {

@@ -251,15 +251,30 @@ export function slimSessionEventsForHttp(
         originalBytes: Buffer.byteLength(event.text, 'utf8'),
       } as SessionEvent
     }
-    if (event.type === 'tool/result' && typeof event.detail === 'string') {
-      const byteLength = Buffer.byteLength(event.detail, 'utf8')
-      if (byteLength > maxBytes) {
+    if (event.type === 'tool/result') {
+      if (typeof event.detail === 'string') {
+        const byteLength = Buffer.byteLength(event.detail, 'utf8')
+        if (byteLength > maxBytes) {
+          changed = true
+          return {
+            ...event,
+            detail: truncateUtf8String(event.detail, maxBytes),
+            truncated: true,
+            originalBytes: byteLength,
+          } as SessionEvent
+        }
+      } else if (
+        event.detail &&
+        typeof event.detail === 'object' &&
+        (event.detail as { _truncated?: unknown })._truncated === true
+      ) {
+        const bytes = Number((event.detail as { bytes?: unknown }).bytes)
         changed = true
         return {
           ...event,
-          detail: truncateUtf8String(event.detail, maxBytes),
+          detail: '',
           truncated: true,
-          originalBytes: byteLength,
+          ...(Number.isFinite(bytes) && bytes >= 0 ? { originalBytes: bytes } : {}),
         } as SessionEvent
       }
     }

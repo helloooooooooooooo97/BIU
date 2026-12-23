@@ -44,6 +44,7 @@ type TrajectoryViewMode = 'waterfall' | 'raw'
 
 export type TrajectorySnapshotBus = {
   onMessage?: (type: string, handler: (payload: unknown) => void) => () => void
+  subscribeAgent?: (agentId: string) => () => void
 }
 
 interface SelectedDetail {
@@ -372,6 +373,7 @@ export function useScopedTrajectory(
   useEffect(() => {
     if (!normalizedAgentId || !opts?.snapshot?.onMessage) return
     let timer: ReturnType<typeof setTimeout> | null = null
+    const offSub = opts.snapshot.subscribeAgent?.(normalizedAgentId)
     const offSession = opts.snapshot.onMessage('session', (payload) => {
       const detail = payload as { agentId?: string; event?: { type?: string; partial?: boolean } } | undefined
       if (!detail || detail.agentId !== normalizedAgentId || !detail.event) return
@@ -386,6 +388,7 @@ export function useScopedTrajectory(
     })
     return () => {
       if (timer != null) clearTimeout(timer)
+      offSub?.()
       offSession()
     }
   }, [normalizedAgentId, opts?.snapshot, fetchTail])
