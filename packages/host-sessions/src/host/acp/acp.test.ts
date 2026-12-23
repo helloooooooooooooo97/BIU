@@ -2571,7 +2571,7 @@ describe('ACP CLI-first auth env injection, scrubbing, and MCP policy switch', (
       const fakeSessions = createFakeSessions({
         id: 'agent-idle-crash',
         version: 1,
-        project: { name: 'crash', path: mockDir },
+        project: { name: 'crash', path: mockDir, boundAt: Date.now() },
         config: {
           title: 'ACP Idle Crash Agent',
           runtime: 'acp',
