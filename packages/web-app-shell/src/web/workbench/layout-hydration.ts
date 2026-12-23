@@ -1,8 +1,10 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { useStore } from 'zustand'
 import { isAgentStateActive } from '@biu/web-client/agent-status'
 import { resolveSessionMascot } from '@biu/public-mascot'
 import type { bindSessionView, SessionViewService, SessionViewState } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
+import { chatSplitStore, getFocusedSplitAgentId } from '../chat-split-store.ts'
 import { isInspectorPaneAbandoned, restoreInspectorDbPaths, snapshotInspectorDbPaths } from '../data-bridge.ts'
 import { INSPECTOR_KEEP_ALIVE_LIMIT, slotTabId, touchInspectorMountedPanes } from '../inspector-panels.ts'
 import type { SessionHint } from '../shell-search.tsx'
@@ -18,6 +20,7 @@ import {
   allOpenedTabs,
   findLeaf,
   findLeafByTab,
+  isSplitTree,
   listLeaves,
   normalizeSplitTree,
   setLeafActiveTab,
@@ -45,7 +48,11 @@ export function useWorkbenchSessionViewData(
   sessionView: SessionViewService,
   useSessionView: ReturnType<typeof bindSessionView>,
 ) {
-  const agentId = useSessionViewState(sessionView, useSessionView, (state) => state.agentId)
+  const storeAgentId = useSessionViewState(sessionView, useSessionView, (state) => state.agentId)
+  const focusedSplitAgentId = useStore(chatSplitStore, (state) =>
+    isSplitTree(state.splitTree) ? getFocusedSplitAgentId(state) : null,
+  )
+  const agentId = focusedSplitAgentId || storeAgentId
   const rawSessions = useSessionViewState(sessionView, useSessionView, (state) => state.sessions)
   const currentSession = useMemo(
     () => (agentId ? rawSessions.find((item) => item.id === agentId) : undefined),
@@ -63,7 +70,7 @@ export function useWorkbenchSessionViewData(
     [rawSessions],
   )
   const sessionStatus = useSessionViewState(sessionView, useSessionView, (state) =>
-    state.agentId ? state.agentStates?.[state.agentId] : undefined,
+    agentId ? state.agentStates?.[agentId] : undefined,
   )
   const sessionBusy = isAgentStateActive(sessionStatus)
   const sessionIdentity = useMemo(

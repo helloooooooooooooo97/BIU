@@ -42,7 +42,7 @@ import {
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { ChatSplitStage } from './chat-split-pane.tsx'
-import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
+import { chatSplitStore, getFocusedSplitAgentId, setLeafDragPayload } from './chat-split-store.ts'
 import { ROOT_LEAF_ID, isSplitTree } from './workbench-split-tree.ts'
 import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
@@ -578,6 +578,19 @@ function Shell(props: SlotProps) {
             onRenameDone={() => setRenamingTitle(false)}
           />
         )}
+        <div
+          className="chat-header-drag-space"
+          draggable={chatIsSplit}
+          data-testid={`chat-split-drag-${ROOT_LEAF_ID}`}
+          onDragStart={(event) => {
+            if (!chatIsSplit || !agentId) return
+            chatSplitStore.getState().setDraggingLeaf(ROOT_LEAF_ID, agentId)
+            setLeafDragPayload(event.dataTransfer, ROOT_LEAF_ID, agentId)
+          }}
+          onDragEnd={() => {
+            chatSplitStore.getState().clearDrag()
+          }}
+        />
       </div>
       <div className="chat-view-header-right">
         <ChatHeaderMoreMenu
