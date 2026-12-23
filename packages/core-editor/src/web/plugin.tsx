@@ -13,6 +13,7 @@ import { registerSandboxBlockLazy } from './sandbox/register.tsx'
 import { registerHtmlBlocksLazy } from './html/register.tsx'
 import { EDITOR_DETAIL_TOOLS, editorContentViewsWithBody } from './editor-content-views.ts'
 import { bindInlineEditSessionView } from './inline-edit-session.ts'
+import { listCommentsCollectionViews } from './comments-views.ts'
 import { tEditor } from './locales/index.ts'
 
 const LazyRecordEditorImpl = lazy(() =>
@@ -25,6 +26,10 @@ const LazyRecordDetailBarImpl = lazy(() =>
 
 const LazyCommentAnchorCellImpl = lazy(() =>
   import('./comments-chrome.tsx').then((m) => ({ default: m.CommentAnchorCell })),
+)
+
+const LazyCommentStatusCellImpl = lazy(() =>
+  import('./comments-chrome.tsx').then((m) => ({ default: m.CommentStatusCell })),
 )
 
 const LazyCommentContextDetailPaneImpl = lazy(() =>
@@ -51,6 +56,14 @@ function LazyCommentAnchorCell(props: FsCellProps) {
   return (
     <Suspense fallback={<span>{props.fallback}</span>}>
       <LazyCommentAnchorCellImpl {...props} />
+    </Suspense>
+  )
+}
+
+function LazyCommentStatusCell(props: FsCellProps) {
+  return (
+    <Suspense fallback={<span>{props.fallback}</span>}>
+      <LazyCommentStatusCellImpl {...props} />
     </Suspense>
   )
 }
@@ -84,7 +97,8 @@ export function apply(ctx: Context) {
   ctx.effect(
     () =>
       ui.decorate('/comments', {
-        cells: { anchor: LazyCommentAnchorCell },
+        cells: { anchor: LazyCommentAnchorCell, status: LazyCommentStatusCell },
+        listViews: listCommentsCollectionViews,
         panes: [
           {
             id: 'comment-context',

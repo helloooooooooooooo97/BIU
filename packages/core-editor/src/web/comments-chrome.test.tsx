@@ -75,4 +75,49 @@ describe('commentsChrome UI annotation rendering', () => {
     fireEvent.click(thumbBtn)
     assert.ok(document.body.querySelector('[data-testid="comment-image-lightbox"][role="dialog"]'))
   })
+
+  it('renders status badge cell and exposes preset open/resolved/all views for /comments', () => {
+    const StatusCell = commentsChrome.cells?.status
+    assert.ok(StatusCell)
+
+    const openView = render(
+      <StatusCell
+        field="status"
+        spec={{ type: 'select', label: '状态', enum: ['open', 'resolved'] }}
+        value="open"
+        record={{ id: 'c1', status: 'open' }}
+        fallback="open"
+      />,
+    )
+    const openBadge = openView.getByTestId('comment-status-cell')
+    assert.equal(openBadge.getAttribute('data-status'), 'open')
+    assert.match(openBadge.textContent ?? '', /未解决|Open/)
+    cleanup()
+
+    const resolvedView = render(
+      <StatusCell
+        field="status"
+        spec={{ type: 'select', label: '状态', enum: ['open', 'resolved'] }}
+        value="resolved"
+        record={{ id: 'c2', status: 'resolved' }}
+        fallback="resolved"
+      />,
+    )
+    const resolvedBadge = resolvedView.getByTestId('comment-status-cell')
+    assert.equal(resolvedBadge.getAttribute('data-status'), 'resolved')
+    assert.match(resolvedBadge.textContent ?? '', /已解决|Resolved/)
+
+    assert.ok(commentsChrome.listViews)
+    const views = commentsChrome.listViews([], [{ id: 'custom-1', name: '自定义', filters: {} }]) as Array<{
+      id: string
+      filters: Record<string, string>
+    }>
+    assert.deepEqual(
+      views.map((v) => v.id),
+      ['comments-all', 'comments-open', 'comments-resolved', 'custom-1'],
+    )
+    assert.deepEqual(views[0]?.filters, {})
+    assert.deepEqual(views[1]?.filters, { status: 'open' })
+    assert.deepEqual(views[2]?.filters, { status: 'resolved' })
+  })
 })
