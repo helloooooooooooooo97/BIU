@@ -15,7 +15,9 @@ import {
   isAnnotatorToggleShortcut,
 } from './ui-annotator-overlay.tsx'
 import { captureElementScreenshot } from './screenshot.ts'
-import { resetUiAnnotatorStoreForTests, setUiAnnotatorActive } from './store.ts'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { invalidateApiInflight } from '@biu/web-client/api-client'
+import { resetUiAnnotatorStoreForTests, setUiAnnotatorActive, setUiAnnotatorPinsVisible } from './store.ts'
 
 describe('Global UI annotator DOM sampling utilities', () => {
   afterEach(() => {
@@ -97,54 +99,99 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
   const originalFetch = globalThis.fetch
 
   beforeEach(() => {
+    invalidateApiInflight()
     resetUiAnnotatorStoreForTests()
   })
 
   afterEach(() => {
     cleanup()
+    invalidateApiInflight()
     resetUiAnnotatorStoreForTests()
     globalThis.fetch = originalFetch
     vi.restoreAllMocks()
   })
 
-  it('places 批注 directly above 设置 in ShellSidePlaces, opens /comments on main click, and toggles mode via right icon', () => {
-    const reveals: unknown[] = []
-    const onReveal = (event: Event) => {
-      reveals.push((event as CustomEvent).detail)
+  it('omits 批注 entry and quick toggles from ShellSidePlaces so 主页 sits directly above 设置', () => {
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/s-1']}>
+        <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
+      </MemoryRouter>,
+    )
+
+    const places = view.getByTestId('shell-side-places')
+    const navButtons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
+    const exploreBtn = view.getByTestId('chrome-explore')
+    const settingsBtn = view.getByTestId('chrome-settings')
+
+    assert.equal(view.queryByTestId('chrome-comments-row'), null)
+    assert.equal(view.queryByTestId('chrome-comments'), null)
+    assert.equal(view.queryByTestId('chrome-annotator-pins-toggle'), null)
+    assert.equal(view.queryByTestId('chrome-annotator-toggle'), null)
+    assert.equal(navButtons.indexOf(exploreBtn) + 1, navButtons.indexOf(settingsBtn))
+  })
+
+  it('matches ⌘M toggle shortcut, rejects other modifiers/old shortcut, and guards Ctrl+M on macOS and inside inputs/terminals', () => {
+    const origPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+    const setPlatform = (value: string) => {
+      Object.defineProperty(window.navigator, 'platform', { value, configurable: true })
     }
-    window.addEventListener('biu:inspector-reveal', onReveal)
 
     try {
-      const view = render(
-        <MemoryRouter initialEntries={['/agents/s-1']}>
-          <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
-        </MemoryRouter>,
+      setPlatform('MacIntel')
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, code: 'KeyM', key: 'm' })),
+        true,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, key: 'M' })),
+        true,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'KeyM', key: 'M' })),
+        false,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, altKey: true, code: 'KeyM', key: 'm' })),
+        false,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, ctrlKey: true, code: 'KeyM', key: 'm' })),
+        false,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'Period', key: '>' })),
+        false,
+      )
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { ctrlKey: true, code: 'KeyM', key: 'm' })),
+        false,
       )
 
-      const places = view.getByTestId('shell-side-places')
-      const navButtons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
-      const commentsBtn = view.getByTestId('chrome-comments')
-      const settingsBtn = view.getByTestId('chrome-settings')
-      const toggleBtn = view.getByTestId('chrome-annotator-toggle')
+      setPlatform('Linux x86_64')
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { ctrlKey: true, code: 'KeyM', key: 'm' })),
+        true,
+      )
+      const xterm = document.createElement('div')
+      xterm.className = 'xterm'
+      const termInput = document.createElement('textarea')
+      xterm.appendChild(termInput)
+      document.body.appendChild(xterm)
+      const termEvent = new KeyboardEvent('keydown', { ctrlKey: true, code: 'KeyM', key: 'm', bubbles: true })
+      Object.defineProperty(termEvent, 'target', { value: termInput })
+      assert.equal(isAnnotatorToggleShortcut(termEvent), false)
 
-      // 批注 sits directly above 设置
-      assert.equal(navButtons.indexOf(commentsBtn) + 1, navButtons.indexOf(settingsBtn))
-
-      // Primary click opens /comments workbench view
-      fireEvent.click(commentsBtn)
-      assert.equal(reveals.length, 1)
-      assert.deepEqual(reveals[0], { collection: '/comments', unique: true })
-
-      // Right-side icon toggles annotator mode without triggering navigation
-      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false')
-      fireEvent.click(toggleBtn)
-      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true')
-      assert.equal(reveals.length, 1)
-
-      fireEvent.click(toggleBtn)
-      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false')
+      const input = document.createElement('input')
+      document.body.appendChild(input)
+      input.focus()
+      assert.equal(
+        isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { ctrlKey: true, code: 'KeyM', key: 'm' })),
+        false,
+      )
+      input.remove()
+      xterm.remove()
     } finally {
-      window.removeEventListener('biu:inspector-reveal', onReveal)
+      if (origPlatform) Object.defineProperty(window.navigator, 'platform', origPlatform)
     }
   })
 
@@ -267,13 +314,9 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
     assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
     assert.equal(view.queryByTestId('ui-annotator-pin-cmt-resolved-2'), null)
 
-    // 2. Enable via Mod+Shift+. shortcut
-    assert.equal(
-      isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'Period', key: '>' })),
-      true,
-    )
+    // 2. Enable via ⌘M shortcut
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'Period', key: '>' }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { metaKey: true, code: 'KeyM', key: 'm', cancelable: true }))
       await Promise.resolve()
       await new Promise((r) => setTimeout(r, 10))
     })
@@ -344,13 +387,28 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
     assert.ok(view.getByTestId('ui-annotator-pin-popover'))
     assert.ok(view.getByTestId('ui-annotator-status-bar'))
 
-    // 4. Exit annotator mode -> pins & status bar disappear immediately
+    // 4. Pressing ⌘M again exits annotator mode -> pins & status bar disappear immediately
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { metaKey: true, code: 'KeyM', key: 'm', cancelable: true }))
+      await Promise.resolve()
+    })
+    assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
+    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+
+    // 5. biu:start-ui-annotator event opens global annotator mode and pins
+    await act(async () => {
+      emitAppEvent('biu:start-ui-annotator')
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    assert.ok(view.getByTestId('ui-annotator-status-bar'))
+    assert.ok(view.getByTestId('ui-annotator-pin-cmt-open-1'))
+
     await act(async () => {
       setUiAnnotatorActive(false)
       await Promise.resolve()
     })
     assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
-    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
   })
 
   it('supports pins-only toggle, status filtering (open/resolved/all), PinPopover resolve/reopen, detail jump, persistent shell pins, and orphan fallback', async () => {
@@ -441,10 +499,10 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
         anchor: JSON.stringify({
           kind: 'ui-element',
           route: '/pages/other-doc',
-          selector: '[data-testid="chrome-comments"]',
-          testId: 'chrome-comments',
+          selector: '[data-testid="chrome-settings"]',
+          testId: 'chrome-settings',
           tagName: 'button',
-          textPreview: '批注',
+          textPreview: '设置',
           rect: { x: 8, y: 140, width: 200, height: 32, viewportW: 1280, viewportH: 800 },
           computedStyles: {},
           offsetRatioX: 0.8,
@@ -492,27 +550,16 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
       const targetWidget = view.getByTestId('target-widget')
       targetWidget.getBoundingClientRect = () =>
         ({ left: 20, top: 20, right: 140, bottom: 56, width: 120, height: 36, x: 20, y: 20, toJSON: () => ({}) }) as DOMRect
-      const chromeComments = view.getByTestId('chrome-comments')
-      chromeComments.getBoundingClientRect = () =>
+      const chromeSettings = view.getByTestId('chrome-settings')
+      chromeSettings.getBoundingClientRect = () =>
         ({ left: 8, top: 140, right: 208, bottom: 172, width: 200, height: 32, x: 8, y: 140, toJSON: () => ({}) }) as DOMRect
 
+      // 1. Toggle pins visibility directly without entering click-to-sample mode
       await act(async () => {
+        setUiAnnotatorPinsVisible(true)
         await Promise.resolve()
         await new Promise((r) => setTimeout(r, 20))
       })
-
-      // Sidebar badge shows 3 open UI comments (open-1 + orphan-3 on route + persistent sidebar-4)
-      assert.equal(view.getByTestId('chrome-comments-open-badge').textContent, '3')
-
-      // 1. Toggle pins visibility directly from sidebar without entering click-to-sample mode
-      const pinsToggle = view.getByTestId('chrome-annotator-pins-toggle')
-      assert.equal(pinsToggle.getAttribute('aria-pressed'), 'false')
-      await act(async () => {
-        fireEvent.click(pinsToggle)
-        await Promise.resolve()
-        await new Promise((r) => setTimeout(r, 20))
-      })
-      assert.equal(pinsToggle.getAttribute('aria-pressed'), 'true')
       assert.equal(reveals.length, 0)
 
       // Open pins appear (including persistent sidebar pin!), resolved pin is hidden under default 'open' filter

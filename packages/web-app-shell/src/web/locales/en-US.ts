@@ -514,7 +514,7 @@ export const enUS: Record<string, string> = {
   'notices.commentsOpenAria': '{count} open annotations',
   'notices.annotatorPinsShow': 'Show annotation pins',
   'notices.annotatorPinsHide': 'Hide annotation pins',
-  'notices.annotatorEnable': 'Enable global UI annotator (⌘⇧.)',
+  'notices.annotatorEnable': 'Enable global UI annotator (⌘M)',
   'notices.annotatorDisable': 'Exit global UI annotator (Esc)',
   'notices.terminal': 'Terminal',
   'notices.settings': 'Settings',

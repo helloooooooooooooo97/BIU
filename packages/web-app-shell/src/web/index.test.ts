@@ -342,6 +342,7 @@ test('settings shortcuts pane lists search, pick, and table keyboard shortcuts',
   assert.ok(section.querySelector('kbd[data-kbd="backslash"]'))
   assert.ok(section.querySelector('kbd[data-kbd="L"]'))
   assert.ok(section.querySelector('kbd[data-kbd="2"]'))
+  assert.ok(section.querySelector('kbd[data-kbd="M"]'))
 })
 
 test('chip horizontal padding and flyout spacing are global CSS tokens', () => {

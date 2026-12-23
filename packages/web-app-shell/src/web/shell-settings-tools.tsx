@@ -221,7 +221,7 @@ export function ShellSettingsShortcuts() {
         </li>
         <li>
           <span>{t('shortcuts.toggleUiAnnotator')}</span>
-          <SettingsKbd keys={['cmd', 'shift', '.']} />
+          <SettingsKbd keys={['cmd', 'M']} />
         </li>
       </ul>
       <h4 className="settings-pane-subtitle">{t('shortcuts.table')}</h4>

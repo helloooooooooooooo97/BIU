@@ -141,16 +141,17 @@ describe('sidebar 主页 action (replaces 浏览 section) and default workbench 
       assert.equal(view.queryByTestId('sidebar-browse-section'), null)
       assert.equal(view.queryByTestId('sidebar-create-workbench'), null)
 
-      // 主页 -> 批注 -> 设置 order in ShellSidePlaces
+      // 主页 -> 设置 order in ShellSidePlaces (批注 entry removed from sidebar)
       const places = view.getByTestId('shell-side-places')
       const buttons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
       const exploreBtn = view.getByTestId('chrome-explore')
-      const commentsBtn = view.getByTestId('chrome-comments')
       const settingsBtn = view.getByTestId('chrome-settings')
       assert.equal(exploreBtn.textContent, '主页')
-      assert.equal(commentsBtn.textContent, '批注')
-      assert.equal(buttons.indexOf(exploreBtn) + 1, buttons.indexOf(commentsBtn))
-      assert.equal(buttons.indexOf(commentsBtn) + 1, buttons.indexOf(settingsBtn))
+      assert.equal(view.queryByTestId('chrome-comments-row'), null)
+      assert.equal(view.queryByTestId('chrome-comments'), null)
+      assert.equal(view.queryByTestId('chrome-annotator-toggle'), null)
+      assert.equal(view.queryByTestId('chrome-annotator-pins-toggle'), null)
+      assert.equal(buttons.indexOf(exploreBtn) + 1, buttons.indexOf(settingsBtn))
 
       // Clicking 主页 opens the single default independent workbench and keeps its default tab labeled 主页
       await act(async () => {

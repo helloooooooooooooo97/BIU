@@ -15,7 +15,7 @@ import { useLocation } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
 import { ImageLightbox } from '@biu/biu-ui'
 import { collectClipboardImages } from '@biu/biu-ui/clipboard-files'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
   FSDB_CHANGE_EVENT,
   extractUiRoutePath,
@@ -102,10 +102,29 @@ type LocatedPin = {
   index: number
 }
 
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent)
+}
+
+function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
+  const selector = '.xterm, input, textarea, select, [contenteditable=""], [contenteditable="true"]'
+  if (target instanceof Element && target.closest(selector)) return true
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  if (active instanceof Element && active.closest(selector)) return true
+  return false
+}
+
 export function isAnnotatorToggleShortcut(event: KeyboardEvent): boolean {
   if (event.repeat || event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return false
-  return event.code === 'Period' || event.key === '.' || event.key === '>'
+  if (event.shiftKey || event.altKey) return false
+  const isKeyM = event.code === 'KeyM' || event.key.toLowerCase() === 'm'
+  if (!isKeyM) return false
+  if (event.metaKey && !event.ctrlKey) return true
+  if (event.ctrlKey && !event.metaKey && !isMacPlatform()) {
+    return !isEditableOrTerminalTarget(event.target)
+  }
+  return false
 }
 
 function clampPopoverPosition(anchorX: number, anchorY: number, width = POPOVER_W, height = POPOVER_H) {
@@ -184,7 +203,12 @@ export function GlobalUiAnnotatorOverlay() {
     })
   }, [revokeUrls])
 
-  // Global shortcut: Mod+Shift+. toggles annotator mode; Esc steps back/exits when visible.
+  // Allow toolbar /comments "新建" (or any shell caller) to launch global UI annotator mode.
+  useEffect(() => onAppEvent('biu:start-ui-annotator', () => {
+    setUiAnnotatorActive(true)
+  }), [])
+
+  // Global shortcut: ⌘M (Ctrl+M off macOS, outside inputs/terminals) toggles annotator mode; Esc steps back/exits when visible.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isAnnotatorToggleShortcut(event)) {
