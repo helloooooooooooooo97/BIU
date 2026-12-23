@@ -51,13 +51,20 @@ import {
   type BinaryResponseInput,
 } from './binary-http.ts'
 import {
+  DYNAMIC_COMPRESS_MIN_BYTES,
   encodeHttpPayload,
   encodeHttpPayloadAsync,
+  getActiveDynamicCompressCount,
+  getDynamicCompressStats,
   getStaticCompressCacheStats,
   isCompressibleContentType,
   matchesIfNoneMatch,
   mergeVaryHeader,
+  negotiateDynamicCompression,
   negotiateEncoding,
+  setLibuvQueueMsProvider,
+  shouldCompressLoopbackHttp,
+  shouldShedDynamicCompress,
 } from './compress.ts'
 import {
   DEFAULT_MAX_METRIC_ROUTES,
@@ -70,6 +77,7 @@ import {
   getCurrentRequestLocale,
   getRequestContext,
   isLoopbackAddress,
+  isLoopbackHttpRequest,
   isMetricsRequestLoopback,
   normalizeRoutePath,
   resolveLogLevel,
@@ -209,6 +217,7 @@ export {
   BadRequestError,
   DEFAULT_LOCALE,
   DEFAULT_MAX_METRIC_ROUTES,
+  DYNAMIC_COMPRESS_MIN_BYTES,
   HostMetricsRegistry,
   IMMUTABLE_PRIVATE_CACHE_CONTROL,
   LOCALE_HEADER,
@@ -224,17 +233,21 @@ export {
   encodeHttpPayload,
   encodeHttpPayloadAsync,
   generateRequestId,
+  getActiveDynamicCompressCount,
   getCurrentRequestId,
   getCurrentRequestLocale,
+  getDynamicCompressStats,
   getRequestContext,
   isCompressibleContentType,
   isDroppableStreamEvent,
   isLoopbackAddress,
+  isLoopbackHttpRequest,
   isMetricsRequestLoopback,
   isSecureCookieRequest,
   matchesIfNoneMatch,
   maxBodyBytesForPath,
   mergeVaryHeader,
+  negotiateDynamicCompression,
   negotiateEncoding,
   normalizeLocaleTag,
   normalizeRoutePath,
@@ -250,7 +263,10 @@ export {
   sanitizeRequestId,
   sendBinaryResponse,
   sendNotModified,
+  setLibuvQueueMsProvider,
+  shouldCompressLoopbackHttp,
   shouldSanitizeHttpError,
+  shouldShedDynamicCompress,
   timingSafeTokenEqual,
   type BinaryEncoding,
   type BinaryResponseInput,
@@ -436,7 +452,12 @@ export class HttpService extends Service {
         obs.registerCacheStat('ws.recentlyValidatedTokens', () => this.wsHub.getRecentAuthCacheStats().tokens),
         obs.registerCacheStat('ws.recentlyValidatedMembers', () => this.wsHub.getRecentAuthCacheStats().members),
       ]
+      const obsWithLibuv = obs as ObservabilityPort & { getLatestLibuvQueueMs?: () => number }
+      if (typeof obsWithLibuv.getLatestLibuvQueueMs === 'function') {
+        setLibuvQueueMsProvider(() => obsWithLibuv.getLatestLibuvQueueMs!())
+      }
       detachObs = () => {
+        setLibuvQueueMsProvider(null)
         for (const dispose of disposers) dispose()
         this.metrics.attachObservability(undefined)
       }
@@ -788,8 +809,27 @@ export class HttpService extends Service {
     return this.wsHub.registerWsPath(path, handler)
   }
 
-  private registerSocket(socket: WebSocket, meta: SocketMeta) {
-    this.wsHub.registerSocket(socket, meta)
+  private registerSocket(socket: WebSocket, meta: SocketMeta, opts?: { protocolV2?: boolean }) {
+    this.wsHub.registerSocket(socket, meta, opts)
+  }
+
+  setSocketSubscriptions(
+    socket: WebSocket,
+    input: { agents: ReadonlyArray<string>; stateSummary?: boolean; stateBatchCap?: boolean },
+  ): string[] {
+    return this.wsHub.setSocketSubscriptions(socket, input)
+  }
+
+  getWsSubscriptionStats() {
+    return this.wsHub.getSubscriptionStats()
+  }
+
+  flushAgentStateSummaries() {
+    this.wsHub.flushAgentStateSummaries()
+  }
+
+  getWorkspaceSeq(workspaceId = ''): number {
+    return this.wsHub.getWorkspaceSeq(workspaceId)
   }
 
   private sweepSockets(now?: number) {

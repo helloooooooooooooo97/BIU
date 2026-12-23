@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliDecompressSync } from 'node:zlib'
+import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
 import { WebSocket } from 'ws'
@@ -41,19 +41,29 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
         route.res.setHeader('etag', 'W/"snap-42"')
         route.res.setHeader('vary', 'Authorization, Cookie, X-Biu-Workspace-Id')
         route.send(200, {
-          items: Array.from({ length: 40 }, (_, i) => ({
+          items: Array.from({ length: 80 }, (_, i) => ({
             id: `item-${i}`,
-            description: 'Payload large enough to trigger brotli compression cleanly.',
+            description: 'Payload large enough to trigger dynamic remote compression cleanly above 4KB.',
           })),
         })
       })
 
-      const res200 = await rawGet(port, '/api/test-snapshot', {
+      // Loopback skips dynamic compression by default (PERF-01)
+      const resLoopback = await rawGet(port, '/api/test-snapshot', {
         origin: 'https://desktop.biu.local',
         'accept-encoding': 'gzip, br',
       })
+      assert.equal(resLoopback.status, 200)
+      assert.equal(resLoopback.headers['content-encoding'], undefined)
+
+      // Remote (proxied via non-loopback X-Forwarded-For) compresses 4KB-64KB with gzip level 1 and preserves Vary
+      const res200 = await rawGet(port, '/api/test-snapshot', {
+        origin: 'https://desktop.biu.local',
+        'x-forwarded-for': '203.0.113.10',
+        'accept-encoding': 'gzip, br',
+      })
       assert.equal(res200.status, 200)
-      assert.equal(res200.headers['content-encoding'], 'br')
+      assert.equal(res200.headers['content-encoding'], 'gzip')
       assert.equal(res200.headers['access-control-allow-origin'], 'https://desktop.biu.local')
       const vary200 = String(res200.headers.vary ?? '')
         .split(',')
@@ -63,8 +73,8 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
       assert.ok(vary200.includes('x-biu-workspace-id'))
       assert.ok(vary200.includes('origin'))
       assert.ok(vary200.includes('accept-encoding'))
-      const parsed = JSON.parse(brotliDecompressSync(res200.body).toString('utf8')) as { items: unknown[] }
-      assert.equal(parsed.items.length, 40)
+      const parsed = JSON.parse(gunzipSync(res200.body).toString('utf8')) as { items: unknown[] }
+      assert.equal(parsed.items.length, 80)
 
       const res304 = await rawGet(port, '/api/test-snapshot', {
         origin: 'https://desktop.biu.local',
@@ -88,7 +98,9 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
     }
   })
 
-  it('negotiates WS perMessageDeflate on /ws and plugin WS paths', async () => {
+  it('disables WS perMessageDeflate on loopback by default and negotiates it for remote or BIU_WS_DEFLATE_LOOPBACK=1', async () => {
+    const prevWsDeflate = process.env.BIU_WS_DEFLATE_LOOPBACK
+    delete process.env.BIU_WS_DEFLATE_LOOPBACK
     const base = await mkdtemp(join(tmpdir(), 'http-ws-deflate-'))
     const ctx = new Context()
     const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
@@ -99,7 +111,8 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
         socket.send('x'.repeat(2048))
       })
 
-      const hubCheck = await new Promise<{ extensions: string; firstMessage: string }>((resolve, reject) => {
+      // 1. Default loopback -> permessage-deflate disabled on both /ws and plugin WS paths
+      const loopbackHub = await new Promise<{ extensions: string; firstMessage: string }>((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { perMessageDeflate: true })
         ws.on('message', (raw) => {
           const ext = ws.extensions
@@ -108,10 +121,10 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
         })
         ws.on('error', reject)
       })
-      assert.match(hubCheck.extensions, /permessage-deflate/i)
-      assert.match(hubCheck.firstMessage, /"type":"hello"/)
+      assert.equal(loopbackHub.extensions, '')
+      assert.match(loopbackHub.firstMessage, /"type":"hello"/)
 
-      const pluginCheck = await new Promise<{ extensions: string; payload: string }>((resolve, reject) => {
+      const loopbackPlugin = await new Promise<{ extensions: string; payload: string }>((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/deflate-check`, { perMessageDeflate: true })
         ws.on('message', (raw) => {
           const ext = ws.extensions
@@ -120,9 +133,41 @@ describe('host-http Vary preservation, CORS-safe 304, static cache, WS deflate &
         })
         ws.on('error', reject)
       })
-      assert.match(pluginCheck.extensions, /permessage-deflate/i)
-      assert.equal(pluginCheck.payload.length, 2048)
+      assert.equal(loopbackPlugin.extensions, '')
+      assert.equal(loopbackPlugin.payload.length, 2048)
+
+      // 2. Remote proxied client (non-loopback X-Forwarded-For) -> negotiates permessage-deflate
+      const remoteHub = await new Promise<{ extensions: string; firstMessage: string }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+          perMessageDeflate: true,
+          headers: { 'x-forwarded-for': '198.51.100.7' },
+        })
+        ws.on('message', (raw) => {
+          const ext = ws.extensions
+          ws.close()
+          resolve({ extensions: ext, firstMessage: String(raw) })
+        })
+        ws.on('error', reject)
+      })
+      assert.match(remoteHub.extensions, /permessage-deflate/i)
+      assert.match(remoteHub.firstMessage, /"type":"hello"/)
+
+      // 3. Explicit rollback flag BIU_WS_DEFLATE_LOOPBACK=1 re-enables loopback deflate
+      process.env.BIU_WS_DEFLATE_LOOPBACK = '1'
+      const envEnabledPlugin = await new Promise<{ extensions: string; payload: string }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/deflate-check`, { perMessageDeflate: true })
+        ws.on('message', (raw) => {
+          const ext = ws.extensions
+          ws.close()
+          resolve({ extensions: ext, payload: String(raw) })
+        })
+        ws.on('error', reject)
+      })
+      assert.match(envEnabledPlugin.extensions, /permessage-deflate/i)
+      assert.equal(envEnabledPlugin.payload.length, 2048)
     } finally {
+      if (prevWsDeflate === undefined) delete process.env.BIU_WS_DEFLATE_LOOPBACK
+      else process.env.BIU_WS_DEFLATE_LOOPBACK = prevWsDeflate
       await fiber.dispose()
       await rm(base, { recursive: true, force: true })
     }

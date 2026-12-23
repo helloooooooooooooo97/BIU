@@ -593,7 +593,9 @@ test('E2E: x-parent-trace-id, W3C traceparent fallback, x-client-route, spans wa
 
   await ctx.plugin(toolsPlugin)
   await ctx.plugin(mcpPlugin)
-  const { port, http } = await bootHttpWithObs(ctx)
+  const { port, http, obs } = await bootHttpWithObs(ctx)
+  // Clear any startup libuv probe jitter under heavy CI load so dynamic compression runs deterministically for r1
+  ;(obs as { runtimeCollector?: { reset: () => void } }).runtimeCollector?.reset()
   const db = openAndMigrateBiu(dbPath)
   cleanupFns.push(() => db.close())
   db.exec('CREATE TABLE IF NOT EXISTS e2e_pages (id TEXT PRIMARY KEY, title TEXT)')
@@ -610,16 +612,17 @@ test('E2E: x-parent-trace-id, W3C traceparent fallback, x-client-route, spans wa
       const row = db.prepare('SELECT id, title FROM e2e_pages WHERE id = ?').get(route.params.id)
       const echoed = await mcp.call('echo', 'mcp_echo', { text: 'ping' })
       http.broadcast('database', { scope: 'records', path: '/pages' }, 'ws-e2e')
-      route.send(200, { row, echoed, pad: 'z'.repeat(2048) })
+      route.send(200, { row, echoed, pad: 'z'.repeat(5000) })
     },
     { scope: 'public' },
   )
 
-  // 1. Request with x-request-id + x-parent-trace-id + x-client-route
+  // 1. Request with x-request-id + x-parent-trace-id + x-client-route (remote client so dynamic compress span fires)
   const r1 = await fetch(`http://127.0.0.1:${port}/api/e2e-action/p-1`, {
     method: 'POST',
     headers: {
       'accept-encoding': 'gzip',
+      'x-forwarded-for': '203.0.113.10',
       'x-request-id': 'req-e2e-001',
       'x-parent-trace-id': 'nav-e2e-777',
       'x-client-route': '/w/:id/pages/:id?draft=1',
@@ -681,8 +684,16 @@ test('E2E: x-parent-trace-id, W3C traceparent fallback, x-client-route, spans wa
   })
   assert.equal(rumRes.status, 200)
 
-  // 5. Poll /api/ops/diagnostics and verify recentTraces waterfall & self-noise exclusion
-  const diagRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`)
+  // 5. Poll /api/ops/diagnostics (default summary strips spans, ?mode=full returns full waterfall) & verify self-noise exclusion
+  const summaryRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`)
+  assert.equal(summaryRes.status, 200)
+  const summaryDiag = (await summaryRes.json()) as DiagnosticsSnapshot
+  const t1Summary = summaryDiag.recentTraces!.find((t) => t.traceId === 'req-e2e-001')
+  assert.ok(t1Summary, 'fast <300ms request must appear in summary recentTraces')
+  assert.equal(t1Summary.spans, undefined, 'default summary mode strips spans array')
+  assert.ok((t1Summary.spanCount ?? 0) >= 5, 'default summary mode keeps spanCount')
+
+  const diagRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics?mode=full`)
   assert.equal(diagRes.status, 200)
   const diag = (await diagRes.json()) as DiagnosticsSnapshot
   assert.ok(Array.isArray(diag.recentTraces))

@@ -21,11 +21,12 @@ import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
 import { resolveCorsOrigin } from './ws-ticket.ts'
 import {
-  COMPRESS_MIN_BYTES,
+  DYNAMIC_COMPRESS_MIN_BYTES,
   decompressHttpBody,
   encodeHttpPayloadAsync,
   matchesIfNoneMatch,
   mergeVaryHeader,
+  shouldCompressLoopbackHttp,
 } from './compress.ts'
 import { proxyShareUi, serveStatic } from './http-static.ts'
 import {
@@ -33,6 +34,7 @@ import {
   HostMetricsRegistry,
   REQUEST_ID_HEADER,
   RESPONSE_TRACE_ID_HEADER,
+  isLoopbackHttpRequest,
   normalizeRoutePath,
   resolveParentTraceId,
   resolveRequestId,
@@ -951,14 +953,20 @@ export class HttpRouter {
             res.writeHead(status, headers)
             res.end(outBuf)
           }
-          if (rawBuf.length < COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
+          const skipLoopbackCompress = isLoopbackHttpRequest(req) && !shouldCompressLoopbackHttp()
+          if (skipLoopbackCompress || rawBuf.length < DYNAMIC_COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
             writeNow(rawBuf, null)
             return
           }
+          const obsWithLibuv = obs as (typeof obs & { getLatestLibuvQueueMs?: () => number }) | undefined
+          const libuvQueueMs = obsWithLibuv?.getLatestLibuvQueueMs?.()
           const compressStarted = obs ? performance.now() : 0
-          pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'])
-            .then(({ body: outBuf, encoding }) => {
-              if (obs) obs.recordCompressMs(performance.now() - compressStarted)
+          pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'], {
+            dynamic: true,
+            ...(typeof libuvQueueMs === 'number' ? { libuvQueueMs } : {}),
+          })
+            .then(({ body: outBuf, encoding, shed }) => {
+              if (obs && !shed) obs.recordCompressMs(performance.now() - compressStarted)
               writeNow(outBuf, encoding)
             })
             .catch(() => {

@@ -18,6 +18,9 @@ const gunzipAsync = promisify(gunzip)
 export type HttpEncoding = 'br' | 'gzip'
 
 export const COMPRESS_MIN_BYTES = 1024
+export const DYNAMIC_COMPRESS_MIN_BYTES = 4096
+export const DYNAMIC_COMPRESS_MID_MAX_BYTES = 64 * 1024
+export const LIBUV_LOAD_SHED_QUEUE_MS = 30
 export const MAX_STATIC_COMPRESS_CACHE = 512
 export const MAX_STATIC_COMPRESS_BYTES = 64 * 1024 * 1024
 
@@ -29,11 +32,59 @@ const staticCompressCache = new LRUCache<string, Buffer>({
 const inFlightCompress = new Map<string, Promise<Buffer>>()
 let staticCompressHits = 0
 let staticCompressMisses = 0
+let activeDynamicCompressCount = 0
+let dynamicCompressShedCount = 0
+let libuvQueueMsProvider: (() => number) | null = null
 
-/** 解析 Accept-Encoding，优先 br，其次 gzip；显式 q=0 的编码跳过。 */
-export function negotiateEncoding(header: string | string[] | undefined): HttpEncoding | null {
+export function getActiveDynamicCompressCount(): number {
+  return activeDynamicCompressCount
+}
+
+export function getDynamicCompressMaxConcurrency(): number {
+  const uvSize = Math.max(1, Number(process.env.UV_THREADPOOL_SIZE) || 4)
+  return Math.max(2, Math.floor(uvSize / 2))
+}
+
+export function setLibuvQueueMsProvider(provider: (() => number) | null): void {
+  libuvQueueMsProvider = provider
+}
+
+export function getDynamicCompressStats(): {
+  active: number
+  maxConcurrency: number
+  shedCount: number
+} {
+  return {
+    active: activeDynamicCompressCount,
+    maxConcurrency: getDynamicCompressMaxConcurrency(),
+    shedCount: dynamicCompressShedCount,
+  }
+}
+
+export function resetDynamicCompressStatsForTest(): void {
+  activeDynamicCompressCount = 0
+  dynamicCompressShedCount = 0
+  libuvQueueMsProvider = null
+}
+
+export function shouldShedDynamicCompress(libuvQueueMs?: number): boolean {
+  if (activeDynamicCompressCount >= getDynamicCompressMaxConcurrency()) return true
+  const latestQueueMs =
+    typeof libuvQueueMs === 'number' && Number.isFinite(libuvQueueMs)
+      ? libuvQueueMs
+      : libuvQueueMsProvider
+        ? libuvQueueMsProvider()
+        : 0
+  return Number.isFinite(latestQueueMs) && latestQueueMs > LIBUV_LOAD_SHED_QUEUE_MS
+}
+
+export function shouldCompressLoopbackHttp(): boolean {
+  return process.env.BIU_HTTP_COMPRESS_LOOPBACK === '1'
+}
+
+function parseAcceptEncodingQuality(header: string | string[] | undefined): { brQ: number; gzipQ: number } {
   const raw = Array.isArray(header) ? header.join(',') : String(header ?? '')
-  if (!raw) return null
+  if (!raw) return { brQ: 0, gzipQ: 0 }
   let brQ = 0
   let gzipQ = 0
   for (const part of raw.split(',')) {
@@ -51,10 +102,37 @@ export function negotiateEncoding(header: string | string[] | undefined): HttpEn
     if (token === 'br' && q > brQ) brQ = q
     if (token === 'gzip' && q > gzipQ) gzipQ = q
   }
+  return { brQ, gzipQ }
+}
+
+/** 解析 Accept-Encoding，优先 br，其次 gzip；显式 q=0 的编码跳过。 */
+export function negotiateEncoding(header: string | string[] | undefined): HttpEncoding | null {
+  const { brQ, gzipQ } = parseAcceptEncodingQuality(header)
   if (brQ > 0 && brQ >= gzipQ) return 'br'
   if (gzipQ > 0) return 'gzip'
   if (brQ > 0) return 'br'
   return null
+}
+
+/**
+ * Tiered encoding selection for dynamic remote responses:
+ * - 4KB–64KB: prefer fast gzip level 1 (fall back to br quality 2 only if gzip not accepted)
+ * - >64KB: br quality 2 (when preferred) or gzip level 3
+ */
+export function negotiateDynamicCompression(
+  header: string | string[] | undefined,
+  byteLength: number,
+): { encoding: HttpEncoding; quality?: number; gzipLevel?: number } | null {
+  const { brQ, gzipQ } = parseAcceptEncodingQuality(header)
+  if (brQ <= 0 && gzipQ <= 0) return null
+  if (byteLength <= DYNAMIC_COMPRESS_MID_MAX_BYTES) {
+    if (gzipQ > 0) return { encoding: 'gzip', gzipLevel: 1 }
+    if (brQ > 0) return { encoding: 'br', quality: 2 }
+    return null
+  }
+  if (brQ > 0 && brQ >= gzipQ) return { encoding: 'br', quality: 2 }
+  if (gzipQ > 0) return { encoding: 'gzip', gzipLevel: 3 }
+  return { encoding: 'br', quality: 2 }
 }
 
 /** 仅压缩文本 / JS / CSS / JSON / SVG，排除 SSE 流与已压缩图片/字体。 */
@@ -190,7 +268,7 @@ export function encodeHttpPayload(
 export async function compressPayloadAsync(
   data: Buffer,
   encoding: HttpEncoding,
-  opts: { cacheKey?: string; quality?: number; skipMissCount?: boolean } = {},
+  opts: { cacheKey?: string; quality?: number; gzipLevel?: number; skipMissCount?: boolean; dynamic?: boolean } = {},
 ): Promise<Buffer> {
   const cacheKey = opts.cacheKey
   if (cacheKey) {
@@ -206,19 +284,27 @@ export async function compressPayloadAsync(
     if (existing) return existing
   }
   const runCompress = async (): Promise<Buffer> => {
-    const compressed =
-      encoding === 'br'
-        ? await brotliCompressAsync(data, {
-            params: {
-              [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-              [zlibConstants.BROTLI_PARAM_QUALITY]: opts.quality ?? 3,
-            },
-          })
-        : await gzipAsync(data, { level: 5 })
-    if (cacheKey && compressed.length < data.length && compressed.byteLength <= MAX_STATIC_COMPRESS_BYTES) {
-      staticCompressCache.set(cacheKey, compressed)
+    const isDynamic = Boolean(opts.dynamic && !cacheKey)
+    if (isDynamic) activeDynamicCompressCount += 1
+    try {
+      const compressed =
+        encoding === 'br'
+          ? await brotliCompressAsync(data, {
+              params: {
+                [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+                [zlibConstants.BROTLI_PARAM_QUALITY]: opts.quality ?? (cacheKey ? 4 : 2),
+              },
+            })
+          : await gzipAsync(data, { level: opts.gzipLevel ?? (cacheKey ? 5 : 3) })
+      if (cacheKey && compressed.length < data.length && compressed.byteLength <= MAX_STATIC_COMPRESS_BYTES) {
+        staticCompressCache.set(cacheKey, compressed)
+      }
+      return compressed
+    } finally {
+      if (isDynamic && activeDynamicCompressCount > 0) {
+        activeDynamicCompressCount -= 1
+      }
     }
-    return compressed
   }
   if (!cacheKey) return runCompress()
   let job!: Promise<Buffer>
@@ -239,16 +325,42 @@ export async function encodeHttpPayloadAsync(
   data: Buffer,
   contentType: string,
   acceptEncoding: string | string[] | undefined,
-  opts: { cacheKey?: string; staticQuality?: number; skipMissCount?: boolean } = {},
-): Promise<{ body: Buffer; encoding: HttpEncoding | null }> {
-  if (data.length < COMPRESS_MIN_BYTES || !isCompressibleContentType(contentType)) {
+  opts: {
+    cacheKey?: string
+    staticQuality?: number
+    skipMissCount?: boolean
+    dynamic?: boolean
+    libuvQueueMs?: number
+    minBytes?: number
+  } = {},
+): Promise<{ body: Buffer; encoding: HttpEncoding | null; shed?: boolean }> {
+  const isDynamic = Boolean(opts.dynamic && !opts.cacheKey)
+  const minBytes = opts.minBytes ?? (isDynamic ? DYNAMIC_COMPRESS_MIN_BYTES : COMPRESS_MIN_BYTES)
+  if (data.length < minBytes || !isCompressibleContentType(contentType)) {
     return { body: data, encoding: null }
+  }
+  if (isDynamic) {
+    if (shouldShedDynamicCompress(opts.libuvQueueMs)) {
+      dynamicCompressShedCount += 1
+      return { body: data, encoding: null, shed: true }
+    }
+    const tier = negotiateDynamicCompression(acceptEncoding, data.length)
+    if (!tier) return { body: data, encoding: null }
+    const compressed = await compressPayloadAsync(data, tier.encoding, {
+      quality: tier.quality,
+      gzipLevel: tier.gzipLevel,
+      dynamic: true,
+    })
+    if (compressed.length >= data.length) {
+      return { body: data, encoding: null }
+    }
+    return { body: compressed, encoding: tier.encoding }
   }
   const encoding = negotiateEncoding(acceptEncoding)
   if (!encoding) return { body: data, encoding: null }
   const compressed = await compressPayloadAsync(data, encoding, {
     cacheKey: opts.cacheKey ? `${opts.cacheKey}\0${encoding}` : undefined,
-    quality: opts.staticQuality ?? 3,
+    quality: opts.staticQuality ?? 4,
     skipMissCount: opts.skipMissCount,
   })
   if (compressed.length >= data.length) {

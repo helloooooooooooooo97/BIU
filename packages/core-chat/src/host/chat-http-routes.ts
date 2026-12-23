@@ -69,8 +69,10 @@ import {
   parseTemplateAcpConfigOptions,
   type AgentTemplate,
 } from './agent-templates-store.ts'
-import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/host-http/binary'
+import { IMMUTABLE_PRIVATE_CACHE_CONTROL, matchesIfNoneMatch, sendBinaryResponse } from '@biu/host-http/binary'
 import {
+  ChatConfigResponseCache,
+  DEFAULT_AGENT_TAIL_TURNS,
   computeTurnStats,
   databaseOf,
   isSessionDeletedAsync,
@@ -179,10 +181,26 @@ export function createSessionAccessHelpers(ctx: Context) {
   return { visibleSession, requireWritableSession, requireManageableSession }
 }
 
-function registerConfigRoutes(ctx: Context, chat: ChatService) {
+function registerConfigRoutes(ctx: Context, chat: ChatService, configCache: ChatConfigResponseCache) {
   ctx.http.route('GET', '/api/chat/config', async (route) => {
     await chat.activateAccount()
-    route.send(200, chat.publicView())
+    const accountKey = currentAccountId().trim()
+    const cached = configCache.getOrBuild(accountKey, () => chat.publicView())
+    if (matchesIfNoneMatch(route.req?.headers?.['if-none-match'], cached.etag)) {
+      route.res.writeHead(304, {
+        etag: cached.etag,
+        'cache-control': 'private, no-cache',
+      })
+      route.res.end()
+      return
+    }
+    route.res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': String(cached.body.byteLength),
+      etag: cached.etag,
+      'cache-control': 'private, no-cache',
+    })
+    route.res.end(cached.body)
   })
   ctx.http.route('POST', '/api/chat/config', async (route) => {
     await chat.activateAccount()
@@ -205,7 +223,9 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       route.send(401, { error: '请先登录后再配置云端 AI API Token' })
       return
     }
-    route.send(200, await chat.patch(payload ?? {}))
+    const updated = await chat.patch(payload ?? {})
+    configCache.invalidate(currentAccountId().trim())
+    route.send(200, updated)
   })
   ctx.http.route('POST', '/api/chat/config/test', async (route) => {
     await chat.activateAccount()
@@ -230,10 +250,12 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
             ? { baseUrl: payload.baseUrl.trim() }
             : {}),
         })
+        configCache.invalidate(currentAccountId().trim())
         route.send(200, { ...result, config })
         return
       }
       const config = await chat.invalidateEndpoint(result.endpointId)
+      configCache.invalidate(currentAccountId().trim())
       route.send(400, { ...result, config })
     } catch (error) {
       route.send(500, { ok: false, detail: String(error) })
@@ -436,8 +458,19 @@ function buildTemplateAcpConfig(tpl: AgentTemplate): SessionAcpConfig | undefine
 
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
+  const configCache = new ChatConfigResponseCache()
+  if (typeof ctx.on === 'function') {
+    ctx.on('hub/change', () => {
+      configCache.invalidate()
+    })
+    ctx.on('database/change' as never, ((changedPath?: string) => {
+      if (!changedPath || changedPath === '/views' || changedPath === '/agents') {
+        configCache.invalidate()
+      }
+    }) as never)
+  }
 
-  registerConfigRoutes(ctx, chat)
+  registerConfigRoutes(ctx, chat, configCache)
 
   ctx.http.route('POST', '/api/agents', async (route) => {
     const payload = ((await route.json().catch(() => null)) ?? {}) as {
@@ -862,9 +895,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           const cleanedDefault = stripAcpRemoteSessionId(record.config.acp)
           if (cleanedDefault) {
             await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleanedDefault })
+            configCache.invalidate(currentAccountId().trim())
           }
         } else if (patch.runtime === 'native' || patch.runtime === null) {
           await chat.patch?.({ defaultRuntime: 'native' })
+          configCache.invalidate(currentAccountId().trim())
         }
       }
       const resolved =
@@ -936,9 +971,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         setDefaultRuntime: async (runtime, acp) => {
           if (runtime === 'acp' && acp) {
             const cleaned = stripAcpRemoteSessionId(acp)
-            if (cleaned) await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleaned })
+            if (cleaned) {
+              await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleaned })
+              configCache.invalidate(currentAccountId().trim())
+            }
           } else {
             await chat.patch?.({ defaultRuntime: 'native' })
+            configCache.invalidate(currentAccountId().trim())
           }
         },
       })
@@ -951,9 +990,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   })
 
   ctx.http.route('GET', '/api/agents', async (route) => {
-    const requestLocale = resolveRoutePromptLocale(route.req?.headers)
-    await runWithPromptLocale(requestLocale, () => ctx.sessions.ensureDefaultSession())
-    let items = await liveSessionItemsAsync(ctx, await ctx.sessions.listSummaries())
+    let summaries = await ctx.sessions.listSummaries()
+    if (summaries.length === 0) {
+      const requestLocale = resolveRoutePromptLocale(route.req?.headers)
+      await runWithPromptLocale(requestLocale, () => ctx.sessions.ensureDefaultSession())
+      summaries = await ctx.sessions.listSummaries()
+    }
+    let items = await liveSessionItemsAsync(ctx, summaries)
     let pinnedSet: Set<string> | null = null
     let ownerMap: Map<string, string> | null = null
     let accountId = ''
@@ -1175,11 +1218,15 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const turnsRaw = route.query.get('turns')
     const limitTurns =
       turnsRaw == null || turnsRaw === ''
-        ? DEFAULT_TAIL_TURNS
+        ? DEFAULT_AGENT_TAIL_TURNS
         : turnsRaw === 'all'
           ? 0
-          : Math.max(0, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
-    const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns)
+          : Math.max(0, Number(turnsRaw) || DEFAULT_AGENT_TAIL_TURNS)
+    const full =
+      route.query.get('full') === '1' ||
+      route.query.get('mode') === 'full' ||
+      turnsRaw === 'all'
+    const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns, { full })
     route.send(result.status, result.body)
   })
 
@@ -1462,6 +1509,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents/:id/events/:seq', async (route) => {
     const seq = Number(route.params.seq)
     if (!Number.isFinite(seq)) return route.send(400, { error: 'invalid seq' })
+    if (await isSessionDeletedAsync(ctx, route.params.id)) {
+      return route.send(404, { error: 'unknown session' })
+    }
     const summary = ctx.sessions.peekSummary?.(route.params.id)
     if (summary !== undefined) {
       const sessions = ctx.sessions as typeof ctx.sessions & {

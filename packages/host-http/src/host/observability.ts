@@ -133,14 +133,88 @@ export function isLoopbackAddress(address: string | undefined): boolean {
   return n === '127.0.0.1' || n === '::1' || n === '::ffff:127.0.0.1' || n.startsWith('127.') || n.startsWith('::ffff:127.')
 }
 
-export function isMetricsRequestLoopback(req: {
+function normalizeForwardedIpToken(raw: string): string {
+  let token = raw.trim()
+  if (!token) return ''
+  // Strip surrounding quotes (RFC 7239)
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+    token = token.slice(1, -1).trim()
+  }
+  // Bracketed IPv6 with optional :port, e.g. [::1]:8080
+  if (token.startsWith('[')) {
+    const closeIdx = token.indexOf(']')
+    if (closeIdx > 1) return token.slice(1, closeIdx).trim()
+  }
+  // IPv4 with optional :port, e.g. 127.0.0.1:12345 (only single colon)
+  const firstColon = token.indexOf(':')
+  if (firstColon > 0 && token.indexOf(':', firstColon + 1) === -1) {
+    return token.slice(0, firstColon).trim()
+  }
+  return token
+}
+
+function hasNonLoopbackProxyHeaders(
+  headers: Record<string, string | string[] | undefined> | undefined,
+): boolean {
+  if (!headers) return false
+
+  // 1. X-Forwarded-For
+  const xffRaw = headers['x-forwarded-for']
+  const xffValues = Array.isArray(xffRaw) ? xffRaw : xffRaw ? [xffRaw] : []
+  for (const val of xffValues) {
+    for (const part of String(val).split(',')) {
+      const ip = normalizeForwardedIpToken(part)
+      if (ip && !isLoopbackAddress(ip)) return true
+    }
+  }
+
+  // 2. CF-Connecting-IP (Cloudflare proxy header)
+  const cfRaw = headers['cf-connecting-ip']
+  const cfVal = Array.isArray(cfRaw) ? cfRaw[0] : cfRaw
+  if (typeof cfVal === 'string' && cfVal.trim()) {
+    const ip = normalizeForwardedIpToken(cfVal)
+    if (!ip || !isLoopbackAddress(ip)) return true
+  }
+
+  // 3. RFC 7239 Forwarded: for=...
+  const fwdRaw = headers['forwarded']
+  const fwdValues = Array.isArray(fwdRaw) ? fwdRaw : fwdRaw ? [fwdRaw] : []
+  for (const val of fwdValues) {
+    const text = String(val).trim()
+    if (!text) continue
+    let sawFor = false
+    for (const entry of text.split(',')) {
+      for (const param of entry.split(';')) {
+        const m = /^\s*for\s*=\s*(.+?)\s*$/i.exec(param)
+        if (!m) continue
+        sawFor = true
+        const ip = normalizeForwardedIpToken(m[1] ?? '')
+        if (!ip || !isLoopbackAddress(ip)) return true
+      }
+    }
+    if (!sawFor) return true
+  }
+
+  return false
+}
+
+/**
+ * True only when the TCP peer is loopback AND no reverse-proxy header
+ * (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`) indicates a remote client.
+ */
+export function isLoopbackHttpRequest(req: {
   socket?: { remoteAddress?: string }
   headers?: Record<string, string | string[] | undefined>
 }): boolean {
   if (!isLoopbackAddress(req.socket?.remoteAddress)) return false
-  const xff = req.headers?.['x-forwarded-for']
-  const firstForwarded = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim()
-  return !firstForwarded || isLoopbackAddress(firstForwarded)
+  return !hasNonLoopbackProxyHeaders(req.headers)
+}
+
+export function isMetricsRequestLoopback(req: {
+  socket?: { remoteAddress?: string }
+  headers?: Record<string, string | string[] | undefined>
+}): boolean {
+  return isLoopbackHttpRequest(req)
 }
 
 export function timingSafeTokenEqual(a: string, b: string): boolean {
