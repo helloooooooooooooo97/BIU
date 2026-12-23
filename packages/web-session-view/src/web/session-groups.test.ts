@@ -5,13 +5,16 @@ import {
   UNGROUPED_PROJECT_KEY,
   aggregateRaceGroupStatus,
   aggregateSessionsStatus,
+  aggregateSpawnNodeDescendantsStatus,
   buildSessionSpawnTree,
   buildSidebarSections,
   collectSpawnAncestorIds,
   countRaceGroupSessions,
   countSidebarGroupSessions,
+  countSidebarSectionSessions,
   countWorktreeGroupSessions,
   filterSidebarSessions,
+  findSessionExpandKeys,
   flattenSessionSpawnTree,
   folderNameFromPath,
   groupSessionsByProject,
@@ -108,7 +111,7 @@ test('mostRecentAgentId ignores pins and breaks ties by id', () => {
   assert.equal(mostRecentAgentId([]), undefined)
 })
 
-test('buildSidebarSections lifts pinned rows directly below the agents header above project groups without duplication', () => {
+test('buildSidebarSections lifts starred rows directly below the agents header while preserving them inside original project groups', () => {
   const sections = buildSidebarSections([
     item({ id: 'a', updatedAt: 2, pinned: true, project: { name: 'x', path: '/x', boundAt: 1 } }),
     item({ id: 'b', updatedAt: 9, project: { name: 'x', path: '/x', boundAt: 1 } }),
@@ -119,20 +122,26 @@ test('buildSidebarSections lifts pinned rows directly below the agents header ab
     ['project'],
   )
   assert.equal(sections[0]?.label, '代理')
-  // Pinned agents sit directly on section.sessions (ordered by recent activity)
+  // Starred agents sit directly on section.sessions (ordered by recent activity)
   assert.deepEqual(
     sections[0]?.sessions?.map((row) => row.id),
     ['c', 'a'],
   )
-  // Project groups only contain unpinned agents (no duplicates, no empty '/only-pinned' folder)
+  // Original project groups preserve starred agents in place so their spawn trees never become orphaned
   assert.deepEqual(
     sections[0]?.groups?.map((group) => group.key),
-    ['/x'],
+    ['/x', '/only-pinned'],
   )
   assert.deepEqual(
     sections[0]?.groups?.[0]?.sessions.map((row) => row.id),
-    ['b'],
+    ['a', 'b'],
   )
+  assert.deepEqual(
+    sections[0]?.groups?.[1]?.sessions.map((row) => row.id),
+    ['c'],
+  )
+  // Unique section count deduplicates agents appearing in both the top starred bar and project groups
+  assert.equal(countSidebarSectionSessions(sections[0]!), 3)
 })
 
 test('buildSidebarSections returns a single agents section with no pinned list when nothing is pinned', () => {
@@ -1331,7 +1340,7 @@ test('buildSessionSpawnTree breaks self-loops, mutual cycles, and lasso cycles w
   assert.deepEqual(new Set(flatIds), new Set(cyclicSessions.map((s) => s.id)))
 })
 
-test('groupSessionsByProject hoists same-repo regular worktree spawned children under parent without duplicating or touching race/pipeline groups', () => {
+test('groupSessionsByProject preserves full worktree, pipeline, and race groups and attaches spawned subgroups under their visible parent', () => {
   const mainProj = { name: 'biu', path: '/repo/biu', repoRoot: '/repo/biu', isWorktree: false, branch: 'main', boundAt: 1 }
   const wtChildOnly = {
     name: 'feat-indent',
@@ -1340,25 +1349,55 @@ test('groupSessionsByProject hoists same-repo regular worktree spawned children 
     isWorktree: true,
     worktreeName: 'feat-indent',
     branch: 'feat/sidebar-indent',
+    worktreeStatus: 'unmerged' as const,
+    targetBranch: 'origin/main',
+    aheadCount: 2,
     boundAt: 2,
   }
-  const wtMixed = {
-    name: 'feat-mixed',
-    path: '/repo/biu/.worktrees/feat-mixed',
+  const wtNested = {
+    name: 'feat-sub',
+    path: '/repo/biu/.worktrees/feat-sub',
     repoRoot: '/repo/biu',
     isWorktree: true,
-    worktreeName: 'feat-mixed',
-    branch: 'feat/mixed',
+    worktreeName: 'feat-sub',
+    branch: 'feat/sub-task',
     boundAt: 3,
   }
-  const wtRace = {
+  const wtManual = {
+    name: 'feat-manual',
+    path: '/repo/biu/.worktrees/feat-manual',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-manual',
+    branch: 'feat/manual',
+    boundAt: 4,
+  }
+  const wtOrphan = {
+    name: 'fix-orphan',
+    path: '/repo/biu/.worktrees/fix-orphan',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'fix-orphan',
+    branch: 'fix/orphan',
+    boundAt: 5,
+  }
+  const wtRaceA = {
     name: 'race-ui-a',
     path: '/repo/biu/.worktrees/race-ui-a',
     repoRoot: '/repo/biu',
     isWorktree: true,
     worktreeName: 'race-ui-a',
     branch: 'race/ui/a',
-    boundAt: 4,
+    boundAt: 6,
+  }
+  const wtRaceB = {
+    name: 'race-ui-b',
+    path: '/repo/biu/.worktrees/race-ui-b',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'race-ui-b',
+    branch: 'race/ui/b',
+    boundAt: 7,
   }
   const wtPipe = {
     name: 'pipe-ci',
@@ -1367,17 +1406,21 @@ test('groupSessionsByProject hoists same-repo regular worktree spawned children 
     isWorktree: true,
     worktreeName: 'pipe-ci',
     branch: 'pipeline/ci',
-    boundAt: 5,
+    boundAt: 8,
   }
 
   const sessions: SessionListItem[] = [
     item({ id: 'lead', title: 'Lead', project: mainProj, updatedAt: 10 }),
+    item({ id: 'same-dir-child', title: 'Same Dir Child', project: mainProj, spawnedBy: 'lead', updatedAt: 25 }),
     item({ id: 'child-wt', title: 'Child WT', project: wtChildOnly, spawnedBy: 'lead', updatedAt: 50 }),
-    item({ id: 'child-mixed', title: 'Child Mixed', project: wtMixed, spawnedBy: 'lead', updatedAt: 40 }),
-    item({ id: 'human-mixed', title: 'Human Mixed', project: wtMixed, updatedAt: 35 }),
-    item({ id: 'race-a', title: 'Race A', project: wtRace, spawnedBy: 'lead', updatedAt: 45 }),
+    item({ id: 'grand-wt', title: 'Grand WT', project: wtNested, spawnedBy: 'child-wt', updatedAt: 60 }),
+    item({ id: 'human-manual', title: 'Human Manual', project: wtManual, updatedAt: 35 }),
+    item({ id: 'orphan-wt', title: 'Orphan WT', project: wtOrphan, spawnedBy: 'missing-parent', updatedAt: 20 }),
+    item({ id: 'race-a', title: 'Race A', project: wtRaceA, spawnedBy: 'lead', updatedAt: 45 }),
+    item({ id: 'race-b', title: 'Race B', project: wtRaceB, spawnedBy: 'lead', updatedAt: 46 }),
     item({ id: 'pipe-1', title: 'Pipe 1', project: wtPipe, spawnedBy: 'lead', updatedAt: 30 }),
     item({ id: 'pipe-2', title: 'Pipe 2', project: wtPipe, dependsOn: ['pipe-1'], spawnedBy: 'lead', updatedAt: 32 }),
+    item({ id: 'pipe-3', title: 'Pipe 3', project: wtPipe, dependsOn: ['pipe-2'], spawnedBy: 'lead', updatedAt: 34 }),
   ]
 
   const groups = groupSessionsByProject(sessions)
@@ -1385,38 +1428,96 @@ test('groupSessionsByProject hoists same-repo regular worktree spawned children 
   const biu = groups[0]!
   assert.equal(countSidebarGroupSessions(biu), sessions.length, 'total count must match without duplication')
 
-  // Hoisted children sit in main sessions alongside lead
+  // Only main-repo sessions stay in biu.sessions (worktree sessions are never stripped out of their worktree groups)
   assert.deepEqual(
     new Set(biu.sessions.map((s) => s.id)),
-    new Set(['lead', 'child-wt', 'child-mixed']),
-  )
-  // Spawn tree over biu.sessions nests both worktree children under lead with concise branch badges
-  const spawnTree = buildSessionSpawnTree(biu.sessions)
-  assert.equal(spawnTree.length, 1)
-  assert.equal(spawnTree[0]!.session.id, 'lead')
-  assert.deepEqual(
-    spawnTree[0]!.children.map((c) => ({ id: c.session.id, badge: c.worktreeBadge })),
-    [
-      { id: 'child-wt', badge: 'feat/sidebar-indent' },
-      { id: 'child-mixed', badge: 'feat/mixed' },
-    ],
+    new Set(['lead', 'same-dir-child']),
   )
 
-  // wtChildOnly became empty and was pruned; wtMixed kept only human-mixed; wtPipe kept pipeline
+  // Spawned worktrees & race groups stay intact and attach beneath their visible parent agent
   assert.deepEqual(
-    biu.worktrees?.map((wt) => ({
+    biu.spawnedWorktreesByParent?.lead?.map((wt) => ({
       branch: wt.branch,
+      status: wt.worktreeStatus,
+      ahead: wt.aheadCount,
       standalone: wt.sessions.map((s) => s.id),
       pipeline: wt.pipeline?.steps.map((s) => s.session.id),
     })),
     [
-      { branch: 'feat/mixed', standalone: ['human-mixed'], pipeline: undefined },
-      { branch: 'pipeline/ci', standalone: [], pipeline: ['pipe-1', 'pipe-2'] },
+      { branch: 'feat/sidebar-indent', status: 'unmerged', ahead: 2, standalone: ['child-wt'], pipeline: undefined },
+      { branch: 'pipeline/ci', status: undefined, ahead: undefined, standalone: [], pipeline: ['pipe-1', 'pipe-2', 'pipe-3'] },
     ],
   )
-  // Race session stays inside race group
   assert.deepEqual(
-    biu.races?.map((r) => r.worktrees.flatMap((w) => w.sessions.map((s) => s.id))),
-    [['race-a']],
+    biu.spawnedWorktreesByParent?.['child-wt']?.map((wt) => ({
+      branch: wt.branch,
+      standalone: wt.sessions.map((s) => s.id),
+    })),
+    [{ branch: 'feat/sub-task', standalone: ['grand-wt'] }],
   )
+  assert.deepEqual(
+    biu.spawnedRacesByParent?.lead?.map((r) => ({
+      topic: r.topic,
+      branches: r.worktrees.map((w) => w.branch),
+    })),
+    [{ topic: 'ui', branches: ['race/ui/b', 'race/ui/a'] }],
+  )
+
+  // Unowned / orphaned worktrees stay at repository top-level
+  assert.deepEqual(
+    biu.worktrees?.map((wt) => wt.branch),
+    ['feat/manual', 'fix/orphan'],
+  )
+  assert.equal(biu.races, undefined)
+
+  // Spawn tree builds descendant counts and aggregated status across direct children + attached worktrees/races
+  const spawnTree = buildSessionSpawnTree(biu.sessions, {
+    spawnedWorktreesByParent: biu.spawnedWorktreesByParent,
+    spawnedRacesByParent: biu.spawnedRacesByParent,
+  })
+  assert.equal(spawnTree.length, 1)
+  const leadNode = spawnTree[0]!
+  assert.equal(leadNode.session.id, 'lead')
+  assert.equal(leadNode.descendantCount, 8) // same-dir-child + child-wt + grand-wt + race-a + race-b + pipe-1..3
+  assert.equal(
+    aggregateSpawnNodeDescendantsStatus(
+      leadNode,
+      { 'grand-wt': 'working' },
+      undefined,
+      biu.spawnedWorktreesByParent,
+      biu.spawnedRacesByParent,
+    ),
+    'working',
+  )
+
+  // findSessionExpandKeys resolves full expansion chain for nested worktree-under-worktree and pipeline steps
+  const sections = buildSidebarSections(sessions)
+  assert.deepEqual(findSessionExpandKeys(sections, 'grand-wt'), {
+    expandKeys: [
+      '/repo/biu',
+      spawnGroupKey('lead'),
+      worktreeGroupKey('/repo/biu', '/repo/biu/.worktrees/feat-indent'),
+      spawnGroupKey('child-wt'),
+      worktreeGroupKey('/repo/biu', '/repo/biu/.worktrees/feat-sub'),
+    ],
+    iterKeys: [],
+  })
+  assert.deepEqual(findSessionExpandKeys(sections, 'pipe-3'), {
+    expandKeys: [
+      '/repo/biu',
+      spawnGroupKey('lead'),
+      worktreeGroupKey('/repo/biu', '/repo/biu/.worktrees/pipe-ci'),
+    ],
+    iterKeys: [],
+  })
+
+  // Cycle protection across worktrees: cyclic worktrees stay at repo top-level without vanishing
+  const cycA = { name: 'cyc-a', path: '/repo/c/.worktrees/cyc-a', repoRoot: '/repo/c', isWorktree: true, branch: 'feat/cyc-a', boundAt: 1 }
+  const cycB = { name: 'cyc-b', path: '/repo/c/.worktrees/cyc-b', repoRoot: '/repo/c', isWorktree: true, branch: 'feat/cyc-b', boundAt: 2 }
+  const cyclicGroups = groupSessionsByProject([
+    item({ id: 'ca', project: cycA, spawnedBy: 'cb', updatedAt: 20 }),
+    item({ id: 'cb', project: cycB, spawnedBy: 'ca', updatedAt: 10 }),
+  ])
+  assert.equal(countSidebarGroupSessions(cyclicGroups[0]!), 2)
+  assert.equal(cyclicGroups[0]!.worktrees?.length, 1, 'one worktree breaks the cycle and anchors at top level')
 })

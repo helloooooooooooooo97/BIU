@@ -19,6 +19,7 @@ import {
   PlusIcon,
   ShareIcon,
   SparklesIcon,
+  StarIcon,
 } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
@@ -39,7 +40,6 @@ import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
 import { BiuImportTrigger, getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
-import { PinGlyph, PinOffGlyph } from './chat-sidebar-session-row.tsx'
 
 export async function requestModelSessionRename(
   agentId: string,
@@ -699,7 +699,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   const [shareOpen, setShareOpen] = useState(false)
   const [naming, setNaming] = useState(false)
   const importBiuRef = useRef<(() => void) | null>(null)
-  const isPinned = Boolean(activeSession?.pinned)
+  const isStarred = Boolean(activeSession?.pinned)
 
   const handleAutoName = () => {
     if (!agentId || naming) return
@@ -807,13 +807,16 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
                   className="inspector-tab-context-item"
-                  data-testid="chat-more-pin"
+                  data-testid="chat-more-star"
                   onSelect={() => {
-                    if (agentId) void sessionView.setSessionPinned(agentId, !isPinned)
+                    if (agentId) void sessionView.setSessionPinned(agentId, !isStarred)
                   }}
                 >
-                  {isPinned ? <PinOffGlyph className="size-3.5" /> : <PinGlyph className="size-3.5" />}
-                  <span>{isPinned ? t('sidebar.unpin') : t('sidebar.pin')}</span>
+                  <StarIcon
+                    className={`size-3.5${isStarred ? ' text-amber-400' : ''}`}
+                    aria-hidden
+                  />
+                  <span>{isStarred ? t('sidebar.unstarAction') : t('sidebar.starAction')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="inspector-tab-context-sep" />
                 <DropdownMenu.Item

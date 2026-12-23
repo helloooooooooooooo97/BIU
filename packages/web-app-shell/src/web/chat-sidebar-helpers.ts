@@ -15,7 +15,9 @@ import {
   sessionActivityAt,
   type AgentActivityState,
   type SessionListItem,
+  type SessionRaceGroup,
   type SessionSidebarGroup,
+  type SessionWorktreeGroup,
   type SidebarSection,
   type SidebarSessionQuickFilter,
 } from '@biu/web-session-view'
@@ -203,11 +205,13 @@ export function filterSessionsByPrefs(
   agentStates: Record<string, AgentActivityState>,
   prefs: Pick<AgentSidebarPrefs, 'orderBy' | 'starred' | 'status'>,
   quickFilter: SidebarSessionQuickFilter = 'all',
+  opts?: { preservePinned?: boolean },
 ): SessionListItem[] {
   const filtered = filterSidebarSessions(sessions, agentStates, {
     status: prefs.status,
     starred: prefs.starred,
     quickFilter,
+    preservePinned: opts?.preservePinned,
   })
   if (prefs.orderBy === 'name') {
     const loc = getLocale()
@@ -224,8 +228,8 @@ export function filterSessionsByPrefs(
 export function groupSessionsForSidebar(
   filteredSessions: SessionListItem[],
   prefs: Pick<AgentSidebarPrefs, 'groupBy' | 'orderBy'>,
+  starredShortcutSessions?: SessionListItem[],
 ): SidebarSection[] {
-  const base = buildSidebarSections(filteredSessions)
   const loc = getLocale()
   const sortRows = (rows: SessionListItem[]) =>
     prefs.orderBy === 'name'
@@ -236,7 +240,44 @@ export function groupSessionsForSidebar(
             a.id.localeCompare(b.id),
         )
       : [...rows].sort(compareSessionRows)
+  const sortWorktreesByName = (worktrees: SessionWorktreeGroup[]): SessionWorktreeGroup[] =>
+    [...worktrees]
+      .map((wt) => ({
+        ...wt,
+        sessions: sortRows(wt.sessions),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path))
+  const sortRacesByName = (races: SessionRaceGroup[]): SessionRaceGroup[] =>
+    [...races]
+      .map((race) => ({
+        ...race,
+        worktrees: sortWorktreesByName(race.worktrees),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, loc))
+  const sortWorktreeRecordByName = (
+    record: Record<string, SessionWorktreeGroup[]>,
+  ): Record<string, SessionWorktreeGroup[]> => {
+    const out: Record<string, SessionWorktreeGroup[]> = {}
+    for (const [parentId, list] of Object.entries(record)) {
+      out[parentId] = sortWorktreesByName(list)
+    }
+    return out
+  }
+  const sortRaceRecordByName = (
+    record: Record<string, SessionRaceGroup[]>,
+  ): Record<string, SessionRaceGroup[]> => {
+    const out: Record<string, SessionRaceGroup[]> = {}
+    for (const [parentId, list] of Object.entries(record)) {
+      out[parentId] = sortRacesByName(list)
+    }
+    return out
+  }
+
   if (prefs.groupBy === 'project') {
+    const base = buildSidebarSections(
+      filteredSessions,
+      starredShortcutSessions !== undefined ? { starredSessions: starredShortcutSessions } : undefined,
+    )
     if (prefs.orderBy === 'name') {
       return base.map((sec) => ({
         ...sec,
@@ -246,30 +287,13 @@ export function groupSessionsForSidebar(
               groups: sec.groups.map((g) => ({
                 ...g,
                 sessions: sortRows(g.sessions),
-                ...(g.races
-                  ? {
-                      races: [...g.races]
-                        .map((race) => ({
-                          ...race,
-                          worktrees: [...race.worktrees]
-                            .map((wt) => ({
-                              ...wt,
-                              sessions: sortRows(wt.sessions),
-                            }))
-                            .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
-                        }))
-                        .sort((a, b) => a.label.localeCompare(b.label, loc)),
-                    }
+                ...(g.races ? { races: sortRacesByName(g.races) } : {}),
+                ...(g.worktrees ? { worktrees: sortWorktreesByName(g.worktrees) } : {}),
+                ...(g.spawnedRacesByParent
+                  ? { spawnedRacesByParent: sortRaceRecordByName(g.spawnedRacesByParent) }
                   : {}),
-                ...(g.worktrees
-                  ? {
-                      worktrees: [...g.worktrees]
-                        .map((wt) => ({
-                          ...wt,
-                          sessions: sortRows(wt.sessions),
-                        }))
-                        .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
-                    }
+                ...(g.spawnedWorktreesByParent
+                  ? { spawnedWorktreesByParent: sortWorktreeRecordByName(g.spawnedWorktreesByParent) }
                   : {}),
               })),
             }
@@ -281,11 +305,12 @@ export function groupSessionsForSidebar(
   if (prefs.groupBy === 'none') {
     return [{ kind: 'project', label: t('shell:sidebar.agents'), sessions: sortRows(filteredSessions) }]
   }
-  const pinnedSessions = sortRows(filteredSessions.filter((item) => Boolean(item.pinned)))
-  const unpinnedSessions = filteredSessions.filter((item) => !item.pinned)
+  const starredShortcuts = sortRows(
+    starredShortcutSessions ?? filteredSessions.filter((item) => Boolean(item.pinned)),
+  )
   const now = Date.now()
   const bucketMap = new Map<string, SessionListItem[]>()
-  for (const item of unpinnedSessions) {
+  for (const item of filteredSessions) {
     const bucket = timeBucketForTimestamp(sessionActivityAt(item), now)
     const list = bucketMap.get(bucket) ?? []
     list.push(item)
@@ -309,7 +334,7 @@ export function groupSessionsForSidebar(
     {
       kind: 'project',
       label: t('shell:sidebar.agents'),
-      ...(pinnedSessions.length > 0 ? { sessions: pinnedSessions } : {}),
+      ...(starredShortcuts.length > 0 ? { sessions: starredShortcuts } : {}),
       groups,
     },
   ]
@@ -318,48 +343,46 @@ export function groupSessionsForSidebar(
 export function flattenRailSessions(sections: SidebarSection[]): SessionListItem[] {
   const seen = new Set<string>()
   const flat: SessionListItem[] = []
+  const pushUnique = (item: SessionListItem) => {
+    if (seen.has(item.id)) return
+    seen.add(item.id)
+    flat.push(item)
+  }
+  const pushWorktree = (wt: SessionWorktreeGroup) => {
+    for (const item of wt.sessions) pushUnique(item)
+    if (wt.pipeline) {
+      for (const step of wt.pipeline.steps) pushUnique(step.session)
+    }
+    if (wt.pipelineLoop) {
+      for (const iter of wt.pipelineLoop.iterations) {
+        for (const step of iter.steps) pushUnique(step.session)
+      }
+    }
+  }
+  const pushRace = (race: SessionRaceGroup) => {
+    for (const wt of race.worktrees) pushWorktree(wt)
+  }
   for (const section of sections) {
     if (section.sessions) {
-      for (const item of section.sessions) {
-        if (seen.has(item.id)) continue
-        seen.add(item.id)
-        flat.push(item)
-      }
+      for (const item of section.sessions) pushUnique(item)
     }
     if (section.groups) {
       for (const group of section.groups) {
-        const pushUnique = (item: SessionListItem) => {
-          if (seen.has(item.id)) return
-          seen.add(item.id)
-          flat.push(item)
-        }
         for (const item of group.sessions) pushUnique(item)
         if (group.races) {
-          for (const race of group.races) {
-            for (const wt of race.worktrees) {
-              for (const item of wt.sessions) pushUnique(item)
-              if (wt.pipeline) {
-                for (const step of wt.pipeline.steps) pushUnique(step.session)
-              }
-              if (wt.pipelineLoop) {
-                for (const iter of wt.pipelineLoop.iterations) {
-                  for (const step of iter.steps) pushUnique(step.session)
-                }
-              }
-            }
-          }
+          for (const race of group.races) pushRace(race)
         }
         if (group.worktrees) {
-          for (const wt of group.worktrees) {
-            for (const item of wt.sessions) pushUnique(item)
-            if (wt.pipeline) {
-              for (const step of wt.pipeline.steps) pushUnique(step.session)
-            }
-            if (wt.pipelineLoop) {
-              for (const iter of wt.pipelineLoop.iterations) {
-                for (const step of iter.steps) pushUnique(step.session)
-              }
-            }
+          for (const wt of group.worktrees) pushWorktree(wt)
+        }
+        if (group.spawnedRacesByParent) {
+          for (const races of Object.values(group.spawnedRacesByParent)) {
+            for (const race of races) pushRace(race)
+          }
+        }
+        if (group.spawnedWorktreesByParent) {
+          for (const worktrees of Object.values(group.spawnedWorktreesByParent)) {
+            for (const wt of worktrees) pushWorktree(wt)
           }
         }
       }

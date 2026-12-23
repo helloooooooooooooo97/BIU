@@ -670,8 +670,8 @@ export const enUS: Record<string, string> = {
   'sidebar.renamePlaceholder': 'Agent name',
   'sidebar.autoName': 'AI Rename',
   'sidebar.autoNaming': 'Naming…',
-  'sidebar.pin': 'Pin',
-  'sidebar.unpin': 'Unpin',
+  'sidebar.starAction': 'Star',
+  'sidebar.unstarAction': 'Unstar',
   'sidebar.deleteSession': 'Delete agent {title}',
   'sidebar.unstar': 'Unstar {title}',
   'sidebar.star': 'Star {title}',
@@ -703,7 +703,6 @@ export const enUS: Record<string, string> = {
   'sidebar.starredAll': 'All',
   'sidebar.starredOnly': 'Starred only',
   'sidebar.delete': 'Delete',
-  'sidebar.pinned': 'Pinned',
 
   // Workbench & Split View & Home & Nav Rail
   'workbench.tabMenu.aria': 'Tab Actions',

@@ -670,8 +670,8 @@ export const zhCN: Record<string, string> = {
   'sidebar.renamePlaceholder': '代理名称',
   'sidebar.autoName': 'AI 命名',
   'sidebar.autoNaming': '命名中…',
-  'sidebar.pin': '置顶',
-  'sidebar.unpin': '取消置顶',
+  'sidebar.starAction': '收藏',
+  'sidebar.unstarAction': '取消收藏',
   'sidebar.deleteSession': '删除代理 {title}',
   'sidebar.unstar': '取消收藏 {title}',
   'sidebar.star': '收藏 {title}',
@@ -703,7 +703,6 @@ export const zhCN: Record<string, string> = {
   'sidebar.starredAll': '全部',
   'sidebar.starredOnly': '仅收藏',
   'sidebar.delete': '删除',
-  'sidebar.pinned': '已固定',
 
   // Workbench & Split View & Home & Nav Rail
   'workbench.tabMenu.aria': '标签页操作',

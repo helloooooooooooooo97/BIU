@@ -944,7 +944,9 @@ html.dark .fsdb-views {
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-group-head {
   display: flex;
+  box-sizing: border-box;
   align-items: center;
+  gap: 0;
   min-height: 32px;
   padding: 0 8px;
   border-radius: 6px;
@@ -1000,7 +1002,8 @@ html.dark .fsdb-views {
   padding-left: 64px;
 }
 
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-5 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main {
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-5 > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch.is-depth-5 > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
   padding-left: 80px;
 }
 
@@ -1105,88 +1108,45 @@ html.dark .fsdb-views {
   left: 79.5px;
 }
 
-:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 20px;
-  min-width: 24px;
-  flex-shrink: 0;
-  margin: 0 0 0 4px;
-  padding: 0 5px 0 3px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--biu-color-text-subtle);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: var(--biu-font-weight-medium);
-  line-height: 1;
-  cursor: pointer;
+/* 挂载在父代理下的完整 worktree / 赛马组头部：严格对齐父代理子级缩进（16px 步进，不干扰其内部 .sidebar-tree-branch 深度） */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-1 > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
+  padding-left: 16px;
 }
 
-:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle:hover,
-:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle.is-collapsed {
-  background: color-mix(in srgb, var(--biu-color-text) 7%, transparent);
-  color: var(--biu-color-text-muted);
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-2 > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
+  padding-left: 32px;
 }
 
-:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle:focus-visible {
-  outline: none;
-  box-shadow: var(--biu-focus-ring);
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-3 > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
+  padding-left: 48px;
 }
 
-.sidebar-spawn-status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 9999px;
-  flex-shrink: 0;
-  background: currentColor;
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-4 > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
+  padding-left: 64px;
 }
 
-.sidebar-spawn-status-dot.is-waiting {
-  color: var(--biu-color-warning, #f59e0b);
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-5 > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
+  padding-left: 80px;
 }
 
-.sidebar-spawn-status-dot.is-error {
-  color: var(--biu-color-danger, #ef4444);
+/* 父代理行左侧小人图标在悬浮/聚焦时原地切为展开/收缩箭头（与文件夹/worktree/频道折叠一致，零布局抖动） */
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row:hover .sidebar-spawn-fold .sidebar-group-fold-face,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-fold-btn:focus-visible .sidebar-spawn-fold .sidebar-group-fold-face {
+  display: none;
 }
 
-.sidebar-spawn-status-dot.is-working {
-  color: var(--biu-color-accent, #38bdf8);
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row:hover .sidebar-spawn-fold .sidebar-group-fold-chevron,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-fold-btn:focus-visible .sidebar-spawn-fold .sidebar-group-fold-chevron {
+  display: grid;
 }
 
-.sidebar-spawn-status-dot.is-review {
-  color: var(--biu-color-success, #22c55e);
-}
-
-.sidebar-spawn-worktree-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 72px;
-  flex-shrink: 1;
-  min-width: 0;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
-  color: var(--biu-color-text-subtle);
-  font-size: 10.5px;
-  font-weight: var(--biu-font-weight-medium);
-  line-height: 1;
-}
-
-.app-side-bar.is-narrow .sidebar-spawn-branch > .sidebar-fold-inner::before,
-.app-side-bar.is-narrow .sidebar-spawn-toggle,
-.app-side-bar.is-narrow .sidebar-spawn-worktree-badge {
+.app-side-bar.is-narrow .sidebar-spawn-branch > .sidebar-fold-inner::before {
   display: none;
 }
 
 .app-side-bar.is-narrow .sidebar-session-window .sidebar-spawn-row > .chat-session-row > .chat-session-row-main,
-.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row > .chat-session-row > .chat-session-row-main {
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row > .chat-session-row > .chat-session-row-main,
+.app-side-bar.is-narrow .sidebar-spawn-branch > .sidebar-fold-inner > .min-w-0 > .sidebar-group-head > [role='button'] {
   padding-left: 0;
 }
 
@@ -1566,10 +1526,13 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   word-break: break-word;
 }
 
-/* 顶部「收藏/项目」与数据页「分享/用户数据/系统数据」同一套：12px 粗体；行高与会话行一致 */
+/* 顶部「收藏/项目」与数据页「分享/用户数据/系统数据」同一套：12px 粗体；行高与会话行一致；
+ * 右侧操作按钮严格采用 24px 槽位、gap: 0、padding-right: 8px，与下方项目分组计数/+ 及代理行 ★/.../引擎图标中心线垂直对齐 */
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-section-head {
   display: flex;
+  box-sizing: border-box;
   align-items: center;
+  gap: 0;
   height: 32px;
   margin: 0 0 1px;
   padding: 0 8px;
@@ -1577,6 +1540,17 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   color: var(--biu-color-text-muted);
   font-size: var(--biu-font-size-2);
   font-weight: var(--biu-font-weight-bold);
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-runtime-badge {
+  display: inline-grid;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  margin: 0;
+  padding: 0;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-section-head button {
@@ -1648,11 +1622,6 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 
 :is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head:hover .sidebar-chat-count {
   color: var(--biu-color-text-muted);
-}
-
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head:hover:has(> .sidebar-add) .sidebar-chat-count,
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head:has(> .sidebar-add:focus) .sidebar-chat-count {
-  margin-right: 2px;
 }
 
 .sidebar-view-switch-btn {
@@ -1900,10 +1869,6 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 .app-side-bar [data-chat-scroll].is-scrolling .sidebar-group-head:hover:not(.is-active),
 .app-side-bar [data-chat-scroll].is-scrolling .sidebar-section-head:hover {
   background: transparent;
-}
-
-.app-side-bar [data-chat-scroll].is-scrolling .sidebar-group-head:hover:has(> .sidebar-add) .sidebar-chat-count {
-  margin-right: 0;
 }
 
 .shell-sidebar-account-wrap {
