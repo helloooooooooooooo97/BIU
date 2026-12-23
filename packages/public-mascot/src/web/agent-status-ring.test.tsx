@@ -55,13 +55,15 @@ describe('AgentStatusRing', () => {
     expect(track?.getAttribute('r')).toBe('10.6')
     expect(track?.getAttribute('stroke-opacity')).toBe('0.18')
     expect(track?.getAttribute('stroke-width')).toBe('1.75')
+    expect(track?.getAttribute('vector-effect')).toBeNull()
     expect(arc?.getAttribute('r')).toBe('10.6')
     expect(arc?.getAttribute('stroke-width')).toBe('1.85')
     expect(arc?.getAttribute('stroke-linecap')).toBe('round')
     expect(arc?.getAttribute('stroke-dasharray')).toBe('40.7 25.9')
+    expect(arc?.getAttribute('vector-effect')).toBeNull()
   })
 
-  it('renders waiting state with dual symmetric dashed arcs and outer ripple ring', () => {
+  it('renders waiting state with static dual symmetric dashed arcs and no ripple ring', () => {
     const { container } = render(<AgentStatusRing status="waiting" size={28} />)
     const ring = container.querySelector('.sidebar-mascot-status.agent-status-ring.is-waiting')
     expect(ring).not.toBeNull()
@@ -72,7 +74,8 @@ describe('AgentStatusRing', () => {
     expect(arcs?.getAttribute('stroke-width')).toBe('1.9')
     expect(arcs?.getAttribute('stroke-linecap')).toBe('round')
     expect(arcs?.getAttribute('stroke-dasharray')).toBe('22.2 11.1')
-    expect(ripple?.getAttribute('r')).toBe('10.6')
+    expect(arcs?.getAttribute('vector-effect')).toBeNull()
+    expect(ripple).toBeNull()
   })
 
   it('renders review state with full 360deg sweep ring', () => {
@@ -250,17 +253,19 @@ describe('SidebarMascot and GrokBotAvatar zero-RAF discipline', () => {
 })
 
 describe('agent-status-ring CSS safeguards', () => {
-  it('defines reduced-motion overrides and scopes mascot pulse to direct svg child', () => {
+  it('defines reduced-motion overrides, GPU compositor hints, and removes breathe/ripple/pulse animations', () => {
     const ringCss = readFileSync(resolve(import.meta.dirname, './agent-status-ring.css'), 'utf8')
     expect(ringCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/)
     expect(ringCss).toContain('agent-status-ring-spin 1.15s linear infinite')
-    expect(ringCss).toContain('agent-status-ring-breathe 1.8s ease-in-out infinite')
-    expect(ringCss).toContain('agent-status-ring-ripple 1.8s ease-out infinite')
+    expect(ringCss).toContain('will-change: transform')
+    expect(ringCss).toContain('contain: strict')
     expect(ringCss).toContain('agent-status-ring-sweep 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards')
+    expect(ringCss).not.toContain('agent-status-ring-breathe')
+    expect(ringCss).not.toContain('agent-status-ring-ripple')
 
     const cornerCss = readFileSync(resolve(import.meta.dirname, './brand-corner.css'), 'utf8')
-    expect(cornerCss).toContain('.session-mascot-mark.is-busy > svg')
-    expect(cornerCss).not.toMatch(/\.session-mascot-mark\.is-busy\s+svg\s*\{/)
+    expect(cornerCss).not.toContain('session-mascot-pulse')
+    expect(cornerCss).not.toMatch(/\.session-mascot-mark\.is-busy/)
   })
 
   it('scales ring outset and stroke proportionally so large hero mascots never overlap the ring', () => {
@@ -297,7 +302,8 @@ describe('agent-status-ring CSS safeguards', () => {
     expect(heroRing.style.top).toBe('-11px')
     expect(heroRing.style.right).toBe('-11px')
     const heroCircle = heroRing.querySelector('.agent-status-ring-sweep')
-    expect(Number(heroCircle?.getAttribute('stroke-width'))).toBeGreaterThan(1.8)
+    expect(heroCircle?.getAttribute('stroke-width')).toBe('1.8')
+    expect(heroCircle?.getAttribute('vector-effect')).toBeNull()
 
     // Detail hero CSS must not force mascot svg to 78px!important
     const fsdbCss = readFileSync(

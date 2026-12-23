@@ -55,18 +55,13 @@ test('tool panels match the step bar CSS tokens and render bash/diff/chart/artif
   assert.match(css, /\.tool-call-head:hover \.tool-call-tools[\s\S]*width:\s*auto/)
   assert.match(css, /\.tool-call-head\.is-running \.tool-call-title/)
   assert.match(css, /\.tool-call-head\.is-running \.tool-call-summary/)
-  assert.match(css, /@keyframes tool-call-text-pulse/)
-  assert.match(css, /background-clip:\s*text/)
+  assert.doesNotMatch(css, /@keyframes tool-call-text-pulse/)
+  assert.doesNotMatch(css, /tool-call-text-pulse/)
   assert.doesNotMatch(css, /\.tool-call-head\.is-running::after/)
   assert.doesNotMatch(css, /\.tool-call-head\.is-running::before/)
   assert.match(css, /\.tool-call-copy,\s*\.chat-code-copy\s*\{[^}]*width:\s*24px[^}]*height:\s*24px/s)
   assert.match(css, /\.chat-code-copy\s*\{[^}]*right:\s*8px[^}]*bottom:\s*8px/s)
   assert.match(css, /\.chat-reply-block:hover \.chat-code-copy/)
-  assert.match(css, /\.tool-call-head\.is-running \.tool-call-title[\s\S]{0,500}background-color:\s*var\(--biu-color-text-muted\)/)
-  assert.doesNotMatch(
-    css,
-    /\.tool-call-head\.is-running \.tool-call-title,\s*\n\.tool-call-head\.is-running \.tool-call-summary\s*\{[^}]*[^a-z-]color:\s*transparent/s,
-  )
 
   // 1. Bash tool with artifact renders subtle fill, no border, chevron status, copy button, and artifact opener
   const bashView = render(

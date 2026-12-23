@@ -264,7 +264,7 @@ function ImageRoot({
       style={{ width, height }}
     >
       {status === 'loading' ? (
-        <span className="biu-image-skeleton absolute inset-0 animate-pulse bg-biu-hover" aria-hidden />
+        <span className="biu-image-skeleton absolute inset-0 bg-biu-hover" aria-hidden />
       ) : null}
       {status === 'error' ? (
         <span className="biu-image-fallback flex h-full w-full items-center justify-center text-[length:var(--biu-font-size-1)] text-biu-text-subtle">

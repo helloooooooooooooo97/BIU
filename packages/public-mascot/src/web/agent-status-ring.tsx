@@ -39,8 +39,7 @@ export function resolveStatusRingMetrics(size?: number, isMini = false): StatusR
     return { insetPx: 3, strokeScale: 1 }
   }
   const insetPx = Math.max(3, Math.ceil(size * 0.1875))
-  const strokeScale = size <= 32 ? 1 : Number((1 + Math.min(1.1, (size - 32) / 48)).toFixed(2))
-  return { insetPx, strokeScale }
+  return { insetPx, strokeScale: 1 }
 }
 
 export const AgentStatusRing = memo(function AgentStatusRing({
@@ -97,7 +96,6 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               stroke="currentColor"
               strokeOpacity="0.18"
               strokeWidth={isMini ? 2.2 : scaledStroke(1.75)}
-              vectorEffect="non-scaling-stroke"
             />
             <circle
               className="agent-status-ring-arc"
@@ -109,35 +107,22 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               strokeLinecap="round"
               strokeDasharray={`${WORKING_ARC} ${WORKING_GAP}`}
               transform="rotate(-90 12 12)"
-              vectorEffect="non-scaling-stroke"
             />
           </>
         ) : null}
 
         {status === 'waiting' ? (
-          <>
-            <circle
-              className="agent-status-ring-ripple"
-              cx="12"
-              cy="12"
-              r={RING_RADIUS}
-              stroke="currentColor"
-              strokeWidth={isMini ? 1.6 : scaledStroke(1.35)}
-              vectorEffect="non-scaling-stroke"
-            />
-            <circle
-              className="agent-status-ring-arcs"
-              cx="12"
-              cy="12"
-              r={RING_RADIUS}
-              stroke="currentColor"
-              strokeWidth={isMini ? 2.2 : scaledStroke(1.9)}
-              strokeLinecap="round"
-              strokeDasharray={`${WAITING_ARC} ${WAITING_GAP}`}
-              transform="rotate(-60 12 12)"
-              vectorEffect="non-scaling-stroke"
-            />
-          </>
+          <circle
+            className="agent-status-ring-arcs"
+            cx="12"
+            cy="12"
+            r={RING_RADIUS}
+            stroke="currentColor"
+            strokeWidth={isMini ? 2.2 : scaledStroke(1.9)}
+            strokeLinecap="round"
+            strokeDasharray={`${WAITING_ARC} ${WAITING_GAP}`}
+            transform="rotate(-60 12 12)"
+          />
         ) : null}
 
         {status === 'review' ? (
@@ -151,7 +136,6 @@ export const AgentStatusRing = memo(function AgentStatusRing({
             strokeLinecap="round"
             strokeDasharray={RING_CIRCUMFERENCE}
             transform="rotate(-90 12 12)"
-            vectorEffect="non-scaling-stroke"
           />
         ) : null}
 
@@ -163,7 +147,6 @@ export const AgentStatusRing = memo(function AgentStatusRing({
             r={RING_RADIUS}
             stroke="currentColor"
             strokeWidth={isMini ? 2.2 : scaledStroke(1.85)}
-            vectorEffect="non-scaling-stroke"
           />
         ) : null}
       </svg>

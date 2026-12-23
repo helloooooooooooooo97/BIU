@@ -177,8 +177,13 @@ test('table RecordTitle keeps orbital status ring unclipped for active and waiti
     })
   })
   assert.ok(
+    mascot.querySelector('.sidebar-mascot-status.agent-status-ring.is-waiting .agent-status-ring-arcs'),
+    'renders waiting dual-arc ring inside table title cell',
+  )
+  assert.equal(
     mascot.querySelector('.sidebar-mascot-status.agent-status-ring.is-waiting .agent-status-ring-ripple'),
-    'renders waiting ripple ring inside table title cell',
+    null,
+    'does not render waiting ripple ring',
   )
 
   const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
