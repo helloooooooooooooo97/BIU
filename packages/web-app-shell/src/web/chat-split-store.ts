@@ -1,0 +1,333 @@
+import { createStore, type StoreApi } from 'zustand/vanilla'
+import { readStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
+import {
+  ROOT_LEAF_ID,
+  closeLeafInTree,
+  computeSplitLayout,
+  createSingleLeaf,
+  findLeaf,
+  isSplitTree,
+  listLeaves,
+  normalizeSplitTree,
+  sameSplitTree,
+  setSplitRatio as applySplitRatio,
+  splitLeaf,
+  updateLeaf,
+  type PaneDropZone,
+  type SplitDirection,
+  type SplitEdge,
+  type SplitNode,
+} from './workbench-split-tree.ts'
+
+export const CHAT_AGENT_DRAG_MIME = 'application/x-biu-agent-id'
+export const CHAT_AGENT_DRAG_PREFIX = 'biu-agent:'
+const CHAT_SPLIT_STORAGE_KEY = 'biu.chat.splitTree.v1'
+
+export type ChatSplitDropTarget = {
+  leafId: string
+  zone: PaneDropZone
+}
+
+export interface ChatSplitState {
+  splitTree: SplitNode
+  focusedLeafId: string
+  draggingAgentId: string | null
+  dropTarget: ChatSplitDropTarget | null
+
+  syncPrimaryAgent: (agentId: string | null) => void
+  focusLeaf: (leafId: string) => void
+  setDraggingAgentId: (agentId: string | null) => void
+  setDropTarget: (target: ChatSplitDropTarget | null) => void
+  clearDrag: () => void
+
+  splitLeafWithAgent: (
+    leafId: string,
+    placement: SplitDirection | SplitEdge,
+    agentId: string,
+  ) => SplitNode | null
+  splitLeafDuplicate: (
+    leafId: string,
+    direction: SplitDirection,
+    fallbackAgentId?: string | null,
+  ) => SplitNode | null
+  setLeafAgent: (leafId: string, agentId: string) => SplitNode | null
+  dropAgentOnLeaf: (
+    agentId: string,
+    leafId: string,
+    zone: PaneDropZone,
+  ) => { kind: 'navigate'; agentId: string } | { kind: 'updated'; tree: SplitNode } | null
+  closeLeaf: (leafId: string) => SplitNode | null
+  collapseAll: () => SplitNode
+  setSplitRatio: (branchId: string, ratio: number) => SplitNode | null
+  reset: () => void
+}
+
+export type ChatSplitStore = StoreApi<ChatSplitState>
+
+function normalizeEdge(placement: SplitDirection | SplitEdge): SplitEdge {
+  if (placement === 'row') return 'right'
+  if (placement === 'column') return 'bottom'
+  return placement
+}
+
+function readStoredChatSplitTree(): SplitNode {
+  try {
+    const raw = readStorageString(CHAT_SPLIT_STORAGE_KEY)
+    if (!raw) return createSingleLeaf([], '', ROOT_LEAF_ID)
+    const parsed = JSON.parse(raw) as unknown
+    const normalized = normalizeSplitTree(parsed, [], '')
+    if (!isSplitTree(normalized)) return createSingleLeaf([], '', ROOT_LEAF_ID)
+    return normalized
+  } catch {
+    return createSingleLeaf([], '', ROOT_LEAF_ID)
+  }
+}
+
+function writeStoredChatSplitTree(tree: SplitNode): void {
+  try {
+    writeStorageStringDeferred(CHAT_SPLIT_STORAGE_KEY, JSON.stringify(tree))
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/**
+ * 写入侧栏代理拖拽载荷（同时写入自定义 MIME 与带前缀的 text/plain，兼容浏览器与 jsdom）。
+ */
+export function setAgentDragPayload(dt: DataTransfer | null | undefined, agentId: string): void {
+  if (!dt || !agentId) return
+  try {
+    dt.effectAllowed = 'copyMove'
+    dt.setData(CHAT_AGENT_DRAG_MIME, agentId)
+    dt.setData('text/plain', `${CHAT_AGENT_DRAG_PREFIX}${agentId}`)
+  } catch {
+    /* ignore restricted dataTransfer */
+  }
+}
+
+export function hasAgentDragPayload(
+  store: ChatSplitStore,
+  event: { dataTransfer?: DataTransfer | null },
+): boolean {
+  if (store.getState().draggingAgentId) return true
+  const types = event.dataTransfer?.types
+  if (!types) return false
+  for (let i = 0; i < types.length; i += 1) {
+    if (types[i] === CHAT_AGENT_DRAG_MIME) return true
+  }
+  return false
+}
+
+export function extractDragAgentId(
+  store: ChatSplitStore,
+  event: { dataTransfer?: DataTransfer | null },
+): string {
+  const fromStore = store.getState().draggingAgentId
+  if (fromStore) return fromStore
+  const dt = event.dataTransfer
+  if (!dt) return ''
+  try {
+    const custom = dt.getData(CHAT_AGENT_DRAG_MIME).trim()
+    if (custom) return custom
+    const plain = dt.getData('text/plain').trim()
+    if (plain.startsWith(CHAT_AGENT_DRAG_PREFIX)) {
+      return plain.slice(CHAT_AGENT_DRAG_PREFIX.length).trim()
+    }
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
+export function paintLiveChatSplitLayout(stage: HTMLElement | null, tree: SplitNode): void {
+  if (!stage) return
+  const layout = computeSplitLayout(tree)
+  for (const { leaf, rect } of layout.leaves) {
+    const leafEl = stage.querySelector<HTMLElement>(`:scope > .inspector-split-leaf[data-leaf-id="${leaf.id}"]`)
+    if (!leafEl) continue
+    leafEl.style.left = `${(rect.left * 100).toFixed(4)}%`
+    leafEl.style.top = `${(rect.top * 100).toFixed(4)}%`
+    leafEl.style.width = `${(rect.width * 100).toFixed(4)}%`
+    leafEl.style.height = `${(rect.height * 100).toFixed(4)}%`
+  }
+  for (const divider of layout.dividers) {
+    const sashEl = stage.querySelector<HTMLElement>(`:scope > .inspector-split-sash[data-split-id="${divider.branchId}"]`)
+    if (!sashEl) continue
+    if (divider.direction === 'row') {
+      sashEl.style.left = `${(divider.position * 100).toFixed(4)}%`
+      sashEl.style.top = `${(divider.branchRect.top * 100).toFixed(4)}%`
+      sashEl.style.height = `${(divider.branchRect.height * 100).toFixed(4)}%`
+    } else {
+      sashEl.style.top = `${(divider.position * 100).toFixed(4)}%`
+      sashEl.style.left = `${(divider.branchRect.left * 100).toFixed(4)}%`
+      sashEl.style.width = `${(divider.branchRect.width * 100).toFixed(4)}%`
+    }
+  }
+}
+
+export function createChatSplitStore(initialTree?: SplitNode): ChatSplitStore {
+  const startTree = initialTree ?? createSingleLeaf([], '', ROOT_LEAF_ID)
+  return createStore<ChatSplitState>((set, get) => {
+    const commit = (nextTree: SplitNode, nextFocusId?: string) => {
+      const state = get()
+      const resolvedFocus =
+        (nextFocusId && findLeaf(nextTree, nextFocusId)?.id) ||
+        findLeaf(nextTree, state.focusedLeafId)?.id ||
+        listLeaves(nextTree)[0]?.id ||
+        ROOT_LEAF_ID
+      if (sameSplitTree(state.splitTree, nextTree) && state.focusedLeafId === resolvedFocus) {
+        return state.splitTree
+      }
+      writeStoredChatSplitTree(nextTree)
+      set({ splitTree: nextTree, focusedLeafId: resolvedFocus })
+      return nextTree
+    }
+
+    return {
+      splitTree: startTree,
+      focusedLeafId: findLeaf(startTree, ROOT_LEAF_ID)?.id ?? listLeaves(startTree)[0]?.id ?? ROOT_LEAF_ID,
+      draggingAgentId: null,
+      dropTarget: null,
+
+      syncPrimaryAgent(agentId) {
+        const clean = agentId?.trim() || ''
+        const state = get()
+        const rootLeaf = findLeaf(state.splitTree, ROOT_LEAF_ID)
+        if (!rootLeaf) return
+        if (rootLeaf.activeTab === clean && (clean ? rootLeaf.opened[0] === clean && rootLeaf.opened.length === 1 : rootLeaf.opened.length === 0)) {
+          return
+        }
+        const nextTree = updateLeaf(state.splitTree, ROOT_LEAF_ID, (leaf) => ({
+          ...leaf,
+          opened: clean ? [clean] : [],
+          activeTab: clean,
+        }))
+        if (!sameSplitTree(state.splitTree, nextTree)) {
+          set({ splitTree: nextTree })
+        }
+      },
+
+      focusLeaf(leafId) {
+        const state = get()
+        if (state.focusedLeafId === leafId) return
+        if (!findLeaf(state.splitTree, leafId)) return
+        set({ focusedLeafId: leafId })
+      },
+
+      setDraggingAgentId(agentId) {
+        const next = agentId?.trim() || null
+        if (get().draggingAgentId === next) return
+        set({ draggingAgentId: next, ...(next ? {} : { dropTarget: null }) })
+      },
+
+      setDropTarget(target) {
+        const cur = get().dropTarget
+        if (cur?.leafId === target?.leafId && cur?.zone === target?.zone) return
+        set({ dropTarget: target })
+      },
+
+      clearDrag() {
+        const state = get()
+        if (!state.draggingAgentId && !state.dropTarget) return
+        set({ draggingAgentId: null, dropTarget: null })
+      },
+
+      splitLeafWithAgent(leafId, placement, agentId) {
+        const clean = agentId.trim()
+        if (!clean) return null
+        const state = get()
+        const target = findLeaf(state.splitTree, leafId)
+        if (!target) return null
+        const edge = normalizeEdge(placement)
+        const direction: SplitDirection = edge === 'left' || edge === 'right' ? 'row' : 'column'
+        const place: 'before' | 'after' = edge === 'left' || edge === 'top' ? 'before' : 'after'
+        const res = splitLeaf(state.splitTree, leafId, direction, clean, place)
+        set({ draggingAgentId: null, dropTarget: null })
+        return commit(res.tree, res.newLeafId)
+      },
+
+      splitLeafDuplicate(leafId, direction, fallbackAgentId) {
+        const state = get()
+        const target = findLeaf(state.splitTree, leafId)
+        if (!target) return null
+        const agentId = target.activeTab || fallbackAgentId?.trim() || ''
+        if (!agentId) return null
+        const res = splitLeaf(state.splitTree, leafId, direction, agentId, 'after')
+        return commit(res.tree, res.newLeafId)
+      },
+
+      setLeafAgent(leafId, agentId) {
+        const clean = agentId.trim()
+        if (!clean) return null
+        const state = get()
+        if (!findLeaf(state.splitTree, leafId)) return null
+        const nextTree = updateLeaf(state.splitTree, leafId, (leaf) => ({
+          ...leaf,
+          opened: [clean],
+          activeTab: clean,
+        }))
+        set({ draggingAgentId: null, dropTarget: null })
+        return commit(nextTree, leafId)
+      },
+
+      dropAgentOnLeaf(agentId, leafId, zone) {
+        const clean = agentId.trim()
+        if (!clean) return null
+        set({ draggingAgentId: null, dropTarget: null })
+        const state = get()
+        if (!findLeaf(state.splitTree, leafId)) return null
+        if (zone === 'center') {
+          if (leafId === ROOT_LEAF_ID) {
+            return { kind: 'navigate', agentId: clean }
+          }
+          const tree = get().setLeafAgent(leafId, clean)
+          return tree ? { kind: 'updated', tree } : null
+        }
+        const tree = get().splitLeafWithAgent(leafId, zone, clean)
+        return tree ? { kind: 'updated', tree } : null
+      },
+
+      closeLeaf(leafId) {
+        const state = get()
+        if (!isSplitTree(state.splitTree)) return null
+        const leaves = listLeaves(state.splitTree)
+        if (leaves.length <= 1) return null
+        if (leafId === ROOT_LEAF_ID) {
+          return get().collapseAll()
+        }
+        const res = closeLeafInTree(state.splitTree, leafId)
+        if (!res) return null
+        const nextFocus = state.focusedLeafId === leafId ? res.fallbackLeafId : state.focusedLeafId
+        return commit(res.tree, nextFocus)
+      },
+
+      collapseAll() {
+        const state = get()
+        const rootLeaf = findLeaf(state.splitTree, ROOT_LEAF_ID) ?? listLeaves(state.splitTree)[0]
+        const keepAgent = rootLeaf?.activeTab || ''
+        const next = createSingleLeaf(keepAgent ? [keepAgent] : [], keepAgent, ROOT_LEAF_ID)
+        return commit(next, ROOT_LEAF_ID)
+      },
+
+      setSplitRatio(branchId, ratio) {
+        const state = get()
+        const next = applySplitRatio(state.splitTree, branchId, ratio)
+        if (sameSplitTree(state.splitTree, next)) return null
+        return commit(next, state.focusedLeafId)
+      },
+
+      reset() {
+        const fresh = createSingleLeaf([], '', ROOT_LEAF_ID)
+        writeStoredChatSplitTree(fresh)
+        set({
+          splitTree: fresh,
+          focusedLeafId: ROOT_LEAF_ID,
+          draggingAgentId: null,
+          dropTarget: null,
+        })
+      },
+    }
+  })
+}
+
+export const chatSplitStore: ChatSplitStore = createChatSplitStore(readStoredChatSplitTree())

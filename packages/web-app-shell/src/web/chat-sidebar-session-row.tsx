@@ -37,8 +37,9 @@ import {
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
 export type SessionRowMainProps = {
-  readonly draggable: false
-  readonly onDragStart: (event: DragEvent<HTMLElement>) => void
+  readonly draggable: boolean
+  readonly onDragStart: (event: DragEvent<HTMLElement>, agentId?: string) => void
+  readonly onDragEnd?: () => void
   readonly className: string
   readonly 'data-dock-tip-at': 'e'
 }
@@ -608,7 +609,8 @@ export const SessionRow = memo(function SessionRow({
   ) : hasSpawnFold ? (
     <div
       draggable={rowMainProps.draggable}
-      onDragStart={rowMainProps.onDragStart}
+      onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
+      onDragEnd={rowMainProps.onDragEnd}
       className={rowMainProps.className}
       data-dock-tip={displayTitle}
       data-dock-tip-at={rowMainProps['data-dock-tip-at']}
@@ -635,7 +637,13 @@ export const SessionRow = memo(function SessionRow({
       )}
     </div>
   ) : onOpen ? (
-    <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={handleMainOpenClick}>
+    <button
+      type="button"
+      {...rowMainProps}
+      onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
+      data-dock-tip={displayTitle}
+      onClick={handleMainOpenClick}
+    >
       {leadingGlyph}
       {label}
       {timeNode}
@@ -644,6 +652,7 @@ export const SessionRow = memo(function SessionRow({
     <Link
       to={sessionAppPath(item.id)}
       {...rowMainProps}
+      onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
       onClick={handleMainLinkClick}
       data-dock-tip={displayTitle}
     >

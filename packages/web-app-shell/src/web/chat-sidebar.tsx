@@ -60,6 +60,7 @@ import {
   PlusIcon,
 } from '@heroicons/react/16/solid'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
+import { chatSplitStore, setAgentDragPayload } from './chat-split-store.ts'
 import {
   consumeLegacyNavPinnedAgentIds,
   filterSessionsByPrefs,
@@ -124,10 +125,20 @@ function NonIdleFilterGlyph({ className = 'size-3.5 shrink-0' }: { className?: s
   )
 }
 
-/** 弹层里的会话行改成按钮（点了要关弹层），页面里的行仍是真链接。 */
+/** 支持从左侧栏直接拖拽代理到主聊天区做递归分栏打开。 */
 const sessionRowMainProps = {
-  draggable: false,
-  onDragStart: (event: DragEvent<HTMLElement>) => event.preventDefault(),
+  draggable: true,
+  onDragStart: (event: DragEvent<HTMLElement>, agentId?: string) => {
+    if (!agentId) {
+      event.preventDefault()
+      return
+    }
+    chatSplitStore.getState().setDraggingAgentId(agentId)
+    setAgentDragPayload(event.dataTransfer, agentId)
+  },
+  onDragEnd: () => {
+    chatSplitStore.getState().clearDrag()
+  },
   className: sessionRowMainClass,
   'data-dock-tip-at': 'e',
 } as const
