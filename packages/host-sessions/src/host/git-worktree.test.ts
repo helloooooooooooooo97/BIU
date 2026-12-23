@@ -574,6 +574,34 @@ test('PERF-03: batch fast mode skips Wave 3/4 (cherry + commit-tree) while singl
   assert.equal(deepInfo?.worktreeStatus, 'merged')
   assert.equal(deepInfo?.targetBranch, 'main')
   assert.ok(getGitWorktreeStats().commitTreeCount >= 1, 'deep mode runs squash virtual commit check')
+
+  // Non-blocking batch probe defaults to deep mode so squash-merged PRs resolve to `merged`
+  // asynchronously without stalling the initial response
+  clearGitWorktreeCache()
+  let bgNotified = 0
+  const nbCold = (
+    await resolveGitWorktreeInfoBatch([wtSquash], {
+      nonBlocking: true,
+      onBackgroundUpdated: () => {
+        bgNotified += 1
+      },
+    })
+  ).get(wtSquash)
+  assert.equal(nbCold?.worktreeStatus, undefined)
+  assert.equal(getGitWorktreeStats().gitExecCount, 0)
+
+  let nbResolved = nbCold
+  for (let i = 0; i < 200; i += 1) {
+    await new Promise((r) => setTimeout(r, 50))
+    const hit = (await resolveGitWorktreeInfoBatch([wtSquash], { nonBlocking: true })).get(wtSquash)
+    if (hit?.worktreeStatus !== undefined) {
+      nbResolved = hit
+      if (hit.worktreeStatus === 'merged' && bgNotified > 0) break
+    }
+  }
+  assert.equal(nbResolved?.worktreeStatus, 'merged', 'nonBlocking batch probe must detect squash-merged PRs as merged')
+  assert.equal(nbResolved?.targetBranch, 'main')
+  assert.ok(bgNotified >= 1)
 }, 60_000)
 
 test('PERF-03: nonBlocking cold miss returns pure-fs info with 0 git forks and populates delivery status in background; BIU_GIT_WORKTREE_SWR=0 rolls back to blocking', async () => {

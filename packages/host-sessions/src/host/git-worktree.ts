@@ -1216,9 +1216,9 @@ export async function resolveGitWorktreeInfo(
       }
       if (!inflight.has(key) && (fsProbe.resolvedPath === key || !inflight.has(fsProbe.resolvedPath))) {
         const job = startWorktreeProbe(key, ttlMs, staleTtlMs, staleCandidate, mode, false, fsProbe)
-        notifyOnCompletion(job, fsProbe.info)
+        notifyOnCompletion(job, staleCandidate ?? fsProbe.info)
       }
-      return { ...fsProbe.info }
+      return staleCandidate ? { ...staleCandidate } : { ...fsProbe.info }
     }
   } else {
     staleCandidate = infoCache.get(key)?.value ?? null
@@ -1289,7 +1289,9 @@ export async function resolveGitWorktreeInfoBatch(
   const unique = [...new Set(paths.map((p) => String(p ?? '').trim()).filter(Boolean))]
   const batchOpts: ResolveGitWorktreeOptions = {
     ...opts,
-    mode: opts?.mode ?? 'fast',
+    // Non-blocking background probes never stall HTTP, so default them to `deep`
+    // so squash-merged / cherry-picked PR branches accurately resolve to `merged`.
+    mode: opts?.mode ?? (opts?.nonBlocking ? 'deep' : 'fast'),
   }
   const entries = await Promise.all(
     unique.map(async (p) => [p, await resolveGitWorktreeInfo(p, batchOpts)] as const),

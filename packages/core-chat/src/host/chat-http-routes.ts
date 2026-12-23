@@ -1082,6 +1082,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
             // For multi-worktree workspaces (>2 paths), never block GET /api/agents on cold
             // git subprocesses: return pure-FS grouping immediately (<2ms) and push live
             // delivery badges via debounced WS broadcast once background probes settle.
+            // Always probe in `deep` mode so squash-merged / cherry-picked PR worktrees
+            // accurately report `merged` instead of staying stuck on `unmerged`.
+            mode: 'deep',
             nonBlocking: uniqueProjectPaths.length > 2,
             onBackgroundUpdated: () => scheduleWorktreeStatusBroadcast(workspaceId),
           })
@@ -1230,7 +1233,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const agentState = readAgentStateSnapshot(ctx, delta.meta.id, { config: delta.meta.config })
       const project =
         delta.meta.project && getRuntimePolicy().allowHostPathBinding
-          ? await enrichSessionProject(delta.meta.project, { mode: 'fast', nonBlocking: true })
+          ? await enrichSessionProject(delta.meta.project, { mode: 'deep', nonBlocking: true })
           : delta.meta.project
       route.send(200, {
         id: delta.meta.id,

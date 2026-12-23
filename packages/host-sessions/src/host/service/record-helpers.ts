@@ -359,6 +359,6 @@ export async function resolveHostProject(input: string): Promise<SessionProject>
   const info = await stat(real)
   if (!info.isDirectory()) throw new Error(`project path is not a directory: ${real}`)
   const base: SessionProject = { name: basename(real) || real, path: real, boundAt: Date.now() }
-  const gitInfo = await resolveGitWorktreeInfo(real, { mode: 'fast', nonBlocking: true }).catch(() => null)
+  const gitInfo = await resolveGitWorktreeInfo(real, { mode: 'deep', nonBlocking: true }).catch(() => null)
   return applyGitWorktreeInfo(base, gitInfo)
 }
