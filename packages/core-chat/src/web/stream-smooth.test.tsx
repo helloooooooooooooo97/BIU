@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 import { MarkdownBody } from './markdown.tsx'
@@ -6,8 +8,10 @@ import {
   computeAdaptiveStreamStep,
   reconcileLiveMarkdownDom,
   snapStreamBoundary,
+  STREAM_FRAME_INTERVAL_MS,
   STREAM_TOKEN_CLASS,
   StreamingPlainText,
+  useSmoothedStreamText,
 } from './stream-smooth.tsx'
 
 afterEach(() => {
@@ -111,6 +115,96 @@ describe('stream-smooth', () => {
     } finally {
       globalThis.requestAnimationFrame = origRaf
       globalThis.cancelAnimationFrame = origCancel
+    }
+  })
+
+  it('uses pure opacity fade without Gaussian blur filters in chat-thread.css', () => {
+    const css = readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+    const keyframes = css.match(/@keyframes\s+chat-stream-fade-in\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(keyframes).toContain('opacity: 0')
+    expect(keyframes).toContain('opacity: 1')
+    expect(keyframes).not.toContain('filter:')
+    expect(keyframes).not.toContain('blur(')
+  })
+
+  it('throttles useSmoothedStreamText rAF commits to ~30Hz (33ms) and pauses while document.hidden', () => {
+    const queued: Array<{ id: number; cb: FrameRequestCallback }> = []
+    let nextId = 1
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    const origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden')
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++
+      queued.push({ id, cb })
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      const idx = queued.findIndex((item) => item.id === id)
+      if (idx >= 0) queued.splice(idx, 1)
+    }) as typeof cancelAnimationFrame
+
+    const commits: string[] = []
+    function Probe({ text, streaming }: { text: string; streaming: boolean }) {
+      const value = useSmoothedStreamText(text, streaming)
+      commits.push(value)
+      return <div data-testid="probe">{value}</div>
+    }
+
+    try {
+      const longTail = ' '.repeat(1) + 'a'.repeat(180)
+      const { getByTestId, rerender } = render(<Probe text="start" streaming />)
+      rerender(<Probe text={`start${longTail}`} streaming />)
+      commits.length = 0
+
+      // Frame 1 at t=100: commits immediately
+      act(() => {
+        queued.shift()?.cb(100)
+      })
+      const afterFrame1 = getByTestId('probe').textContent ?? ''
+      expect(afterFrame1.length).toBeGreaterThan('start'.length)
+      expect(commits.length).toBe(1)
+
+      // Frame 2 at t=116 (16ms < 33ms): throttled, zero React state commit
+      act(() => {
+        queued.shift()?.cb(116)
+      })
+      expect(getByTestId('probe').textContent).toBe(afterFrame1)
+      expect(commits.length).toBe(1)
+
+      // Frame 3 at t=100 + STREAM_FRAME_INTERVAL_MS: commits next chunk
+      act(() => {
+        queued.shift()?.cb(100 + STREAM_FRAME_INTERVAL_MS)
+      })
+      const afterFrame3 = getByTestId('probe').textContent ?? ''
+      expect(afterFrame3.length).toBeGreaterThan(afterFrame1.length)
+      expect(commits.length).toBe(2)
+
+      // Hide document: rAF cancels and does not advance while hidden
+      hidden = true
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(queued.length).toBe(0)
+      rerender(<Probe text={`start${longTail}more`} streaming />)
+      expect(queued.length).toBe(0)
+
+      // Reveal document: resumes rAF loop cleanly
+      hidden = false
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(queued.length).toBe(1)
+      act(() => {
+        queued.shift()?.cb(300)
+      })
+      expect((getByTestId('probe').textContent ?? '').length).toBeGreaterThan(afterFrame3.length)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+      if (origHiddenDesc) Object.defineProperty(document, 'hidden', origHiddenDesc)
+      else delete (document as unknown as Record<string, unknown>).hidden
     }
   })
 })

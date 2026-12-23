@@ -119,7 +119,7 @@ export function ChatLiveMetrics(props: { useSessionView: ReturnType<typeof bindS
   )
 }
 
-export const ChatLiveHud = memo(function ChatLiveHud(props: SlotProps) {
+const ChatLiveHudBody = memo(function ChatLiveHudBody(props: SlotProps) {
   const sessionSource =
     (props.sessionView as SessionViewService | undefined) ??
     (props.useSessionView as ReturnType<typeof bindSessionView> | undefined)
@@ -154,4 +154,13 @@ export const ChatLiveHud = memo(function ChatLiveHud(props: SlotProps) {
       </div>
     </div>
   )
+})
+
+/**
+ * Hidden by default (`.chat-live-hud` is permanently `display: none` in dock CSS).
+ * Returns `null` before subscribing or rendering Markdown unless explicitly mounted with `visible`.
+ */
+export const ChatLiveHud = memo(function ChatLiveHud(props: SlotProps & { visible?: boolean }) {
+  if (!props.visible) return null
+  return <ChatLiveHudBody {...props} />
 })

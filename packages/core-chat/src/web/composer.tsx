@@ -120,12 +120,11 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const sessionSource = sessionView ?? useSessionView
   const inbox = useSessionViewValue(sessionSource, (state) => state.inbox)
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const agentStatuses = useSyncExternalStore(
+  const pending = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
   )
-  const pending = Boolean(agentId && isAgentStateActive(agentStatuses.get(agentId)?.state))
   const activeSession = useSessionViewValue(
     sessionSource,
     (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
@@ -191,26 +190,35 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [releasingTakeover, setReleasingTakeover] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
   const { pending, inbox, agentId, goal } = target
-  const agentStatuses = useSyncExternalStore(
+  const terminalBinding = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => {
+      const snap = agentId ? getAgentStatusesSnapshot().get(agentId) : undefined
+      return snap?.engine.kind === 'terminal-cli' && snap.engine.terminal?.terminalSessionId
+        ? snap.engine.terminal
+        : null
+    },
+    () => null,
   )
-  const agentSnap = agentId ? agentStatuses.get(agentId) ?? null : null
-  const terminalBinding =
-    agentSnap?.engine.kind === 'terminal-cli' && agentSnap.engine.terminal?.terminalSessionId
-      ? agentSnap.engine.terminal
-      : null
-  const terminalTakeover = terminalBinding && agentId
-    ? {
-        agentId,
-        paneId: `terminal::${terminalBinding.terminalSessionId}`,
-        sessionId: terminalBinding.terminalSessionId,
-        cliId: terminalBinding.cliId,
-        cliLabel: terminalCliDisplayLabel(terminalBinding.cliId),
-      }
-    : null
-  const takeoverAgentRunning = Boolean(pending || isAgentStateActive(agentSnap?.state))
+  const agentActive = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => Boolean(agentId && isAgentStateActive(getAgentStatusesSnapshot().get(agentId)?.state)),
+    () => false,
+  )
+  const terminalTakeover = useMemo(
+    () =>
+      terminalBinding && agentId
+        ? {
+            agentId,
+            paneId: `terminal::${terminalBinding.terminalSessionId}`,
+            sessionId: terminalBinding.terminalSessionId,
+            cliId: terminalBinding.cliId,
+            cliLabel: terminalCliDisplayLabel(terminalBinding.cliId),
+          }
+        : null,
+    [agentId, terminalBinding],
+  )
+  const takeoverAgentRunning = Boolean(pending || agentActive)
 
   useEffect(() => {
     if (!terminalTakeover) {

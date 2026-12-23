@@ -253,11 +253,14 @@ describe('SidebarMascot and GrokBotAvatar zero-RAF discipline', () => {
 })
 
 describe('agent-status-ring CSS safeguards', () => {
-  it('defines reduced-motion overrides, GPU compositor hints, and removes breathe/ripple/pulse animations', () => {
+  it('defines reduced-motion and page-hidden pauses, avoids permanent GPU layer promotion, and uses stepped default spin', () => {
     const ringCss = readFileSync(resolve(import.meta.dirname, './agent-status-ring.css'), 'utf8')
     expect(ringCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+    expect(ringCss).toContain('agent-status-ring-spin 1.15s steps(12, end) infinite')
     expect(ringCss).toContain('agent-status-ring-spin 1.15s linear infinite')
-    expect(ringCss).toContain('will-change: transform')
+    expect(ringCss).toContain('animation-play-state: paused')
+    expect(ringCss).not.toContain('will-change: transform')
+    expect(ringCss).not.toContain('backface-visibility: hidden')
     expect(ringCss).toContain('contain: strict')
     expect(ringCss).toContain('agent-status-ring-sweep 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards')
     expect(ringCss).not.toContain('agent-status-ring-breathe')

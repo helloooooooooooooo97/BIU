@@ -190,16 +190,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   } | null>(null)
   const [engineSwitchBusy, setEngineSwitchBusy] = useState(false)
   const engineSwitchInFlightRef = useRef(false)
-  const agentStatuses = useSyncExternalStore(
+  const trimmedAgentId = agentId?.trim() || ''
+  const activeTerminalBinding = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => {
+      if (!trimmedAgentId) return null
+      const snap = getAgentStatusesSnapshot().get(trimmedAgentId)
+      return snap?.engine.kind === 'terminal-cli' ? snap.engine.terminal ?? null : null
+    },
+    () => null,
   )
-  const activeTerminalBinding = agentId?.trim()
-    ? (agentStatuses.get(agentId.trim())?.engine.kind === 'terminal-cli'
-        ? agentStatuses.get(agentId.trim())!.engine.terminal ?? null
-        : null)
-    : null
   const isAcp = Boolean(activeAcp?.command)
   const showLocalCli = Boolean((acpSupported || isAcp) && acpPresets.length > 0 && onSelectAcp)
   const acpAvailableModels = acpModels?.availableModels ?? []

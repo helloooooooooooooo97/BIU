@@ -8,6 +8,7 @@ import { callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type {
   AcpPresetAuthStatus,
+  AgentEngineSpec,
   SessionAcpConfig,
   SessionRuntime,
   SwitchEngineRequest,
@@ -672,6 +673,48 @@ export function resolveAcpTriggerPreview(acp: SessionAcpConfig | null | undefine
   return fullLabel.replace(/\s+CLI$/i, '') || fullLabel
 }
 
+function sameEngineSpec(a: AgentEngineSpec | null, b: AgentEngineSpec | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind) return false
+  if (a.kind === 'acp' && b.kind === 'acp') {
+    const aa = a.acp
+    const ba = b.acp
+    if (aa === ba) return true
+    if (!aa || !ba) return false
+    if (
+      (aa.preset ?? '') !== (ba.preset ?? '') ||
+      aa.command !== ba.command ||
+      (aa.model ?? '') !== (ba.model ?? '')
+    ) {
+      return false
+    }
+    const aArgs = aa.args ?? []
+    const bArgs = ba.args ?? []
+    if (aArgs.length !== bArgs.length) return false
+    for (let i = 0; i < aArgs.length; i += 1) {
+      if (aArgs[i] !== bArgs[i]) return false
+    }
+    const aOpts = aa.configOptions
+    const bOpts = ba.configOptions
+    const aKeys = aOpts ? Object.keys(aOpts) : []
+    const bKeys = bOpts ? Object.keys(bOpts) : []
+    if (aKeys.length !== bKeys.length) return false
+    for (let i = 0; i < aKeys.length; i += 1) {
+      const k = aKeys[i]!
+      if (aOpts![k] !== bOpts?.[k]) return false
+    }
+    return true
+  }
+  if (a.kind === 'terminal-cli' && b.kind === 'terminal-cli') {
+    return (
+      a.terminal?.cliId === b.terminal?.cliId &&
+      a.terminal?.terminalSessionId === b.terminal?.terminalSessionId &&
+      a.terminal?.fallbackKind === b.terminal?.fallbackKind
+    )
+  }
+  return true
+}
+
 export function useComposerAcp(opts: {
   agentId: string | null
   activeSession: SessionListItem | null
@@ -701,12 +744,17 @@ export function useComposerAcp(opts: {
   const latestAcpKeyRef = useRef('')
   const mutationSeqRef = useRef(0)
   const patchChainRef = useRef<Promise<void>>(Promise.resolve())
-  const agentStatuses = useSyncExternalStore(
+  const storeEngineRef = useRef<AgentEngineSpec | null>(null)
+  const storeEngine = useSyncExternalStore(
     subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
+    () => {
+      const next = agentId ? getAgentStatusesSnapshot().get(agentId)?.engine ?? null : null
+      if (sameEngineSpec(storeEngineRef.current, next)) return storeEngineRef.current
+      storeEngineRef.current = next
+      return next
+    },
+    () => null,
   )
-  const storeEngine = agentId ? agentStatuses.get(agentId)?.engine ?? null : null
 
   useEffect(() => {
     hydrateFromStorage()
