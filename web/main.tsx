@@ -328,6 +328,11 @@ function isShareHref(pathname = typeof window !== 'undefined' ? window.location.
   return Boolean(parseSharePath(pathname))
 }
 
+function isExportPrintHref(pathname = typeof window !== 'undefined' ? window.location.pathname : '/') {
+  const clean = (pathname.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/'
+  return clean === '/export-print'
+}
+
 function applyCachedPagePrefs() {
   if (typeof document === 'undefined') return
   let next = { ...DEFAULT_PAGE_PREFS }
@@ -401,11 +406,13 @@ if (!skipAutoBoot) {
     })
   }
   if (!isShareHref()) {
-    installGlobalWorkspaceTransport()
-    void syncWorkspaceEndpoint()
-    seedSnapshotFetch()
-    seedHomeSessionFetches()
-    seedChannelFetches()
+    if (!isExportPrintHref()) {
+      installGlobalWorkspaceTransport()
+      void syncWorkspaceEndpoint()
+      seedSnapshotFetch()
+      seedHomeSessionFetches()
+      seedChannelFetches()
+    }
   }
   registerProductionServiceWorker()
 }
@@ -438,6 +445,14 @@ export const webBoot = (async () => {
   if (isShareHref()) {
     const { mountShareApp } = await import('./share-mount.tsx')
     mountShareApp(el)
+    recordBootPerfMark('cold-boot-shell')
+    resolveShellReady()
+    recordBootPerfMark('cold-boot')
+    return
+  }
+  if (isExportPrintHref()) {
+    const { mountExportPrintApp } = await import('./export-print-mount.tsx')
+    mountExportPrintApp(el)
     recordBootPerfMark('cold-boot-shell')
     resolveShellReady()
     recordBootPerfMark('cold-boot')

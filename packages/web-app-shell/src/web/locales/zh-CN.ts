@@ -599,6 +599,7 @@ export const zhCN: Record<string, string> = {
   'shell.pipeline': '流水线拓扑',
   'shell.config': '配置',
   'shell.share': '分享',
+  'shell.importBiu': '导入 .biu',
   'shell.more': '更多',
   'shell.collapseChat': '关闭聊天',
   'shell.searchPlaceholder': '搜索',

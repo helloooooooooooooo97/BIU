@@ -1,8 +1,9 @@
-import { createElement, useCallback, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { createElement, useCallback, useSyncExternalStore, type ComponentType, type ReactNode, type RefObject } from 'react'
 import { Service, type Context } from 'cordis'
 import { apiFetch } from '@biu/web-client/api-client'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import type { CollectionActionInfo, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
+import type { BiuImportResponse } from '@biu/types/archive'
 import { useCordisService } from '@biu/web-slots'
 
 /**
@@ -56,6 +57,17 @@ export interface ShellShareButtonProps {
   hideTrigger?: boolean
 }
 
+export interface ShellBiuImportTriggerProps {
+  targetCollection?: '/pages' | '/agents'
+  variant?: 'toolbar' | 'sidebar'
+  className?: string
+  testId?: string
+  hideTrigger?: boolean
+  triggerRef?: RefObject<(() => void) | null>
+  onImported?: (result: BiuImportResponse) => void
+  onError?: (message: string) => void
+}
+
 export interface ShellInspectorCatalogItem {
   id: string
   label: string
@@ -81,6 +93,7 @@ export interface ShellDataBridge {
   loadTags: (collectionPath?: string) => CollectionSchemaPack[]
   LayoutPrefsMenu: ComponentType<Record<string, unknown>>
   ShareButton: ComponentType<ShellShareButtonProps>
+  BiuImportTrigger: ComponentType<ShellBiuImportTriggerProps>
   InspectorHomeCatalog: ComponentType<ShellInspectorCatalogProps> | null
   getInspectorDbPath: (paneId?: string) => string | undefined
   isInspectorPaneAbandoned: (paneId: string) => boolean
@@ -123,6 +136,7 @@ registerWorkspaceCache('shell-data-bridge-profile', defaultResetWorkspaceProfile
 
 const EmptyComponent: ComponentType<Record<string, unknown>> = () => null
 const EmptyShareButton: ComponentType<ShellShareButtonProps> = () => null
+const EmptyBiuImportTrigger: ComponentType<ShellBiuImportTriggerProps> = () => null
 const DEFAULT_PAGE_PREFS: ShellPagePrefs = {}
 const EMPTY_TAGS: CollectionSchemaPack[] = []
 const EMPTY_PATHS: Record<string, string> = {}
@@ -139,6 +153,7 @@ function createDefaultBridge(): ShellDataBridge {
     loadTags: () => EMPTY_TAGS,
     LayoutPrefsMenu: EmptyComponent,
     ShareButton: EmptyShareButton,
+    BiuImportTrigger: EmptyBiuImportTrigger,
     InspectorHomeCatalog: null,
     getInspectorDbPath: () => undefined,
     isInspectorPaneAbandoned: () => false,
@@ -457,6 +472,10 @@ export function LayoutPrefsMenu(props: Record<string, unknown>) {
 export function ShareButton(props: ShellShareButtonProps) {
   const current = useSubscribedBridge()
   return createElement(current.ShareButton, props)
+}
+export function BiuImportTrigger(props: ShellBiuImportTriggerProps) {
+  const current = useSubscribedBridge()
+  return createElement(current.BiuImportTrigger, props)
 }
 export function InspectorHomeCatalog(props: ShellInspectorCatalogProps & { fallback?: ReactNode }) {
   const current = useSubscribedBridge()

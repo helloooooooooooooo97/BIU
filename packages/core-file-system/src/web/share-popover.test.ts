@@ -10,6 +10,7 @@ import { SHARE_ROLE_ENUM, accessLabel, roleActionLabel } from '../shared/authz-l
 import { ShareRoleDetail, ShareScopeDetail } from './share-chain-detail.tsx'
 import { ROLE_OPTIONS, ShareSelect, ShareToggle } from './share-controls.tsx'
 import { ShareButton, SharePanel, ShareRoleLabel, ShareScopeLabel } from './share-popover.tsx'
+import { BiuImportTrigger } from './biu-import-trigger.tsx'
 
 afterEach(() => {
   cleanup()
@@ -348,4 +349,107 @@ test('ShareButton passive view check omits includeStats while SharePanel public 
       true,
     )
   })
+})
+
+test('T1 & T8: SharePanel shows Export tab for /pages and /agents in local and cloud modes without localOnly bounce-back, hides it for /views, and switches format options', async () => {
+  mockShareApis()
+
+  // Local mode on /pages: shows 局域网分享 | 导出 and stays on 导出 when clicked
+  const pageLocal = render(
+    createElement(SharePanel, {
+      target: { kind: 'record', collection: '/pages', recordId: 'pg1', title: '测试页面' },
+      embedded: true,
+      localOnly: true,
+    }),
+  )
+  await waitFor(() => {
+    assert.ok(pageLocal.getByTestId('fsdb-share-public-tab'))
+    assert.ok(pageLocal.getByTestId('fsdb-share-export-tab'))
+  })
+  assert.equal(pageLocal.queryByTestId('fsdb-share-collaboration-tab'), null)
+  fireEvent.click(pageLocal.getByTestId('fsdb-share-export-tab'))
+  await waitFor(() => {
+    assert.ok(pageLocal.getByTestId('fsdb-share-export-panel'))
+  })
+  assert.equal(pageLocal.getByTestId('fsdb-share-export-tab').getAttribute('aria-selected'), 'true')
+
+  // Default format is .biu; switching to markdown shows textOnly checkbox; switching to json shows embedBase64
+  assert.equal(pageLocal.getByTestId('fsdb-export-format-biu').getAttribute('aria-checked'), 'true')
+  fireEvent.click(pageLocal.getByTestId('fsdb-export-format-markdown'))
+  assert.ok(pageLocal.getByTestId('fsdb-export-opt-text-only'))
+  fireEvent.click(pageLocal.getByTestId('fsdb-export-format-json'))
+  assert.ok(pageLocal.getByTestId('fsdb-export-opt-embed-base64'))
+  cleanup()
+
+  // Cloud mode on /agents: shows 公开分享 | 邀请协作 | 导出 and displays agent security notice + raw tool output option
+  mockShareApis()
+  const agentCloud = render(
+    createElement(SharePanel, {
+      target: { kind: 'record', collection: '/agents', recordId: 'ag1', title: '助手' },
+      embedded: true,
+      localOnly: false,
+      defaultTab: 'export',
+    }),
+  )
+  assert.ok(agentCloud.getByTestId('fsdb-share-public-tab'))
+  assert.ok(agentCloud.getByTestId('fsdb-share-collaboration-tab'))
+  assert.ok(agentCloud.getByTestId('fsdb-share-export-tab'))
+  assert.ok(agentCloud.getByTestId('fsdb-export-agent-security-note'))
+  assert.ok(agentCloud.getByTestId('fsdb-export-opt-raw-tools'))
+
+  // Electron printToPDF path
+  const printSpy = vi.fn(async () => ({ ok: true, filePath: '/tmp/助手.pdf' }))
+  window.biuExport = { available: true, printToPdf: printSpy }
+  fireEvent.click(agentCloud.getByTestId('fsdb-export-format-pdf'))
+  fireEvent.click(agentCloud.getByTestId('fsdb-export-submit'))
+  await waitFor(() => {
+    assert.equal(printSpy.mock.calls.length, 1)
+  })
+  const firstCall = (printSpy.mock.calls[0] as unknown as [{ urlPath: string; title: string }])[0]
+  assert.match(firstCall.urlPath, /^\/export-print\?collection=%2Fagents&id=ag1/)
+  delete window.biuExport
+  cleanup()
+
+  // /views target hides Export tab
+  mockShareApis()
+  const viewsPanel = render(
+    createElement(SharePanel, {
+      target: { kind: 'record', collection: '/views', recordId: 'pages::all', title: '全部页面' },
+      embedded: true,
+      localOnly: false,
+    }),
+  )
+  assert.equal(viewsPanel.queryByTestId('fsdb-share-export-tab'), null)
+  cleanup()
+
+  // BiuImportTrigger uploads selected .biu file and calls onImported
+  const onImported = vi.fn()
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        ok: true,
+        kind: 'page',
+        collection: '/pages',
+        recordId: 'pg_new_9',
+        title: '导入的文档',
+        importedAssets: 2,
+        warnings: [],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ),
+  )
+  const importView = render(
+    createElement(BiuImportTrigger, {
+      targetCollection: '/pages',
+      testId: 'test-import',
+      onImported,
+    }),
+  )
+  const input = importView.getByTestId('test-import-input') as HTMLInputElement
+  const file = new File([new Uint8Array([80, 75, 5, 6])], 'demo.biu', { type: 'application/zip' })
+  fireEvent.change(input, { target: { files: [file] } })
+  await waitFor(() => {
+    assert.equal(onImported.mock.calls.length, 1)
+  })
+  assert.equal((onImported.mock.calls[0]![0] as { recordId: string }).recordId, 'pg_new_9')
 })

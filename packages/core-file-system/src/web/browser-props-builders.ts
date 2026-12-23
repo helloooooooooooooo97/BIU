@@ -328,6 +328,14 @@ export function buildLockedListChromeNonRefProps(
     canCreate: s.canCreate,
     canAskNewPlugin: s.canAskNewPlugin,
     createRecord: s.mutations.createRecord,
+    onOpenImportedRecord: (col, recordId) => {
+      if (col === '/pages') {
+        props.onOpenRecord?.(recordId, s.activeViewId ?? undefined, '/pages')
+      } else if (typeof window !== 'undefined') {
+        window.history.pushState(null, '', `/agents/${encodeURIComponent(recordId)}`)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      }
+    },
     isDataOverview: s.isDataOverview,
     createTypeOpen: s.popovers.createTypeOpen,
     setCreateTypeOpen: s.popovers.setCreateTypeOpen,

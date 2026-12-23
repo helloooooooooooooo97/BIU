@@ -1,0 +1,328 @@
+@page {
+  size: A4;
+  margin: 16mm 14mm;
+}
+
+html.biu-export-print-page,
+html.biu-export-print-page body {
+  margin: 0;
+  padding: 0;
+  background: #ffffff;
+  color: #18181b;
+  color-scheme: only light;
+  overflow: visible !important;
+  height: auto !important;
+  min-height: 0 !important;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+.biu-print-root {
+  color-scheme: only light;
+  background: #ffffff;
+  color: #18181b;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+  box-sizing: border-box;
+}
+
+.biu-print-header {
+  border-bottom: 1px solid #e4e4e7;
+  padding-bottom: 14px;
+  margin-bottom: 20px;
+}
+
+.biu-print-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+
+.biu-print-emoji {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.biu-print-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #09090b;
+  word-break: break-word;
+}
+
+.biu-print-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: #52525b;
+}
+
+.biu-print-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f4f4f5;
+  color: #3f3f46;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.biu-print-cover {
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  border-radius: 8px;
+  margin: 0 0 18px;
+  display: block;
+}
+
+.biu-print-markdown {
+  color: #18181b;
+  word-break: break-word;
+}
+
+.biu-print-markdown h1,
+.biu-print-markdown h2,
+.biu-print-markdown h3,
+.biu-print-markdown h4 {
+  color: #09090b;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1.3em 0 0.55em;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.biu-print-markdown h1 { font-size: 20px; }
+.biu-print-markdown h2 { font-size: 17px; border-bottom: 1px solid #f4f4f5; padding-bottom: 4px; }
+.biu-print-markdown h3 { font-size: 15px; }
+
+.biu-print-markdown p {
+  margin: 0 0 0.8em;
+}
+
+.biu-print-markdown ul,
+.biu-print-markdown ol {
+  margin: 0 0 0.85em;
+  padding-left: 1.5em;
+}
+
+.biu-print-markdown li {
+  margin: 0.25em 0;
+}
+
+.biu-print-markdown blockquote {
+  margin: 0.8em 0;
+  padding: 4px 12px;
+  border-left: 3px solid #d4d4d8;
+  color: #52525b;
+  background: #fafafa;
+}
+
+.biu-print-markdown code {
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  background: #f4f4f5;
+  color: #18181b;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.biu-print-markdown pre {
+  margin: 0.9em 0;
+  padding: 10px 12px;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  overflow-x: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.biu-print-markdown pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.biu-print-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 13px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.biu-print-markdown th,
+.biu-print-markdown td {
+  border: 1px solid #d4d4d8;
+  padding: 6px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.biu-print-markdown th {
+  background: #f4f4f5;
+  font-weight: 600;
+  color: #09090b;
+}
+
+.biu-print-markdown img,
+.biu-print-markdown figure {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.biu-print-markdown a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
+/* Agent transcript styling */
+.biu-print-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.biu-print-msg {
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #ffffff;
+}
+
+.biu-print-msg.is-user {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.biu-print-msg-role {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #52525b;
+  margin: 0 0 6px;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.biu-print-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.biu-print-msg-images img {
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.biu-print-tool-card {
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  background: #fafafa;
+  padding: 8px 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.biu-print-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #27272a;
+  margin-bottom: 6px;
+}
+
+.biu-print-tool-status {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.biu-print-tool-status.is-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.biu-print-tool-status.is-err {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.biu-print-tool-pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  background: #f4f4f5;
+  border-radius: 4px;
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #27272a;
+}
+
+.biu-print-status {
+  padding: 40px 16px;
+  text-align: center;
+  color: #52525b;
+  font-size: 14px;
+}
+
+.biu-print-status.is-error {
+  color: #b91c1c;
+}
+
+@media print {
+  .app-side-bar,
+  .chat-view-header,
+  .fsdb-share-panel,
+  .tasks-toolbar,
+  .biu-print-no-print {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #app {
+    background: #ffffff !important;
+    color: #18181b !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  .biu-print-root {
+    max-width: none;
+    padding: 0;
+    margin: 0;
+  }
+}
