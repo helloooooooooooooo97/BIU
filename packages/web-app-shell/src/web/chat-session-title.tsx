@@ -38,6 +38,12 @@ import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
 import { getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
+import {
+  PinGlyph,
+  PinOffGlyph,
+  toggleAgentNavPinned,
+  useNavPinnedAgentIds,
+} from './sidebar-nav-pins.tsx'
 
 export async function requestModelSessionRename(
   agentId: string,
@@ -696,6 +702,8 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   const [menuOpen, setMenuOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [naming, setNaming] = useState(false)
+  const navPinnedIds = useNavPinnedAgentIds()
+  const isNavPinned = Boolean(agentId && navPinnedIds.includes(agentId))
 
   const handleAutoName = () => {
     if (!agentId || naming) return
@@ -785,6 +793,16 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                 >
                   <SparklesIcon className="size-3.5" aria-hidden />
                   <span>{t('sessionTitle.nameAria')}</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-nav-pin"
+                  onSelect={() => {
+                    if (agentId) toggleAgentNavPinned(agentId)
+                  }}
+                >
+                  {isNavPinned ? <PinOffGlyph className="size-3.5" /> : <PinGlyph className="size-3.5" />}
+                  <span>{isNavPinned ? t('sidebar.unpinFromNav') : t('sidebar.pinToNav')}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="inspector-tab-context-sep" />
                 <DropdownMenu.Item
