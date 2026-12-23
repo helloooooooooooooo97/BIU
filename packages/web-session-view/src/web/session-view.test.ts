@@ -2695,4 +2695,89 @@ test('selecting and revalidating a worktree agent preserves worktreeStatus, targ
   assert.equal(view.get().project?.worktreeStatus, 'merged')
   assert.equal(view.get().project?.targetBranch, 'origin/main')
   assert.equal(view.get().project?.aheadCount, undefined)
+  assert.equal(view.get().sessions.find((s) => s.id === 'wt-agent')?.project?.worktreeStatus, 'merged')
+})
+
+test('refreshSessions preserves worktree delivery status across partial payloads, syncs active project, and shares sibling worktree status', async () => {
+  const wtPath = '/repo/biu/.worktrees/feat-persist-status'
+  const baseProject = {
+    name: 'feat-persist-status',
+    path: wtPath,
+    boundAt: 100,
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-persist-status',
+    branch: 'feat/persist-status',
+  }
+  let listPayload: Array<Record<string, unknown>> = [
+    {
+      id: 'wt-1',
+      title: 'Agent 1',
+      eventCount: 1,
+      updatedAt: 1000,
+      project: { ...baseProject, worktreeStatus: 'merged', targetBranch: 'origin/main' },
+    },
+    {
+      id: 'wt-2',
+      title: 'Agent 2',
+      eventCount: 1,
+      updatedAt: 900,
+      project: { ...baseProject, worktreeStatus: 'merged', targetBranch: 'origin/main' },
+    },
+  ]
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/api/agents') {
+      return new Response(JSON.stringify({ sessions: listPayload }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.startsWith('/api/agents/wt-1?')) {
+      return new Response(
+        JSON.stringify({
+          id: 'wt-1',
+          events: [{ seq: 1, type: 'user/message', text: 'hello', ts: 1000 }],
+          hasMore: false,
+          totalTurns: 1,
+          project: baseProject,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const view = new SessionViewService(ctx)
+  await view.refreshSessions({ refresh: true })
+  await view.load('wt-1', { wait: true })
+  assert.equal(view.get().project?.worktreeStatus, 'merged')
+
+  // 1. Subsequent /api/agents returns both sessions WITHOUT worktreeStatus -> must NOT wipe to undefined
+  listPayload = [
+    { id: 'wt-1', title: 'Agent 1', eventCount: 2, updatedAt: 2000, project: baseProject },
+    { id: 'wt-2', title: 'Agent 2', eventCount: 1, updatedAt: 900, project: baseProject },
+  ]
+  await view.refreshSessions({ refresh: true })
+  assert.equal(view.get().sessions.find((s) => s.id === 'wt-1')?.project?.worktreeStatus, 'merged')
+  assert.equal(view.get().sessions.find((s) => s.id === 'wt-2')?.project?.worktreeStatus, 'merged')
+  assert.equal(view.get().project?.worktreeStatus, 'merged')
+
+  // 2. /api/agents returns fresh 'dirty' on wt-1 and omits worktreeStatus on wt-2 -> both + active project update to 'dirty'
+  listPayload = [
+    {
+      id: 'wt-1',
+      title: 'Agent 1',
+      eventCount: 3,
+      updatedAt: 3000,
+      project: { ...baseProject, worktreeStatus: 'dirty', targetBranch: 'origin/main' },
+    },
+    { id: 'wt-2', title: 'Agent 2', eventCount: 1, updatedAt: 900, project: baseProject },
+  ]
+  await view.refreshSessions({ refresh: true })
+  assert.equal(view.get().sessions.find((s) => s.id === 'wt-1')?.project?.worktreeStatus, 'dirty')
+  assert.equal(view.get().sessions.find((s) => s.id === 'wt-2')?.project?.worktreeStatus, 'dirty')
+  assert.equal(view.get().project?.worktreeStatus, 'dirty')
 })

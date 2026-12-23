@@ -45,15 +45,19 @@ export interface InvalidateGitWorktreeCacheFilter {
 
 const MAX_CACHE_ENTRIES = 512
 const DEFAULT_CACHE_TTL_MS = 20_000
+const DEFAULT_STALE_TTL_MS = 10 * 60_000
+const TRANSIENT_RETRY_TTL_MS = 5_000
+const MAX_CONCURRENT_PROBES = 4
 const MAX_WALK_DEPTH = 32
-const GIT_CMD_TIMEOUT_MS = 5_000
+const GIT_CMD_TIMEOUT_MS = 12_000
 const GIT_CMD_MAX_BUFFER = 2 * 1024 * 1024
 const MAX_CANDIDATE_BRANCHES = 60
 
 interface CacheEntry {
   value: GitWorktreeInfo | null
   missing: boolean
-  expiresAt: number
+  freshUntil: number
+  staleUntil: number
 }
 
 interface GitExecResult {
@@ -73,6 +77,25 @@ interface FsWorktreeProbe {
 const infoCache = new Map<string, CacheEntry>()
 const inflight = new Map<string, Promise<GitWorktreeInfo | null>>()
 const pathAliases = new Map<string, Set<string>>()
+
+let activeProbes = 0
+const probeWaiters: Array<() => void> = []
+
+async function withProbeConcurrency<T>(task: () => Promise<T>): Promise<T> {
+  if (activeProbes >= MAX_CONCURRENT_PROBES) {
+    await new Promise<void>((resolveWaiter) => {
+      probeWaiters.push(resolveWaiter)
+    })
+  }
+  activeProbes += 1
+  try {
+    return await task()
+  } finally {
+    activeProbes -= 1
+    const next = probeWaiters.shift()
+    if (next) next()
+  }
+}
 
 function linkPathAlias(a: string, b: string): void {
   if (a === b) return
@@ -247,14 +270,26 @@ function isWorktreesAdminDir(gitDir: string): boolean {
   return basename(parent).toLowerCase() === 'worktrees'
 }
 
-function setCache(key: string, value: GitWorktreeInfo | null, missing: boolean, ttlMs: number): void {
+function setCache(
+  key: string,
+  value: GitWorktreeInfo | null,
+  missing: boolean,
+  ttlMs: number,
+  staleTtlMs: number = DEFAULT_STALE_TTL_MS,
+): void {
   if (infoCache.has(key)) {
     infoCache.delete(key)
   } else if (infoCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = infoCache.keys().next().value
     if (oldest !== undefined) infoCache.delete(oldest)
   }
-  infoCache.set(key, { value, missing, expiresAt: Date.now() + ttlMs })
+  const now = Date.now()
+  infoCache.set(key, {
+    value,
+    missing,
+    freshUntil: now + ttlMs,
+    staleUntil: now + Math.max(ttlMs, staleTtlMs),
+  })
 }
 
 function isCachedPathMissing(projectPath: string | undefined): boolean {
@@ -262,7 +297,7 @@ function isCachedPathMissing(projectPath: string | undefined): boolean {
   if (!raw || !isAbsolute(raw)) return false
   const key = resolve(raw)
   const cached = infoCache.get(key)
-  return Boolean(cached && cached.expiresAt > Date.now() && cached.missing)
+  return Boolean(cached && cached.staleUntil > Date.now() && cached.missing)
 }
 
 async function readConfiguredBiuBase(cwd: string, branch?: string): Promise<string | undefined> {
@@ -699,51 +734,62 @@ async function probeGitWorktreeInfo(
   }
 }
 
-/**
- * Cached Git repository / worktree detector with delivery/merge status for linked worktrees.
- * - Main repos and plain folders only inspect `.git` via `fs/promises` (never spawns `git`).
- * - Linked worktrees additionally probe local merge/delivery status with TTL caching & inflight dedup.
- */
-export async function resolveGitWorktreeInfo(
-  projectPath: string,
-  opts?: { bypassCache?: boolean; ttlMs?: number },
-): Promise<GitWorktreeInfo | null> {
-  const raw = String(projectPath ?? '').trim()
-  if (!raw || !isAbsolute(raw)) return null
-  const key = resolve(raw)
-  const ttlMs = opts?.ttlMs ?? DEFAULT_CACHE_TTL_MS
-
-  if (!opts?.bypassCache) {
-    const cached = infoCache.get(key)
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value ? { ...cached.value } : null
-    }
-    const realKey = await safeRealpath(key)
-    if (realKey !== key) {
-      const realCached = infoCache.get(realKey)
-      if (realCached && realCached.expiresAt > Date.now()) {
-        setCache(key, realCached.value, realCached.missing, Math.max(1, realCached.expiresAt - Date.now()))
-        return realCached.value ? { ...realCached.value } : null
-      }
-    }
-    const pending = inflight.get(key) ?? (realKey !== key ? inflight.get(realKey) : undefined)
-    if (pending) {
-      const hit = await pending
-      return hit ? { ...hit } : null
+function preserveTransientDeliveryStatus(
+  previous: GitWorktreeInfo | null,
+  next: GitWorktreeInfo | null,
+  missing: boolean,
+): { info: GitWorktreeInfo | null; preservedStaleDelivery: boolean } {
+  if (
+    !missing &&
+    next?.isWorktree &&
+    next.worktreeStatus === undefined &&
+    previous?.isWorktree &&
+    previous.worktreeStatus &&
+    previous.worktreeStatus !== 'removed'
+  ) {
+    return {
+      info: {
+        ...next,
+        worktreeStatus: previous.worktreeStatus,
+        ...(next.targetBranch === undefined && previous.targetBranch !== undefined
+          ? { targetBranch: previous.targetBranch }
+          : {}),
+        ...(next.aheadCount === undefined && previous.aheadCount !== undefined
+          ? { aheadCount: previous.aheadCount }
+          : {}),
+      },
+      preservedStaleDelivery: true,
     }
   }
+  return { info: next, preservedStaleDelivery: false }
+}
 
-  const job = probeGitWorktreeInfo(key)
-    .then(({ info, resolvedPath, missing }) => {
-      setCache(key, info, missing, ttlMs)
+function startWorktreeProbe(
+  key: string,
+  ttlMs: number,
+  staleTtlMs: number,
+  previousValue: GitWorktreeInfo | null,
+): Promise<GitWorktreeInfo | null> {
+  const job = withProbeConcurrency(() => probeGitWorktreeInfo(key))
+    .then(({ info: rawInfo, resolvedPath, missing }) => {
+      const { info, preservedStaleDelivery } = preserveTransientDeliveryStatus(previousValue, rawInfo, missing)
+      const missingDelivery = !missing && Boolean(info?.isWorktree) && info?.worktreeStatus === undefined
+      const effectiveTtl =
+        preservedStaleDelivery || missingDelivery ? Math.min(ttlMs, TRANSIENT_RETRY_TTL_MS) : ttlMs
+      setCache(key, info, missing, effectiveTtl, staleTtlMs)
       if (resolvedPath !== key) {
         linkPathAlias(key, resolvedPath)
-        setCache(resolvedPath, info, missing, ttlMs)
+        setCache(resolvedPath, info, missing, effectiveTtl, staleTtlMs)
       }
       return info
     })
     .catch(() => {
-      setCache(key, null, false, Math.min(ttlMs, 5_000))
+      const retryTtl = Math.min(ttlMs, TRANSIENT_RETRY_TTL_MS)
+      if (previousValue !== null) {
+        setCache(key, previousValue, false, retryTtl, staleTtlMs)
+        return previousValue
+      }
+      setCache(key, null, false, retryTtl, retryTtl)
       return null
     })
     .finally(() => {
@@ -751,7 +797,76 @@ export async function resolveGitWorktreeInfo(
     })
 
   inflight.set(key, job)
-  const res = await job
+  return job
+}
+
+/**
+ * Cached Git repository / worktree detector with delivery/merge status for linked worktrees.
+ * - Main repos and plain folders only inspect `.git` via `fs/promises` (never spawns `git`).
+ * - Linked worktrees additionally probe local merge/delivery status with SWR caching, bounded
+ *   probe concurrency, inflight dedup, and transient failure preservation so delivery status
+ *   never flickers to `undefined` during background revalidation.
+ */
+export async function resolveGitWorktreeInfo(
+  projectPath: string,
+  opts?: { bypassCache?: boolean; ttlMs?: number; staleTtlMs?: number },
+): Promise<GitWorktreeInfo | null> {
+  const raw = String(projectPath ?? '').trim()
+  if (!raw || !isAbsolute(raw)) return null
+  const key = resolve(raw)
+  const ttlMs = opts?.ttlMs ?? DEFAULT_CACHE_TTL_MS
+  const staleTtlMs = opts?.staleTtlMs ?? DEFAULT_STALE_TTL_MS
+  const now = Date.now()
+
+  let staleCandidate: GitWorktreeInfo | null = null
+
+  if (!opts?.bypassCache) {
+    const cached = infoCache.get(key)
+    if (cached) {
+      if (cached.freshUntil > now) {
+        return cached.value ? { ...cached.value } : null
+      }
+      if (cached.staleUntil > now && !cached.missing && cached.value !== null) {
+        if (!inflight.has(key)) {
+          void startWorktreeProbe(key, ttlMs, staleTtlMs, cached.value)
+        }
+        return { ...cached.value }
+      }
+      staleCandidate = cached.value
+    }
+    const realKey = await safeRealpath(key)
+    if (realKey !== key) {
+      const realCached = infoCache.get(realKey)
+      if (realCached) {
+        if (realCached.freshUntil > now) {
+          setCache(
+            key,
+            realCached.value,
+            realCached.missing,
+            Math.max(1, realCached.freshUntil - now),
+            Math.max(1, realCached.staleUntil - now),
+          )
+          return realCached.value ? { ...realCached.value } : null
+        }
+        if (realCached.staleUntil > now && !realCached.missing && realCached.value !== null) {
+          if (!inflight.has(key) && !inflight.has(realKey)) {
+            void startWorktreeProbe(key, ttlMs, staleTtlMs, realCached.value)
+          }
+          return { ...realCached.value }
+        }
+        staleCandidate = staleCandidate ?? realCached.value
+      }
+    }
+    const pending = inflight.get(key) ?? (realKey !== key ? inflight.get(realKey) : undefined)
+    if (pending) {
+      const hit = await pending
+      return hit ? { ...hit } : null
+    }
+  } else {
+    staleCandidate = infoCache.get(key)?.value ?? null
+  }
+
+  const res = await startWorktreeProbe(key, ttlMs, staleTtlMs, staleCandidate)
   return res ? { ...res } : null
 }
 
@@ -771,6 +886,20 @@ export function applyGitWorktreeInfo(
     }
     return project
   }
+  const keepPersistedDelivery =
+    info.isWorktree &&
+    info.worktreeStatus === undefined &&
+    Boolean(project.isWorktree) &&
+    Boolean(project.worktreeStatus) &&
+    project.worktreeStatus !== 'removed'
+  const worktreeStatus = info.worktreeStatus ?? (keepPersistedDelivery ? project.worktreeStatus : undefined)
+  const targetBranch = info.targetBranch ?? (keepPersistedDelivery ? project.targetBranch : undefined)
+  const aheadCount =
+    typeof info.aheadCount === 'number'
+      ? info.aheadCount
+      : keepPersistedDelivery && typeof project.aheadCount === 'number'
+        ? project.aheadCount
+        : undefined
   return {
     name: project.name,
     path: project.path,
@@ -780,9 +909,9 @@ export function applyGitWorktreeInfo(
     ...(info.worktreeName ? { worktreeName: info.worktreeName } : {}),
     ...(info.branch ? { branch: info.branch } : {}),
     ...(project.raceId ? { raceId: project.raceId } : {}),
-    ...(info.worktreeStatus ? { worktreeStatus: info.worktreeStatus } : {}),
-    ...(info.targetBranch ? { targetBranch: info.targetBranch } : {}),
-    ...(typeof info.aheadCount === 'number' ? { aheadCount: info.aheadCount } : {}),
+    ...(worktreeStatus ? { worktreeStatus } : {}),
+    ...(targetBranch ? { targetBranch } : {}),
+    ...(typeof aheadCount === 'number' ? { aheadCount } : {}),
   }
 }
 

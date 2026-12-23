@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  applyGitWorktreeInfo,
   clearGitWorktreeCache,
   enrichSessionProject,
   invalidateGitWorktreeCache,
@@ -440,4 +441,68 @@ test('target branch priority: branch.<branch>.biuBase > origin/HEAD > main/maste
   assert.equal(cleared.targetBranch, 'main')
   assert.equal(cleared.worktreeStatus, 'unmerged')
   assert.equal(cleared.aheadCount, 1)
+}, 60_000)
+
+test('resolveGitWorktreeInfo serves stale delivery status during SWR background revalidation and preserves status on transient gaps', async () => {
+  const root = await makeTempDir('biu-wt-swr-')
+  const mainRepo = join(root, 'repo')
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init'])
+
+  const wt = join(mainRepo, '.worktrees', 'feat-swr')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/swr', wt, 'main'])
+
+  // Seed cache with a very short fresh TTL and long stale window
+  const initial = await resolveGitWorktreeInfo(wt, { ttlMs: 25, staleTtlMs: 60_000 })
+  assert.equal(initial?.worktreeStatus, 'clean')
+  assert.equal(initial?.targetBranch, 'main')
+
+  // Make working tree dirty and let fresh TTL expire (still inside stale window)
+  await writeFile(join(wt, 'wip.txt'), 'dirty\n', 'utf8')
+  await new Promise((r) => setTimeout(r, 45))
+
+  // SWR call immediately returns stale `clean` (never `undefined`) while revalidating in background
+  const staleHit = await resolveGitWorktreeInfo(wt, { ttlMs: 25, staleTtlMs: 60_000 })
+  assert.equal(staleHit?.worktreeStatus, 'clean')
+  assert.equal(staleHit?.targetBranch, 'main')
+
+  // Once background revalidation finishes, subsequent read reflects `dirty`
+  let updated = staleHit
+  for (let i = 0; i < 40; i += 1) {
+    await new Promise((r) => setTimeout(r, 50))
+    const probe = await resolveGitWorktreeInfo(wt, { ttlMs: 20_000, staleTtlMs: 60_000 })
+    if (probe?.worktreeStatus === 'dirty') {
+      updated = probe
+      break
+    }
+  }
+  assert.equal(updated?.worktreeStatus, 'dirty')
+
+  // applyGitWorktreeInfo preserves persisted delivery status when a transient probe omits worktreeStatus
+  const persisted = {
+    name: 'feat-swr',
+    path: wt,
+    boundAt: 100,
+    repoRoot: mainRepo,
+    isWorktree: true,
+    worktreeName: 'feat-swr',
+    branch: 'feat/swr',
+    worktreeStatus: 'merged' as const,
+    targetBranch: 'origin/main',
+  }
+  const merged = applyGitWorktreeInfo(persisted, {
+    repoRoot: mainRepo,
+    isWorktree: true,
+    worktreeName: 'feat-swr',
+    branch: 'feat/swr',
+  })
+  assert.equal(merged.worktreeStatus, 'merged')
+  assert.equal(merged.targetBranch, 'origin/main')
+
+  // Removed worktree still transitions explicitly to `removed`
+  const removed = applyGitWorktreeInfo(persisted, null, { removed: true })
+  assert.equal(removed.worktreeStatus, 'removed')
 }, 60_000)

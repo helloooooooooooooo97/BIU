@@ -2746,3 +2746,101 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   )
   assert.match(css, /\.sidebar-pipeline-step-zap\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;/s)
 })
+
+test('ChatSidebar keeps optimistic worktreeStatusOverride when refreshSessions returns sessions without worktreeStatus', async () => {
+  const wtPath = '/Users/me/biu/.worktrees/feat-keep-override'
+  const sessions: SessionListItem[] = [
+    {
+      id: 'wt-ov-1',
+      title: 'Override Agent',
+      eventCount: 1,
+      updatedAt: 100,
+      project: {
+        name: 'feat-keep-override',
+        path: wtPath,
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-keep-override',
+        branch: 'feat/keep-override',
+        boundAt: 1,
+      },
+    },
+  ]
+  const state = {
+    sessions,
+    agentId: 'wt-ov-1',
+    agentStates: {} as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const refreshSessions = vi.fn(async () => undefined)
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+    refreshSessions,
+  } as unknown as SessionViewService
+
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/worktrees/refresh')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          worktreePath: wtPath,
+          worktreeStatus: 'merged',
+          targetBranch: 'origin/main',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="wt-ov-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    // Initially no status badge because session lacks worktreeStatus
+    assert.equal(view.container.querySelector('[data-testid="sidebar-worktree-status"]'), null)
+
+    // Open worktree more menu and click Refresh status
+    const moreBtn = view.container.querySelector('[data-testid="sidebar-worktree-more"]') as HTMLButtonElement
+    assert.ok(moreBtn)
+    fireEvent.click(moreBtn)
+    const refreshBtn = await waitFor(() => {
+      const btn = document.body.querySelector('[data-testid="worktree-menu-refresh"]') as HTMLButtonElement | null
+      assert.ok(btn)
+      return btn
+    })
+    fireEvent.click(refreshBtn)
+
+    // Even after refreshSessions finishes with sessions still missing worktreeStatus, the badge stays visible
+    await waitFor(() => {
+      assert.equal(refreshSessions.mock.calls.length, 1)
+      const badge = view.container.querySelector('[data-testid="sidebar-worktree-status"]')
+      assert.ok(badge)
+      assert.equal(badge.getAttribute('data-worktree-status'), 'merged')
+    })
+  } finally {
+    globalThis.fetch = origFetch
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

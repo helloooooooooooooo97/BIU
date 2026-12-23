@@ -1557,3 +1557,43 @@ test('groupSessionsByProject keeps worktree delivery status across sibling sessi
   assert.equal(wt?.worktreeStatus, 'dirty')
   assert.equal(wt?.targetBranch, 'origin/main')
 })
+
+test('groupSessionsByProject does not leak stale aheadCount from an unmerged sibling onto a merged worktree', () => {
+  const groups = groupSessionsByProject([
+    item({
+      id: 'wt-merged',
+      updatedAt: 20,
+      project: {
+        name: 'feat-dot',
+        path: '/repo/biu/.worktrees/feat-dot',
+        repoRoot: '/repo/biu',
+        isWorktree: true,
+        worktreeName: 'feat-dot',
+        branch: 'feat/dot',
+        boundAt: 1,
+        worktreeStatus: 'merged',
+        targetBranch: 'origin/main',
+      },
+    }),
+    item({
+      id: 'wt-stale-unmerged',
+      updatedAt: 10,
+      project: {
+        name: 'feat-dot',
+        path: '/repo/biu/.worktrees/feat-dot',
+        repoRoot: '/repo/biu',
+        isWorktree: true,
+        worktreeName: 'feat-dot',
+        branch: 'feat/dot',
+        boundAt: 1,
+        worktreeStatus: 'unmerged',
+        targetBranch: 'origin/main',
+        aheadCount: 3,
+      },
+    }),
+  ])
+  const wt = groups[0]?.worktrees?.[0]
+  assert.equal(wt?.worktreeStatus, 'merged')
+  assert.equal(wt?.targetBranch, 'origin/main')
+  assert.equal(wt?.aheadCount, undefined)
+})

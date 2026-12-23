@@ -57,11 +57,47 @@ export class SessionThreadLoader {
     agentId: string,
     inspector: SessionInspectorBind | undefined,
     goal?: SessionGoal,
+    syncedProject?: SessionListItem['project'],
   ) {
-    const sessions = this.host
-      .getState()
-      .sessions.map((item) => (item.id === agentId ? { ...item, inspector, goal } : item))
+    const sessions = this.host.getState().sessions.map((item) => {
+      if (item.id !== agentId) return item
+      const nextProject =
+        syncedProject && (!item.project || item.project.path === syncedProject.path)
+          ? syncedProject
+          : item.project
+      return {
+        ...item,
+        inspector,
+        goal,
+        ...(nextProject !== item.project ? { project: nextProject } : {}),
+      }
+    })
     return { sessionInspector: inspector, inspectorReady: true as const, sessions }
+  }
+
+  private resolveRevalidatedProject(
+    current: ReturnType<SessionThreadLoaderHost['getState']>,
+    agentId: string,
+    bodyProject: SessionListItem['project'] | undefined,
+    fallbackWhenOmitted: SessionListItem['project'] | undefined,
+  ): SessionListItem['project'] | undefined {
+    if (bodyProject === undefined) return fallbackWhenOmitted
+    const listedProject = current.sessions.find((item) => item.id === agentId)?.project
+    const siblingProject = bodyProject.path
+      ? current.sessions.find(
+          (item) =>
+            item.project?.path === bodyProject.path && item.project?.worktreeStatus !== undefined,
+        )?.project
+      : undefined
+    const withCurrent =
+      current.project?.path === bodyProject.path
+        ? preserveWorktreeStatus(siblingProject, current.project)
+        : siblingProject
+    const baselineProject =
+      listedProject?.path === bodyProject.path
+        ? preserveWorktreeStatus(withCurrent, listedProject)
+        : withCurrent
+    return preserveWorktreeStatus(baselineProject, bodyProject)
   }
 
   private swapToUncachedSession(
@@ -211,13 +247,7 @@ export class SessionThreadLoader {
         const nodes = eventsChanged ? this.host.buildNodes(events) : current.nodes
         const hasMoreOlder = typeof body.hasMore === 'boolean' ? body.hasMore : current.hasMoreOlder
         const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : current.totalTurns
-        const listedProject = current.sessions.find((item) => item.id === agentId)?.project
-        const baselineProject =
-          current.project?.path === body.project?.path
-            ? preserveWorktreeStatus(listedProject, current.project)
-            : listedProject
-        const project =
-          body.project !== undefined ? preserveWorktreeStatus(baselineProject, body.project) : current.project
+        const project = this.resolveRevalidatedProject(current, agentId, body.project, current.project)
         this.putCache(agentId, {
           events,
           nodes,
@@ -230,7 +260,7 @@ export class SessionThreadLoader {
             ...(!isSameProjectMeta(project, current.project) ? { project } : {}),
             ...(totalTurns !== current.totalTurns ? { totalTurns } : {}),
             ...(hasMoreOlder !== current.hasMoreOlder ? { hasMoreOlder } : {}),
-            ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
+            ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal, project),
           })
           return
         }
@@ -244,7 +274,7 @@ export class SessionThreadLoader {
           trajectory: this.host.wantsTrajectory(view) ? current.trajectory : [],
           switchingSession: false,
           error: undefined,
-          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
+          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal, project),
         })
         this.host.setHoldPreviousThread(false)
         if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()
@@ -257,13 +287,7 @@ export class SessionThreadLoader {
       const nodes = this.host.buildNodes(events)
       const hasMoreOlder = Boolean(body.hasMore)
       const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : 0
-      const listedProject = current.sessions.find((item) => item.id === agentId)?.project
-      const baselineProject =
-        current.project?.path === body.project?.path
-          ? preserveWorktreeStatus(listedProject, current.project)
-          : listedProject
-      const project =
-        body.project !== undefined ? preserveWorktreeStatus(baselineProject, body.project) : undefined
+      const project = this.resolveRevalidatedProject(current, agentId, body.project, undefined)
       const sameLen = events.length === current.events.length
       const sameTail =
         sameLen &&
@@ -286,7 +310,7 @@ export class SessionThreadLoader {
       ) {
         this.host.replace({
           nodes,
-          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
+          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal, project),
         })
         return
       }
@@ -300,7 +324,7 @@ export class SessionThreadLoader {
         trajectory: this.host.wantsTrajectory(view) ? current.trajectory : [],
         switchingSession: false,
         error: undefined,
-        ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
+        ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal, project),
       })
       this.host.setHoldPreviousThread(false)
       if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()

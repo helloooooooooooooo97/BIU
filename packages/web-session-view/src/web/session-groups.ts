@@ -1750,12 +1750,20 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
         }
         if (!wtGroup.worktreeStatus && meta.worktreeStatus) {
           wtGroup.worktreeStatus = meta.worktreeStatus
-        }
-        if (!wtGroup.targetBranch && meta.targetBranch) {
-          wtGroup.targetBranch = meta.targetBranch
-        }
-        if (wtGroup.aheadCount === undefined && meta.aheadCount !== undefined) {
-          wtGroup.aheadCount = meta.aheadCount
+          if (meta.targetBranch) wtGroup.targetBranch = meta.targetBranch
+          if (meta.aheadCount !== undefined) wtGroup.aheadCount = meta.aheadCount
+        } else {
+          if (!wtGroup.targetBranch && meta.targetBranch) {
+            wtGroup.targetBranch = meta.targetBranch
+          }
+          if (
+            wtGroup.worktreeStatus === 'unmerged' &&
+            wtGroup.aheadCount === undefined &&
+            meta.worktreeStatus === 'unmerged' &&
+            meta.aheadCount !== undefined
+          ) {
+            wtGroup.aheadCount = meta.aheadCount
+          }
         }
       }
       wtGroup.sessions.push(item)
