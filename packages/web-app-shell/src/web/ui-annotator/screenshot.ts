@@ -27,6 +27,8 @@ const VISUAL_STYLE_PROPS = [
   'flex-direction',
   'flex-wrap',
   'justify-content',
+  'justify-items',
+  'justify-self',
   'align-items',
   'align-content',
   'align-self',

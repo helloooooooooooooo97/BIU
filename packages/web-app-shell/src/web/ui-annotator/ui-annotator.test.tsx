@@ -14,6 +14,7 @@ import {
   GlobalUiAnnotatorOverlay,
   isAnnotatorToggleShortcut,
 } from './ui-annotator-overlay.tsx'
+import { captureElementScreenshot } from './screenshot.ts'
 import { resetUiAnnotatorStoreForTests, setUiAnnotatorActive } from './store.ts'
 
 describe('Global UI annotator DOM sampling utilities', () => {
@@ -350,5 +351,65 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
     })
     assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
     assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+  })
+})
+
+describe('Global UI annotator screenshot style cloning', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('preserves justify-items and justify-self in cloned SVG inline styles', async () => {
+    const btn = document.createElement('button')
+    btn.style.display = 'inline-grid'
+    btn.style.justifyItems = 'center'
+    btn.style.alignItems = 'center'
+    btn.style.justifySelf = 'end'
+    btn.getBoundingClientRect = () =>
+      ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32, x: 10, y: 10, toJSON: () => ({}) }) as DOMRect
+    const icon = document.createElement('span')
+    icon.style.justifySelf = 'center'
+    icon.textContent = '+'
+    btn.appendChild(icon)
+    document.body.appendChild(btn)
+
+    let capturedSvg = ''
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function () {
+      return {
+        scale: () => {},
+        drawImage: () => {},
+        save: () => {},
+        fillRect: () => {},
+        strokeRect: () => {},
+        restore: () => {},
+      } as unknown as CanvasRenderingContext2D
+    } as typeof HTMLCanvasElement.prototype.getContext
+
+    const origImage = globalThis.Image
+    globalThis.Image = class MockImage {
+      crossOrigin = ''
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(value: string) {
+        if (value.startsWith('data:image/svg+xml;charset=utf-8,')) {
+          capturedSvg = decodeURIComponent(value.slice('data:image/svg+xml;charset=utf-8,'.length))
+        }
+        queueMicrotask(() => this.onerror?.())
+      }
+    } as unknown as typeof Image
+
+    try {
+      await captureElementScreenshot(btn, { timeoutMs: 200 })
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      globalThis.Image = origImage
+    }
+
+    assert.match(capturedSvg, /justify-items:center/)
+    assert.match(capturedSvg, /justify-self:end/)
+    assert.match(capturedSvg, /justify-self:center/)
+    assert.match(capturedSvg, /align-items:center/)
   })
 })
