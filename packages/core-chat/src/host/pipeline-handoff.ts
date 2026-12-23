@@ -380,8 +380,8 @@ export async function buildPipelineDagSummary(
   const rootAgentId = matched ? matched.rootAgentId : effectiveTarget.id
   const pipelineKey = matched ? matched.key : `pipeline:${worktreeKey}:${rootAgentId}`
   const title =
-    (branchIsPipeline && branch ? branch : '') ||
     loopRun?.title ||
+    branch ||
     (matched ? matched.title : effectiveTarget.config?.pipelineTitle?.trim() || effectiveTarget.title || effectiveTarget.id)
 
   const snapshotById = new Map<string, HostAgentStateSnapshot>()

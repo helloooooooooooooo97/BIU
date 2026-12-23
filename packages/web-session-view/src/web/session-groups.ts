@@ -128,13 +128,13 @@ export interface SessionWorktreeGroup {
   branch?: string
   /** Resolved race topic when this worktree belongs to a Racing group (`race/<topic>/<variant>` or `raceId`). */
   raceTopic?: string
-  /** True strictly when this worktree's checked-out branch starts with `pipeline/`. */
+  /** True when this worktree runs a pipeline/Loop (via same-worktree `dependsOn`/`loopRunId`) or uses a `pipeline/` branch. */
   isPipeline?: boolean
   /** Standalone (isolated) sessions running inside this linked worktree. */
   sessions: SessionListItem[]
-  /** Single unified DAG pipeline directly owned by a `pipeline/<name>` worktree (no extra nesting layer). */
+  /** Single unified DAG pipeline directly owned by this worktree (no extra nesting layer). */
   pipeline?: SessionPipelineGroup
-  /** Single authoritative bounded Loop directly owned by a `pipeline/<name>` worktree. */
+  /** Single authoritative bounded Loop directly owned by this worktree. */
   pipelineLoop?: SessionPipelineLoopGroup
   updatedAt: number
 }
@@ -414,9 +414,9 @@ function wrapSessionForPipeline(session: SessionListItem) {
 }
 
 /**
- * Partitions sessions inside a `pipeline/<name>` worktree into AT MOST ONE pipeline (or ONE bounded Loop):
- * - Branch name is the pipeline title (no redundant nested `pipelineTitle` level).
- * - Disconnected chains within the same `pipeline/<name>` worktree merge into 1 unified DAG.
+ * Partitions sessions inside a single worktree into AT MOST ONE pipeline (or ONE bounded Loop):
+ * - Branch/worktree label is the pipeline title (no redundant nested `pipelineTitle` level).
+ * - Disconnected chains within the same worktree merge into 1 unified DAG.
  */
 function partitionPipelineBranchWorktree(
   sessions: SessionListItem[],
@@ -556,19 +556,16 @@ function compareWorktreeGroups(a: SessionWorktreeGroup, b: SessionWorktreeGroup)
 }
 
 function sortWorktreeGroup(wt: SessionWorktreeGroup): number {
-  const isPipe = isPipelineBranch(wt.branch)
-  if (isPipe) {
+  const partitioned = partitionPipelineBranchWorktree(wt.sessions, wt.path, wt.label)
+  wt.sessions = partitioned.standalone
+  if (partitioned.pipeline) wt.pipeline = partitioned.pipeline
+  else delete wt.pipeline
+  if (partitioned.pipelineLoop) wt.pipelineLoop = partitioned.pipelineLoop
+  else delete wt.pipelineLoop
+  if (isPipelineBranch(wt.branch) || partitioned.pipeline || partitioned.pipelineLoop) {
     wt.isPipeline = true
-    const partitioned = partitionPipelineBranchWorktree(wt.sessions, wt.path, wt.label)
-    wt.sessions = partitioned.standalone
-    if (partitioned.pipeline) wt.pipeline = partitioned.pipeline
-    else delete wt.pipeline
-    if (partitioned.pipelineLoop) wt.pipelineLoop = partitioned.pipelineLoop
-    else delete wt.pipelineLoop
   } else {
     delete wt.isPipeline
-    delete wt.pipeline
-    delete wt.pipelineLoop
   }
   wt.sessions.sort(compareSessionRows)
   let updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)

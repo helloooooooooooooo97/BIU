@@ -849,7 +849,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   ) => {
     const wtCollapsed = Boolean(collapsedProjects[wt.key])
     const wtTotalCount = countWorktreeGroupSessions(wt)
-    const isPipelineWt = Boolean(wt.isPipeline)
+    const isPipelineWt = Boolean(wt.isPipeline || wt.pipeline || wt.pipelineLoop)
 
     if (isPipelineWt) {
       const loop = wt.pipelineLoop

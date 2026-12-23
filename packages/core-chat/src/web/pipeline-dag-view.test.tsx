@@ -294,13 +294,13 @@ test('PipelineDagView renders top Loop controls: enable dialog, Loop progress pi
   let currentIteration = 2
 
   const makeDag = (viewedIteration: number): PipelineDagResponseDto => ({
-    pipelineKey: 'pipeline:/repo/.worktrees/pipeline-dag-loop:r1-a',
-    worktreeKey: '/repo/.worktrees/pipeline-dag-loop',
-    worktreePath: '/repo/.worktrees/pipeline-dag-loop',
-    branch: 'pipeline/dag-loop',
-    isPipelineBranch: true,
+    pipelineKey: 'pipeline:/repo/.worktrees/race-ui-neon:r1-a',
+    worktreeKey: '/repo/.worktrees/race-ui-neon',
+    worktreePath: '/repo/.worktrees/race-ui-neon',
+    branch: 'race/ui/neon',
+    isPipelineBranch: false,
     rootAgentId: viewedIteration === 1 ? 'r1-a' : 'r2-a',
-    title: 'pipeline/dag-loop',
+    title: 'race/ui/neon',
     completedCount: viewedIteration === 1 ? 2 : 1,
     totalCount: 2,
     nodes: [

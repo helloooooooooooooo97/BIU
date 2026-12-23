@@ -1025,7 +1025,7 @@ test('ChatSidebar renders 4-level Racing tree coexisting with 3-level regular wo
   }
 })
 
-test('ChatSidebar promotes only pipeline/ branches to 3-level flat pipelines without redundant pipelineTitle nesting, keeps non-pipeline/ branches plain, and renders blocked prereq hints', async () => {
+test('ChatSidebar promotes worktrees with same-worktree dependsOn (pipeline/ and feat/*) to 3-level flat pipelines, keeps plain worktrees untouched, and renders blocked prereq hints', async () => {
   useSidebarCollapseStore.setState({ collapsed: {} })
   const wtPipe = {
     name: 'pipeline-release',
@@ -1036,7 +1036,16 @@ test('ChatSidebar promotes only pipeline/ branches to 3-level flat pipelines wit
     branch: 'pipeline/release',
     boundAt: 1,
   }
-  const wtFeat = {
+  const wtFeatPipe = {
+    name: 'feat-agent-templates',
+    path: '/Users/me/biu/.worktrees/feat-agent-templates',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'feat-agent-templates',
+    branch: 'feat/agent-templates',
+    boundAt: 1,
+  }
+  const wtFeatPlain = {
     name: 'feat-plain',
     path: '/Users/me/biu/.worktrees/feat-plain',
     repoRoot: '/Users/me/biu',
@@ -1087,21 +1096,37 @@ test('ChatSidebar promotes only pipeline/ branches to 3-level flat pipelines wit
       updatedAt: 400,
       project: wtPipe,
     },
-    // Non-pipeline branch with dependsOn must stay plain worktree (no pipeline styling)
+    // Ordinary feat/* branch WITH same-worktree dependsOn promotes to pipeline worktree
+    {
+      id: 'fp-1',
+      title: '模板设计',
+      eventCount: 1,
+      updatedAt: 370,
+      project: wtFeatPipe,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'fp-2',
+      title: '模板实现',
+      eventCount: 1,
+      updatedAt: 380,
+      project: wtFeatPipe,
+      dependsOn: ['fp-1'],
+    },
+    // Plain feat/* branch WITHOUT dependsOn / loopRunId stays a plain worktree
     {
       id: 'feat-1',
       title: '普通甲',
       eventCount: 1,
       updatedAt: 350,
-      project: wtFeat,
+      project: wtFeatPlain,
     },
     {
       id: 'feat-2',
       title: '普通乙',
       eventCount: 1,
       updatedAt: 360,
-      project: wtFeat,
-      dependsOn: ['feat-1'],
+      project: wtFeatPlain,
     },
   ]
 
@@ -1143,21 +1168,32 @@ test('ChatSidebar promotes only pipeline/ branches to 3-level flat pipelines wit
       </MemoryRouter>,
     )
 
-    // Only pipeline/release is promoted to pipeline branch row (no redundant nested pipelineTitle group!)
-    const pipeWtEl = view.container.querySelector('[data-pipeline-branch="true"]')!
-    assert.ok(pipeWtEl)
-    assert.equal(view.container.querySelectorAll('[data-pipeline-branch="true"]').length, 1)
-    assert.equal(view.container.querySelector('[data-testid="sidebar-pipeline-group"]'), null)
+    // Both pipeline/release and feat/agent-templates (with dependsOn) are promoted to flat pipeline rows
     const expectedWtKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/pipeline-release')
+    const expectedFeatPipeKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/feat-agent-templates')
+    const pipeWtEl = view.container.querySelector(`[data-worktree-key="${expectedWtKey}"][data-pipeline-branch="true"]`)!
+    const featPipeWtEl = view.container.querySelector(`[data-worktree-key="${expectedFeatPipeKey}"][data-pipeline-branch="true"]`)!
+    assert.ok(pipeWtEl)
+    assert.ok(featPipeWtEl)
+    assert.equal(view.container.querySelectorAll('[data-pipeline-branch="true"]').length, 2)
+    assert.equal(view.container.querySelector('[data-testid="sidebar-pipeline-group"]'), null)
     assert.equal(pipeWtEl.getAttribute('data-worktree-key'), expectedWtKey)
     assert.equal(pipeWtEl.getAttribute('data-pipeline-status'), 'working')
     assert.equal(pipeWtEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, 'pipeline/release')
+    assert.equal(featPipeWtEl.getAttribute('data-tree-depth'), '2')
+    assert.equal(featPipeWtEl.querySelector('[data-testid="sidebar-pipeline-toggle"]')?.textContent, 'feat/agent-templates')
+    assert.deepEqual(
+      Array.from(featPipeWtEl.querySelectorAll('[data-testid="sidebar-pipeline-steps"] [data-biu-kind="agent"]')).map((el) =>
+        el.getAttribute('data-biu-id'),
+      ),
+      ['fp-1', 'fp-2'],
+    )
     // Right count column strictly renders a single plain integer (5 total agents in branch)
     const pipeCountText = pipeWtEl.querySelector(':scope > .sidebar-group-head .sidebar-chat-count')?.textContent?.trim()
     assert.equal(pipeCountText, '5')
     assert.match(pipeCountText!, /^\d+$/)
 
-    // Non-pipeline branch feat/plain remains a plain worktree with zero pipeline step badges
+    // Plain feat/plain worktree (no dependsOn / loopRunId) remains a plain worktree with zero pipeline step badges
     const featWtEl = view.container.querySelector(
       `[data-worktree-key="${worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/feat-plain')}"]`,
     )!
@@ -1885,6 +1921,185 @@ test('ChatSidebar renders 4-level Loop branch (repo -> pipeline/<name> -> round 
       </MemoryRouter>,
     )
     assert.ok(iters[1]!.querySelector('[data-biu-id="l-r1-1"]'))
+  } finally {
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})
+
+test('ChatSidebar renders orthogonal race/<topic>/<variant> nesting with inner pipeline (depth 3) and inner Loop (depth 4) without double-indentation', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  setLocalePreference('zh-CN')
+  const wtRacePipe = {
+    name: 'race-ui-alpha',
+    path: '/Users/me/biu/.worktrees/race-ui-alpha',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'race-ui-alpha',
+    branch: 'race/ui/alpha',
+    boundAt: 1,
+  }
+  const wtRaceLoop = {
+    name: 'race-ui-beta',
+    path: '/Users/me/biu/.worktrees/race-ui-beta',
+    repoRoot: '/Users/me/biu',
+    isWorktree: true,
+    worktreeName: 'race-ui-beta',
+    branch: 'race/ui/beta',
+    boundAt: 2,
+  }
+  const loopMeta = {
+    loopRunId: 'race-loop-99',
+    iteration: 2,
+    maxIterations: 4,
+    loopMode: 'auto' as const,
+    status: 'running' as const,
+    currentIteration: 2,
+  }
+  const sessions: SessionListItem[] = [
+    {
+      id: 'rp-1',
+      title: '设计',
+      eventCount: 2,
+      updatedAt: 500,
+      project: wtRacePipe,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'rp-2',
+      title: '编码',
+      eventCount: 2,
+      updatedAt: 510,
+      project: wtRacePipe,
+      dependsOn: ['rp-1'],
+    },
+    {
+      id: 'rl-r1-1',
+      title: '规划R1',
+      eventCount: 2,
+      updatedAt: 400,
+      project: wtRaceLoop,
+      loopRunId: 'race-loop-99',
+      loopIteration: 1,
+      loopMeta: { ...loopMeta, iteration: 1 },
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'rl-r1-2',
+      title: '编码R1',
+      eventCount: 2,
+      updatedAt: 410,
+      project: wtRaceLoop,
+      dependsOn: ['rl-r1-1'],
+      loopRunId: 'race-loop-99',
+      loopIteration: 1,
+      loopMeta: { ...loopMeta, iteration: 1 },
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'rl-r2-1',
+      title: '规划R2',
+      eventCount: 2,
+      updatedAt: 520,
+      project: wtRaceLoop,
+      loopRunId: 'race-loop-99',
+      loopIteration: 2,
+      loopMeta,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'rl-r2-2',
+      title: '编码R2',
+      eventCount: 2,
+      updatedAt: 530,
+      project: wtRaceLoop,
+      dependsOn: ['rl-r2-1'],
+      loopRunId: 'race-loop-99',
+      loopIteration: 2,
+      loopMeta,
+    },
+  ]
+
+  const state = {
+    sessions,
+    agentId: 'rl-r2-2',
+    agentStates: {
+      'rp-1': 'idle',
+      'rp-2': 'working',
+      'rl-r2-1': 'idle',
+      'rl-r2-2': 'working',
+    } as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    subscribe: () => () => undefined,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="rl-r2-2" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    const raceEl = view.container.querySelector('[data-testid="sidebar-race-group"][data-race-topic="ui"]')!
+    assert.ok(raceEl)
+    assert.equal(raceEl.getAttribute('data-race-status'), 'working')
+    assert.equal(raceEl.querySelector(':scope > .sidebar-race-head .sidebar-chat-count')?.textContent?.trim(), '6')
+
+    // Race children fold is depth-2
+    const raceFold = raceEl.querySelector(':scope > .sidebar-tree-branch')!
+    assert.ok(raceFold.classList.contains('is-depth-2'))
+
+    // Inner pipeline variant (race/ui/alpha) sits at depth-3 -> steps inside .is-depth-3 (48px)
+    const alphaKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/race-ui-alpha')
+    const alphaEl = raceEl.querySelector(`[data-worktree-key="${alphaKey}"][data-pipeline-branch="true"]`)!
+    assert.ok(alphaEl)
+    assert.equal(alphaEl.getAttribute('data-tree-depth'), '3')
+    assert.ok(alphaEl.querySelector(':scope > .sidebar-tree-branch')?.classList.contains('is-depth-3'))
+    assert.deepEqual(
+      Array.from(alphaEl.querySelectorAll('[data-testid="sidebar-pipeline-steps"] [data-biu-kind="agent"]')).map((el) =>
+        el.getAttribute('data-biu-id'),
+      ),
+      ['rp-1', 'rp-2'],
+    )
+
+    // Inner Loop variant (race/ui/beta) sits at depth-3 -> iterations at depth-4 -> steps inside .is-depth-4 (64px)
+    const betaKey = worktreeGroupKey('/Users/me/biu', '/Users/me/biu/.worktrees/race-ui-beta')
+    const betaEl = raceEl.querySelector(`[data-worktree-key="${betaKey}"][data-pipeline-branch="true"][data-loop-run-id="race-loop-99"]`)!
+    assert.ok(betaEl)
+    assert.equal(betaEl.getAttribute('data-tree-depth'), '3')
+    assert.ok(betaEl.querySelector(':scope > .sidebar-tree-branch')?.classList.contains('is-depth-3'))
+
+    const betaIters = Array.from(betaEl.querySelectorAll('[data-testid="sidebar-pipeline-loop-iter"]'))
+    assert.equal(betaIters.length, 2)
+    assert.equal(betaIters[0]!.getAttribute('data-loop-iteration'), '2')
+    assert.equal(betaIters[0]!.getAttribute('data-tree-depth'), '4')
+    assert.ok(betaIters[0]!.querySelector(':scope > .sidebar-tree-branch')?.classList.contains('is-depth-4'))
+    assert.ok(betaIters[0]!.querySelector('[data-biu-id="rl-r2-2"]'))
+    assert.equal(betaIters[1]!.getAttribute('data-loop-iteration'), '1')
+    assert.equal(betaIters[1]!.getAttribute('data-tree-depth'), '4')
+    assert.equal(betaIters[1]!.querySelector('[data-biu-id="rl-r1-1"]'), null, 'historical round starts collapsed')
+
+    // Navigating routeAgentId into historical round 1 inside race/ui/beta auto-expands it
+    view.rerender(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="rl-r1-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.ok(betaIters[1]!.querySelector('[data-biu-id="rl-r1-1"]'))
   } finally {
     setLocalePreference('zh-CN')
     resetI18nForTesting()

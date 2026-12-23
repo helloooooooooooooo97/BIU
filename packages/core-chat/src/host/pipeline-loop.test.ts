@@ -222,19 +222,26 @@ async function seedTwoNodePipeline(
   }
 }
 
-test('pipeline loop enforces pipeline/ branch prefix, keeps DAG acyclic across clones, resets context, and stores authoritative state by worktreeKey', async () => {
+test('pipeline loop allows any branch (pipeline/, feat/*, race/*), keeps DAG acyclic across clones, resets context, and stores authoritative state by worktreeKey', async () => {
   const { driver, table } = createMockCollabSqlDriver()
   const h = await createLoopHarness(driver)
   try {
-    // 1. Non-pipeline branch (feat/foo) is rejected
-    await seedTwoNodePipeline(h.ctx, h.wtPipe, { branch: 'feat/not-a-pipeline', acpRemote: true })
-    await assert.rejects(
-      () => enablePipelineLoop(h.ctx, h.chat.pipelineLoopStore, 'n1', { maxIterations: 3 }),
-      (err: any) => err?.code === 'PIPELINE_BRANCH_REQUIRED' && err?.status === 400,
+    // 1. Ordinary feat/* and race/* branches with same-worktree dependsOn are allowed to enable Loop
+    await seedTwoNodePipeline(h.ctx, h.wtPipe, { branch: 'race/ui/neon', acpRemote: true })
+    const raceRun = await enablePipelineLoop(
+      h.ctx,
+      h.chat.pipelineLoopStore,
+      'n1',
+      { maxIterations: 2, loopMode: 'manual' },
+      { gitFingerprintLoader: async () => 'fp-race', gitSummaryLoader: async () => '' },
     )
+    assert.equal(raceRun.status, 'running')
+    assert.equal(raceRun.title, 'race/ui/neon')
 
-    // Switch branch to valid pipeline/dag-loop
+    // Stop the race loop and clear round-1 pointers before verifying auto multi-round lifecycle on pipeline/dag-loop
+    await stopPipelineLoop(h.ctx, h.chat.pipelineLoopStore, raceRun.loopRunId)
     for (const id of ['n1', 'n2']) {
+      await h.ctx.sessions.patchConfig(id, { loopRunId: undefined, loopIteration: undefined })
       const rec = await h.ctx.sessions.get(id)
       if (rec?.project) rec.project.branch = 'pipeline/dag-loop'
       const sum = h.ctx.sessions.peekSummary?.(id)
