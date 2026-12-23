@@ -3,35 +3,50 @@ import type { Context } from 'cordis'
 import type { WebSocket, WebSocketServer } from 'ws'
 import type { SocketMeta } from './http-ws-auth.ts'
 import {
+  AGENT_STATE_BATCH_MS,
+  AGENT_STATE_FAST_FLUSH_MS,
+  MAX_SUBSCRIBED_AGENTS_PER_SOCKET,
   SWEEP_MAX_REAUTH_PER_TICK,
   SWEEP_REAUTH_INTERVAL_MS,
+  WS_MAX_CONTROL_FRAME_BYTES,
   WS_PER_MESSAGE_DEFLATE,
   WS_SEQ_RING_CAPACITY,
   WS_SEQ_RING_MAX_BYTES,
+  type CoarseAgentStateItem,
+  type SocketSubscriptionState,
   type TenantPredicate,
 } from './ws-hub/types.ts'
 import { SeqRingStore } from './ws-hub/replay-ring.ts'
 import { SocketRegistry } from './ws-hub/socket-registry.ts'
 import { WsAccessCache } from './ws-hub/access-cache.ts'
 import { SessionChunkCoalescer } from './ws-hub/chunk-coalescer.ts'
+import { AgentStateSummaryCoalescer } from './ws-hub/state-summary-coalescer.ts'
 import { WsHeartbeatSweeper } from './ws-hub/heartbeat-sweep.ts'
 import { WsBroadcaster } from './ws-hub/broadcaster.ts'
 import { attachWsHubServer, registerCustomWsPath } from './ws-hub/connection-manager.ts'
 
 export { deliverTenantEvent, type SocketMeta } from './http-ws-auth.ts'
 export {
+  AGENT_STATE_BATCH_MS,
+  AGENT_STATE_FAST_FLUSH_MS,
+  MAX_SUBSCRIBED_AGENTS_PER_SOCKET,
   SWEEP_MAX_REAUTH_PER_TICK,
   SWEEP_REAUTH_INTERVAL_MS,
+  WS_MAX_CONTROL_FRAME_BYTES,
   WS_PER_MESSAGE_DEFLATE,
   WS_SEQ_RING_CAPACITY,
   WS_SEQ_RING_MAX_BYTES,
+  type CoarseAgentStateItem,
+  type SocketSubscriptionState,
 } from './ws-hub/types.ts'
+export { AgentStateSummaryCoalescer } from './ws-hub/state-summary-coalescer.ts'
 
 export class HttpWsHub {
   private readonly registry = new SocketRegistry()
   private readonly seqRings: SeqRingStore
   private readonly accessCache: WsAccessCache
   private readonly chunkCoalescer: SessionChunkCoalescer
+  private readonly stateSummaryCoalescer: AgentStateSummaryCoalescer
   private readonly sweeper: WsHeartbeatSweeper
   private readonly broadcaster: WsBroadcaster
   /** 同一 HTTP server 上只能有一条 upgrade 路由；多挂几个 `ws.Server({ server })` 会互相 abort 握手。 */
@@ -59,12 +74,22 @@ export class HttpWsHub {
     this.seqRings = new SeqRingStore(opts?.seqRingCapacity)
     this.accessCache = new WsAccessCache(ctx)
     this.sweeper = new WsHeartbeatSweeper(ctx, this.registry, this.accessCache, onAuthzOrPluginsInvalidated)
+    this.stateSummaryCoalescer = new AgentStateSummaryCoalescer((batch) => {
+      this.broadcaster.deliverLocalBroadcast(
+        'agent/state-batch',
+        { items: batch.items },
+        batch.workspaceId,
+        batch.accountId,
+        '',
+      )
+    })
     this.broadcaster = new WsBroadcaster(
       ctx,
       this.registry,
       this.seqRings,
       this.accessCache,
       onAuthzOrPluginsInvalidated,
+      this.stateSummaryCoalescer,
     )
     this.chunkCoalescer = new SessionChunkCoalescer((type, payload, workspaceId, accountId) =>
       this.dispatchBroadcast(type, payload, workspaceId, accountId),
@@ -135,6 +160,7 @@ export class HttpWsHub {
         seqRings: this.seqRings,
         accessCache: this.accessCache,
         chunkCoalescer: this.chunkCoalescer,
+        stateSummaryCoalescer: this.stateSummaryCoalescer,
         sweeper: this.sweeper,
         broadcaster: this.broadcaster,
         onAuthzOrPluginsInvalidated: this.onAuthzOrPluginsInvalidated,
@@ -166,8 +192,23 @@ export class HttpWsHub {
     this.chunkCoalescer.clear()
   }
 
-  registerSocket(socket: WebSocket, meta: SocketMeta) {
-    this.registry.registerSocket(socket, meta)
+  flushAgentStateSummaries() {
+    this.stateSummaryCoalescer.flushAll()
+  }
+
+  getSubscriptionStats() {
+    return this.registry.getSubscriptionStats()
+  }
+
+  setSocketSubscriptions(
+    socket: WebSocket,
+    input: { agents: ReadonlyArray<string>; stateSummary?: boolean; stateBatchCap?: boolean },
+  ): string[] {
+    return this.registry.setSocketSubscriptions(socket, input)
+  }
+
+  registerSocket(socket: WebSocket, meta: SocketMeta, opts?: { protocolV2?: boolean }) {
+    this.registry.registerSocket(socket, meta, opts)
   }
 
   unregisterSocket(socket: WebSocket) {

@@ -1,7 +1,13 @@
 import type { WebSocket, WebSocketServer } from 'ws'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { maxWsPerAccount, type SocketMeta } from '../http-ws-auth.ts'
-import { closeOrTerminateSocket, terminateSocketSafely } from './types.ts'
+import {
+  MAX_SUBSCRIBED_AGENTS_PER_SOCKET,
+  closeOrTerminateSocket,
+  isWsSubscriptionFilterEnabled,
+  terminateSocketSafely,
+  type SocketSubscriptionState,
+} from './types.ts'
 
 export class SocketRegistry {
   readonly sockets = new Set<WebSocket>()
@@ -15,8 +21,12 @@ export class SocketRegistry {
   readonly customSocketMeta = new WeakMap<WebSocket, SocketMeta>()
   readonly socketMeta = new WeakMap<WebSocket, SocketMeta>()
   readonly socketAlive = new WeakMap<WebSocket, boolean>()
+  readonly socketSubscriptions = new WeakMap<WebSocket, SocketSubscriptionState>()
+  readonly socketsBySubscribedAgent = new Map<string, Set<WebSocket>>()
+  readonly legacyBroadcastSockets = new Set<WebSocket>()
+  readonly stateSummarySockets = new Set<WebSocket>()
 
-  registerSocket(socket: WebSocket, meta: SocketMeta): void {
+  registerSocket(socket: WebSocket, meta: SocketMeta, opts?: { protocolV2?: boolean }): void {
     if (getRuntimePolicy().enforceTenantQuotas && meta.accountId) {
       const existing = this.socketsByAccount.get(meta.accountId)
       const cap = maxWsPerAccount()
@@ -31,6 +41,16 @@ export class SocketRegistry {
     this.socketMeta.set(socket, meta)
     this.socketAlive.set(socket, true)
     this.sockets.add(socket)
+    const explicit = Boolean(opts?.protocolV2)
+    this.socketSubscriptions.set(socket, {
+      explicit,
+      agents: new Set<string>(),
+      stateSummary: false,
+      stateBatchCap: false,
+    })
+    if (!explicit) {
+      this.legacyBroadcastSockets.add(socket)
+    }
     if (meta.workspaceId) {
       let bucket = this.socketsByWorkspace.get(meta.workspaceId)
       if (!bucket) {
@@ -51,11 +71,113 @@ export class SocketRegistry {
     }
   }
 
+  setSocketSubscriptions(
+    socket: WebSocket,
+    input: { agents: ReadonlyArray<string>; stateSummary?: boolean; stateBatchCap?: boolean },
+  ): string[] {
+    let sub = this.socketSubscriptions.get(socket)
+    if (!sub) {
+      sub = { explicit: true, agents: new Set<string>(), stateSummary: false, stateBatchCap: false }
+      this.socketSubscriptions.set(socket, sub)
+    }
+    sub.explicit = true
+    this.legacyBroadcastSockets.delete(socket)
+
+    const nextAgents = new Set<string>()
+    for (const raw of input.agents) {
+      if (nextAgents.size >= MAX_SUBSCRIBED_AGENTS_PER_SOCKET) break
+      const clean = typeof raw === 'string' ? raw.trim() : ''
+      if (clean) nextAgents.add(clean)
+    }
+
+    // Remove stale agent subscriptions from inverted index
+    for (const prevAgentId of sub.agents) {
+      if (!nextAgents.has(prevAgentId)) {
+        const bucket = this.socketsBySubscribedAgent.get(prevAgentId)
+        bucket?.delete(socket)
+        if (bucket && bucket.size === 0) {
+          this.socketsBySubscribedAgent.delete(prevAgentId)
+        }
+      }
+    }
+    // Add newly subscribed agents to inverted index
+    for (const agentId of nextAgents) {
+      if (!sub.agents.has(agentId)) {
+        let bucket = this.socketsBySubscribedAgent.get(agentId)
+        if (!bucket) {
+          bucket = new Set()
+          this.socketsBySubscribedAgent.set(agentId, bucket)
+        }
+        bucket.add(socket)
+      }
+    }
+    sub.agents = nextAgents
+
+    if (input.stateSummary !== undefined) {
+      sub.stateSummary = Boolean(input.stateSummary)
+    }
+    if (input.stateBatchCap !== undefined) {
+      sub.stateBatchCap = Boolean(input.stateBatchCap)
+    }
+    if (sub.stateSummary && sub.stateBatchCap) {
+      this.stateSummarySockets.add(socket)
+    } else {
+      this.stateSummarySockets.delete(socket)
+    }
+
+    return [...nextAgents]
+  }
+
+  getSocketSubscription(socket: WebSocket): SocketSubscriptionState | undefined {
+    return this.socketSubscriptions.get(socket)
+  }
+
+  isSocketSubscribedToAgent(socket: WebSocket, agentId: string): boolean {
+    if (!agentId || !isWsSubscriptionFilterEnabled()) return true
+    const sub = this.socketSubscriptions.get(socket)
+    if (!sub || !sub.explicit) return true
+    return sub.agents.has(agentId)
+  }
+
+  hasSubscribersForAgent(agentId: string): boolean {
+    if (!agentId) return this.sockets.size > 0
+    if (!isWsSubscriptionFilterEnabled()) return this.sockets.size > 0
+    if (this.legacyBroadcastSockets.size > 0) return true
+    const bucket = this.socketsBySubscribedAgent.get(agentId)
+    return Boolean(bucket && bucket.size > 0)
+  }
+
+  getSubscriptionStats(): {
+    subscribedAgents: number
+    legacySockets: number
+    stateSummarySockets: number
+  } {
+    return {
+      subscribedAgents: this.socketsBySubscribedAgent.size,
+      legacySockets: this.legacyBroadcastSockets.size,
+      stateSummarySockets: this.stateSummarySockets.size,
+    }
+  }
+
   unregisterSocket(socket: WebSocket): void {
     const meta = this.socketMeta.get(socket)
+    const sub = this.socketSubscriptions.get(socket)
     this.sockets.delete(socket)
     this.unboundSockets.delete(socket)
+    this.legacyBroadcastSockets.delete(socket)
+    this.stateSummarySockets.delete(socket)
     this.socketAlive.delete(socket)
+    if (sub) {
+      for (const agentId of sub.agents) {
+        const bucket = this.socketsBySubscribedAgent.get(agentId)
+        bucket?.delete(socket)
+        if (bucket && bucket.size === 0) {
+          this.socketsBySubscribedAgent.delete(agentId)
+        }
+      }
+      sub.agents.clear()
+      this.socketSubscriptions.delete(socket)
+    }
     if (meta?.workspaceId) {
       const bucket = this.socketsByWorkspace.get(meta.workspaceId)
       bucket?.delete(socket)

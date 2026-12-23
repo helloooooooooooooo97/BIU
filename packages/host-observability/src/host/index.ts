@@ -371,6 +371,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return this.gaugeRegistry.registerCacheStat(name, fn)
   }
 
+  getLatestLibuvQueueMs(): number {
+    return this.runtimeCollector.getLatestLibuvQueueMs()
+  }
+
   getDiagnostics(window: '5m' | '15m' | '60m' = '15m'): DiagnosticsSnapshot & { rum: RumDiagnosticsSnapshot } {
     const now = Date.now()
     if (this.workspaceAgentProviders.size > 0) this.syncWorkspaceAgents(now)

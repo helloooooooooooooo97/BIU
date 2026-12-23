@@ -389,6 +389,12 @@ export class RuntimeCollector {
     })
   }
 
+  getLatestLibuvQueueMs(): number {
+    const samples = this.libuvSamples.toArray()
+    if (samples.length === 0) return 0
+    return round2(samples[samples.length - 1] ?? 0)
+  }
+
   private getLibuvQueueStats(): { latest: number; p95: number; max: number } {
     const samples = this.libuvSamples.toArray()
     if (samples.length === 0) return { latest: 0, p95: 0, max: 0 }

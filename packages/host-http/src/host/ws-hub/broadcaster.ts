@@ -1,4 +1,5 @@
 import type { Context } from 'cordis'
+import { LRUCache } from 'lru-cache'
 import type { WebSocket } from 'ws'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getObservabilityPort, getRealtimePort, type RealtimeBusPort } from '@biu/host-runtime/ports'
@@ -11,7 +12,10 @@ import {
   type SocketMeta,
 } from '../http-ws-auth.ts'
 import {
+  isTierAAgentEvent,
+  isWsSubscriptionFilterEnabled,
   safeWsStringify,
+  shouldCacheFrameInSeqRing,
   type RecordAccessSnapshot,
   type TenantPredicate,
   type WsRingFrame,
@@ -19,15 +23,66 @@ import {
 import type { SeqRingStore, WorkspaceSeqRing } from './replay-ring.ts'
 import type { SocketRegistry } from './socket-registry.ts'
 import type { WsAccessCache } from './access-cache.ts'
+import type { AgentStateSummaryCoalescer } from './state-summary-coalescer.ts'
+
+const MAX_TRACKED_AGENT_HEAD_SEQS = 16_384
 
 export class WsBroadcaster {
+  private readonly knownAgentHeadSeqs = new LRUCache<string, number>({ max: MAX_TRACKED_AGENT_HEAD_SEQS })
+
   constructor(
     private readonly ctx: Context,
     private readonly registry: SocketRegistry,
     private readonly seqRings: SeqRingStore,
     private readonly accessCache: WsAccessCache,
     private readonly onAuthzOrPluginsInvalidated?: (predicate?: TenantPredicate) => void,
+    private readonly stateSummaryCoalescer?: AgentStateSummaryCoalescer,
   ) {}
+
+  private noteAgentHeadSeq(type: string, agentId: string, payload: unknown): void {
+    if (type !== 'session' || !agentId || !payload || typeof payload !== 'object') return
+    const ev = (payload as { event?: { seq?: unknown } }).event
+    const seq = ev && typeof ev.seq === 'number' && Number.isInteger(ev.seq) && ev.seq >= 0 ? ev.seq : -1
+    if (seq < 0) return
+    const prev = this.knownAgentHeadSeqs.get(agentId)
+    if (prev === undefined || seq > prev) {
+      this.knownAgentHeadSeqs.set(agentId, seq)
+    }
+  }
+
+  getAgentHeadSeq(agentId: string): number | undefined {
+    const clean = agentId.trim()
+    if (!clean) return undefined
+    const known = this.knownAgentHeadSeqs.get(clean)
+    try {
+      const sessions = (
+        this.ctx as unknown as {
+          get?: (name: string) =>
+            | {
+                peek?: (id: string) => { events?: ReadonlyArray<{ seq?: number }> } | null | undefined
+                peekSummary?: (id: string) => { newestSeq?: number; eventCount?: number } | null | undefined
+              }
+            | undefined
+        }
+      ).get?.('sessions')
+      const cached = sessions?.peek?.(clean)
+      if (cached?.events?.length) {
+        for (let i = cached.events.length - 1; i >= 0; i -= 1) {
+          const s = cached.events[i]?.seq
+          if (typeof s === 'number' && Number.isInteger(s) && s >= 0) {
+            return known !== undefined ? Math.max(known, s) : s
+          }
+        }
+      }
+      const summary = sessions?.peekSummary?.(clean)
+      if (typeof summary?.newestSeq === 'number' && Number.isInteger(summary.newestSeq) && summary.newestSeq >= 0) {
+        return known !== undefined ? Math.max(known, summary.newestSeq) : summary.newestSeq
+      }
+    } catch {
+      /* optional sessions service */
+    }
+    return known
+  }
 
   async replayMissedFrames(socket: WebSocket, meta: SocketMeta, afterSeq: number): Promise<void> {
     const ring = this.seqRings.get(meta.workspaceId)
@@ -57,8 +112,15 @@ export class WsBroadcaster {
       )
       return
     }
+    const filterEnabled = isWsSubscriptionFilterEnabled()
+    const sub = this.registry.getSocketSubscription(socket)
     for (const frame of collected.frames) {
       if (socket.readyState !== socket.OPEN) break
+      if (frame.type === 'agent/state-batch') {
+        if (!sub || !sub.stateSummary || !sub.stateBatchCap) continue
+      } else if (filterEnabled && sub?.explicit && isTierAAgentEvent(frame.type) && frame.agentId) {
+        if (!sub.agents.has(frame.agentId)) continue
+      }
       if (!(await this.accessCache.canSocketReceiveFrameAsync(meta, frame))) continue
       if (frame.serialized === null) {
         const text = safeWsStringify({
@@ -143,6 +205,20 @@ export class WsBroadcaster {
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
       agentId = typeof scoped.agentId === 'string' ? scoped.agentId : ''
     }
+    this.noteAgentHeadSeq(type, agentId, payload)
+    // Early zero-subscription short-circuit for local single-node Tier A (`session`, `inbox`)
+    // before resolving session tenant or publishing to in-memory realtime bus.
+    if (
+      agentId &&
+      (type === 'session' || type === 'inbox') &&
+      isWsSubscriptionFilterEnabled() &&
+      !this.registry.hasSubscribersForAgent(agentId)
+    ) {
+      const realtime = getRealtimePort(this.ctx)
+      if (!realtime || !realtime.isDistributed) {
+        return
+      }
+    }
     workspaceId ||= currentRequestWorkspaceId()
     accountId ||= currentAccountId()
     if ((!workspaceId || !accountId) && agentId) {
@@ -212,6 +288,20 @@ export class WsBroadcaster {
         this.accessCache.evictSessionReadCache((meta) => meta.workspaceId === workspaceId)
       }
     }
+    this.noteAgentHeadSeq(type, agentId, payload)
+    if (type === 'agent/state' && this.stateSummaryCoalescer) {
+      this.stateSummaryCoalescer.ingest(payload, workspaceId, accountId)
+    }
+
+    const filterEnabled = isWsSubscriptionFilterEnabled()
+    const isTierA = Boolean(agentId && isTierAAgentEvent(type))
+    // Zero-subscription short-circuit for Tier A (`session`, `inbox`, detailed `agent/state`):
+    // When no socket is subscribed to this agentId (and no legacy v1 socket is connected),
+    // skip WorkspaceSeqRing, JSON.stringify, and async RBAC delivery completely!
+    if (filterEnabled && isTierA && !this.registry.hasSubscribersForAgent(agentId)) {
+      return
+    }
+
     const obs = getObservabilityPort(this.ctx)
     const droppable = isDroppableStreamEvent(type, payload)
     const accountScopedDb = type === 'database' && Boolean(accountId) && isAccountScopedDatabaseEvent(payload)
@@ -220,7 +310,7 @@ export class WsBroadcaster {
     const ts = Date.now()
     let ring: WorkspaceSeqRing | null = null
     let ringFrame: WsRingFrame | null = null
-    if (type !== 'clock') {
+    if (shouldCacheFrameInSeqRing(type)) {
       ring = this.seqRings.getOrCreate(workspaceId)
       ringFrame = ring.push({
         type,
@@ -235,6 +325,8 @@ export class WsBroadcaster {
       })
     }
     if (this.registry.sockets.size === 0) return
+    if (type === 'agent/state-batch' && this.registry.stateSummarySockets.size === 0) return
+
     let serialized: string | null = null
     let serializeFailed = false
     const getData = (): string | null => {
@@ -267,14 +359,28 @@ export class WsBroadcaster {
         this.registry.unregisterSocket(socket)
       }
     }
+    const isAgentAllowedForSocket = (socket: WebSocket): boolean => {
+      if (!isTierA || !filterEnabled) return true
+      return this.registry.isSocketSubscribedToAgent(socket, agentId)
+    }
     const sendIfEligible = (socket: WebSocket) => {
       if (socket.readyState !== socket.OPEN) return
+      if (!isAgentAllowedForSocket(socket)) return
       const meta = this.registry.socketMeta.get(socket)
       if (!deliverTenantEvent(meta ?? {}, type, { workspaceId, accountId })) return
       if (accountScopedDb && meta?.accountId && meta.accountId !== accountId) return
       sendTracked(socket)
     }
     try {
+      if (type === 'agent/state-batch') {
+        for (const socket of [...this.registry.stateSummarySockets]) {
+          if (socket.readyState !== socket.OPEN) continue
+          const meta = this.registry.socketMeta.get(socket)
+          if (!deliverTenantEvent(meta ?? {}, type, { workspaceId, accountId })) continue
+          sendTracked(socket)
+        }
+        return
+      }
       if (!isGlobal) {
         if (workspaceId) {
           const accountStore = getAccountPort(this.ctx)?.store as
@@ -294,6 +400,7 @@ export class WsBroadcaster {
               if (ownerSockets && ownerSockets.size > 0) {
                 for (const socket of [...ownerSockets]) {
                   if (socket.readyState !== socket.OPEN) continue
+                  if (!isAgentAllowedForSocket(socket)) continue
                   const meta = this.registry.socketMeta.get(socket)
                   if (meta?.workspaceId === workspaceId) sendTracked(socket)
                 }
@@ -304,17 +411,30 @@ export class WsBroadcaster {
                 if (!acctSockets || acctSockets.size === 0) continue
                 for (const socket of [...acctSockets]) {
                   if (socket.readyState !== socket.OPEN) continue
+                  if (!isAgentAllowedForSocket(socket)) continue
                   const meta = this.registry.socketMeta.get(socket)
                   if (meta?.workspaceId === workspaceId) sendTracked(socket)
                 }
               }
             } else {
-              void this.deliverSessionBroadcastAsync(workspaceId, agentId, accountId, sendTracked, obs).catch(
-                () => undefined,
-              )
+              void this.deliverSessionBroadcastAsync(
+                workspaceId,
+                agentId,
+                accountId,
+                sendTracked,
+                obs,
+                isTierA && filterEnabled,
+              ).catch(() => undefined)
             }
             if (this.registry.unboundSockets.size > 0) {
               for (const socket of this.registry.unboundSockets) sendIfEligible(socket)
+            }
+            return
+          } else if (isTierA && filterEnabled && this.registry.legacyBroadcastSockets.size === 0) {
+            // Fast path when all connected sockets use explicit v2 subscriptions: iterate only inverted index bucket!
+            const subBucket = this.registry.socketsBySubscribedAgent.get(agentId)
+            if (subBucket && subBucket.size > 0) {
+              for (const socket of [...subBucket]) sendIfEligible(socket)
             }
             return
           } else if ((type !== 'database' || accountScopedDb) && accountId) {
@@ -328,6 +448,12 @@ export class WsBroadcaster {
               for (const socket of wsSockets) sendIfEligible(socket)
             }
           }
+        } else if (isTierA && filterEnabled && this.registry.legacyBroadcastSockets.size === 0) {
+          const subBucket = this.registry.socketsBySubscribedAgent.get(agentId)
+          if (subBucket && subBucket.size > 0) {
+            for (const socket of [...subBucket]) sendIfEligible(socket)
+          }
+          return
         } else if (accountId) {
           const acctSockets = this.registry.socketsByAccount.get(accountId)
           if (acctSockets && acctSockets.size > 0) {
@@ -505,12 +631,15 @@ export class WsBroadcaster {
     accountId: string,
     sendTracked: (socket: WebSocket) => void,
     obs: ReturnType<typeof getObservabilityPort>,
+    filterBySubscription = false,
   ): Promise<void> {
     let sent = 0
     const send = (socket: WebSocket) => {
       sendTracked(socket)
       sent += 1
     }
+    const isSubscribed = (socket: WebSocket) =>
+      !filterBySubscription || this.registry.isSocketSubscribedToAgent(socket, agentId)
     try {
       const visibility = await this.accessCache.resolveSessionVisibilityAsync(workspaceId, agentId, accountId)
       if (visibility.kind === 'private') {
@@ -518,6 +647,7 @@ export class WsBroadcaster {
         if (ownerSockets && ownerSockets.size > 0) {
           for (const socket of [...ownerSockets]) {
             if (socket.readyState !== socket.OPEN) continue
+            if (!isSubscribed(socket)) continue
             const meta = this.registry.socketMeta.get(socket)
             if (meta?.workspaceId === workspaceId) {
               send(socket)
@@ -530,6 +660,7 @@ export class WsBroadcaster {
           if (!acctSockets || acctSockets.size === 0) continue
           for (const socket of [...acctSockets]) {
             if (socket.readyState !== socket.OPEN) continue
+            if (!isSubscribed(socket)) continue
             const meta = this.registry.socketMeta.get(socket)
             if (meta?.workspaceId === workspaceId) {
               send(socket)
@@ -537,13 +668,17 @@ export class WsBroadcaster {
           }
         }
       } else {
-        const wsSockets = this.registry.socketsByWorkspace.get(workspaceId)
-        if (wsSockets && wsSockets.size > 0) {
+        const candidateSockets =
+          filterBySubscription && this.registry.legacyBroadcastSockets.size === 0
+            ? this.registry.socketsBySubscribedAgent.get(agentId)
+            : this.registry.socketsByWorkspace.get(workspaceId)
+        if (candidateSockets && candidateSockets.size > 0) {
           const perAccountAllowed = new Map<string, boolean>()
-          for (const socket of [...wsSockets]) {
+          for (const socket of [...candidateSockets]) {
             if (socket.readyState !== socket.OPEN) continue
+            if (!isSubscribed(socket)) continue
             const meta = this.registry.socketMeta.get(socket)
-            if (!meta) continue
+            if (!meta || meta.workspaceId !== workspaceId) continue
             let eligible = false
             if ((accountId && meta.accountId === accountId) || (!accountId && !meta.accountId)) {
               eligible = true

@@ -191,6 +191,42 @@ function parseWindow(raw: string | null, fallback: '5m' | '15m' | '60m' = '15m')
   return fallback
 }
 
+const DIAGNOSTICS_CACHE_TTL_MS = 2_000
+
+type DiagnosticsTraceList = DiagnosticsSnapshot['slowTraces']
+
+function stripTraceSpans(traces: DiagnosticsTraceList | undefined): DiagnosticsTraceList | undefined {
+  if (!Array.isArray(traces)) return traces
+  return traces.map((trace) => {
+    const rawSpans = (trace as { spans?: unknown[] }).spans
+    const existingCount = (trace as { spanCount?: number }).spanCount
+    const spanCount =
+      typeof existingCount === 'number'
+        ? existingCount
+        : Array.isArray(rawSpans)
+          ? rawSpans.length
+          : 0
+    if (rawSpans === undefined && typeof existingCount === 'number') {
+      return trace
+    }
+    const { spans: _stripped, ...rest } = trace as DiagnosticsTraceList[number] & { spans?: unknown }
+    return {
+      ...rest,
+      spanCount,
+    }
+  })
+}
+
+export function summarizeDiagnosticsSnapshot(snapshot: DiagnosticsSnapshot): DiagnosticsSnapshot {
+  return {
+    ...snapshot,
+    slowTraces: stripTraceSpans(snapshot.slowTraces) ?? [],
+    ...(snapshot.recentTraces !== undefined
+      ? { recentTraces: stripTraceSpans(snapshot.recentTraces) }
+      : {}),
+  }
+}
+
 function buildSafeEnvSummary(): Record<string, string | number | boolean> {
   const policy = getRuntimePolicy()
   return {
@@ -214,6 +250,8 @@ export function registerObservabilityRoutes(
   http: HttpRouteRegistrar,
   obs: ObservabilityRouteTarget,
 ): void {
+  const diagnosticsCache = new Map<string, { ts: number; data: DiagnosticsSnapshot }>()
+
   http.route(
     'GET',
     '/metrics',
@@ -236,8 +274,20 @@ export function registerObservabilityRoutes(
     async (route) => {
       if (!(await requireOpsAdminAsync(ctx, route))) return
       const window = parseWindow(route.query.get('window'), '15m')
+      const mode = route.query.get('mode') === 'full' ? 'full' : 'summary'
+      const cacheKey = `${window}:${mode}`
+      const now = Date.now()
+      const cached = diagnosticsCache.get(cacheKey)
+      let payload: DiagnosticsSnapshot
+      if (cached && now - cached.ts < DIAGNOSTICS_CACHE_TTL_MS) {
+        payload = cached.data
+      } else {
+        const full = obs.getDiagnostics(window)
+        payload = mode === 'full' ? full : summarizeDiagnosticsSnapshot(full)
+        diagnosticsCache.set(cacheKey, { ts: now, data: payload })
+      }
       route.res.setHeader('cache-control', 'no-store')
-      route.send(200, obs.getDiagnostics(window))
+      route.send(200, payload)
     },
     { scope: 'host' },
   )
@@ -512,6 +562,7 @@ export function registerObservabilityRoutes(
     async (route) => {
       if (!(await requireOpsAdminAsync(ctx, route))) return
       obs.reset()
+      diagnosticsCache.clear()
       route.send(200, { ok: true, resetAt: Date.now() })
     },
     { scope: 'host' },

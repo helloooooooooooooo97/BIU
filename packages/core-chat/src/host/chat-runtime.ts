@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { enrichSessionProject, resolveAcpContextWindowTokens } from '@biu/host-sessions'
 import { sliceTailTurns } from '@biu/host-sessions/window'
 import { runWithToolPolicy } from '@biu/host-tools'
@@ -219,7 +220,110 @@ export function readAgentStateSnapshot(
   }
 }
 
-export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
+export const DEFAULT_AGENT_TAIL_TURNS = 20
+export const TOOL_RESULT_DETAIL_MAX_BYTES = 4096
+
+function truncateUtf8String(input: string, maxBytes: number): string {
+  const buf = Buffer.from(input, 'utf8')
+  if (buf.byteLength <= maxBytes) return input
+  let end = maxBytes
+  // Walk back past UTF-8 continuation bytes (10xxxxxx) so we never split a codepoint
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+    end -= 1
+  }
+  return buf.subarray(0, end).toString('utf8')
+}
+
+export function slimSessionEventsForHttp(
+  events: SessionEvent[],
+  opts?: { full?: boolean; maxToolResultBytes?: number },
+): SessionEvent[] {
+  if (opts?.full) return events
+  const maxBytes = opts?.maxToolResultBytes ?? TOOL_RESULT_DETAIL_MAX_BYTES
+  let changed = false
+  const out = events.map((event) => {
+    if (event.type === 'system/prompt' && typeof event.text === 'string' && event.text.length > 0) {
+      changed = true
+      return {
+        ...event,
+        text: '',
+        truncated: true,
+        originalBytes: Buffer.byteLength(event.text, 'utf8'),
+      } as SessionEvent
+    }
+    if (event.type === 'tool/result' && typeof event.detail === 'string') {
+      const byteLength = Buffer.byteLength(event.detail, 'utf8')
+      if (byteLength > maxBytes) {
+        changed = true
+        return {
+          ...event,
+          detail: truncateUtf8String(event.detail, maxBytes),
+          truncated: true,
+          originalBytes: byteLength,
+        } as SessionEvent
+      }
+    }
+    return event
+  })
+  return changed ? out : events
+}
+
+export interface CachedChatConfigResponse {
+  etag: string
+  body: Buffer
+  createdAt: number
+}
+
+const CHAT_CONFIG_CACHE_MAX_ENTRIES = 128
+const CHAT_CONFIG_CLOUD_TTL_MS = 5_000
+
+export class ChatConfigResponseCache {
+  private readonly entries = new Map<string, CachedChatConfigResponse>()
+
+  getOrBuild(accountKey: string, buildView: () => unknown): CachedChatConfigResponse {
+    const key = accountKey || '__local__'
+    const now = Date.now()
+    const existing = this.entries.get(key)
+    const isCloud = getRuntimeCapabilities().isCloudMode
+    if (existing && (!isCloud || now - existing.createdAt < CHAT_CONFIG_CLOUD_TTL_MS)) {
+      return existing
+    }
+    const json = JSON.stringify(buildView()) ?? '{}'
+    const body = Buffer.from(json, 'utf8')
+    const digest = createHash('sha256').update(body).digest('base64url').slice(0, 16)
+    const entry: CachedChatConfigResponse = {
+      etag: `W/"cfg-${digest}"`,
+      body,
+      createdAt: now,
+    }
+    this.entries.delete(key)
+    if (this.entries.size >= CHAT_CONFIG_CACHE_MAX_ENTRIES) {
+      const oldest = this.entries.keys().next().value
+      if (oldest !== undefined) this.entries.delete(oldest)
+    }
+    this.entries.set(key, entry)
+    return entry
+  }
+
+  invalidate(accountKey?: string): void {
+    if (accountKey === undefined) {
+      this.entries.clear()
+      return
+    }
+    this.entries.delete(accountKey || '__local__')
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+}
+
+export async function openSessionHttpPayload(
+  ctx: Context,
+  id: string,
+  limitTurns: number,
+  opts?: { full?: boolean },
+) {
   const record = await ctx.sessions.get(id)
   const sessions = ctx.sessions as typeof ctx.sessions & {
     inWorkspaceAsync?: (agentId: string) => Promise<boolean>
@@ -234,6 +338,7 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     return { status: 404 as const, body: { error: 'unknown session' } }
   }
   const window = sliceTailTurns(record.events, limitTurns)
+  const events = slimSessionEventsForHttp(window.events, opts)
   const agentState = readAgentStateSnapshot(ctx, record.id, {
     config: record.config,
     events: record.events,
@@ -246,7 +351,7 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     id: record.id,
     version: record.version,
     agentState,
-    events: window.events,
+    events,
     hasMore: window.hasMore,
     totalTurns: window.totalTurns,
     totalEvents: window.totalEvents,

@@ -1,5 +1,10 @@
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import type { SessionChunkBufferEntry } from './types.ts'
+import {
+  CHUNK_COALESCER_BASE_MS,
+  CHUNK_COALESCER_BUSY_MS,
+  CHUNK_COALESCER_BUSY_THRESHOLD,
+  type SessionChunkBufferEntry,
+} from './types.ts'
 
 export class SessionChunkCoalescer {
   private readonly sessionChunkBuffers = new Map<string, SessionChunkBufferEntry>()
@@ -31,8 +36,11 @@ export class SessionChunkCoalescer {
     )
   }
 
-  /** Coalesce rapid `assistant/chunk` tokens into 25ms WS frames while strictly preserving event order. */
-  enqueue(payload: unknown, coalesceMs = 25): void {
+  /**
+   * Coalesce rapid `assistant/chunk` tokens into 25ms WS frames (adaptive 50ms when >5 active buffers)
+   * while strictly preserving event order.
+   */
+  enqueue(payload: unknown, coalesceMs = CHUNK_COALESCER_BASE_MS): void {
     if (!payload || typeof payload !== 'object') {
       this.dispatchBroadcast('session', payload)
       return
@@ -71,9 +79,13 @@ export class SessionChunkCoalescer {
       }
       this.flush(agentId)
     }
+    const effectiveWindowMs =
+      this.sessionChunkBuffers.size > CHUNK_COALESCER_BUSY_THRESHOLD
+        ? Math.max(coalesceMs, CHUNK_COALESCER_BUSY_MS)
+        : coalesceMs
     const timer = setTimeout(() => {
       this.flush(agentId)
-    }, coalesceMs)
+    }, effectiveWindowMs)
     timer.unref?.()
     this.sessionChunkBuffers.set(agentId, {
       payload: rec,

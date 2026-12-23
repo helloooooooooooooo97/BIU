@@ -393,7 +393,7 @@ export async function serveStatic(
               const data = await readFile(fullPath)
               return await encodeHttpPayloadAsync(data, type, acceptEncoding, {
                 cacheKey,
-                staticQuality: 6,
+                staticQuality: 4,
                 skipMissCount: Boolean(preferred),
               })
             } finally {
