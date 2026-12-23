@@ -1275,9 +1275,11 @@ html.dark .traj-usage-ring.is-hist {
   background: var(--biu-color-bg);
 }
 
-.fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed) {
+.fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed),
+.inspector-database-page .fsdb-right-body:has(.chat-pane-embed) {
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-padding-bottom: 0;
 }
 
 .fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed) > .app-pane-in,
@@ -1420,6 +1422,7 @@ html.dark .traj-usage-ring.is-hist {
   box-sizing: border-box;
   padding: 0 0 calc(1rem + 5px);
   background: transparent;
+  overflow-anchor: none;
   pointer-events: none;
   font-size: var(--biu-chat-ui-font-size);
 }

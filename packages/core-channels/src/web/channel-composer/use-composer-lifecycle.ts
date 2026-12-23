@@ -73,7 +73,7 @@ export function useComposerLifecycle({
   resetAttachments: (resetUploading?: boolean) => void
   clearMentionSession: () => void
 }) {
-  const { refs: pickRefs } = usePickState(pick)
+  const { refs: pickRefs } = usePickState(embed ? (pick ?? null) : pick)
 
   // 响应全局聚焦事件
   useEffect(() => {

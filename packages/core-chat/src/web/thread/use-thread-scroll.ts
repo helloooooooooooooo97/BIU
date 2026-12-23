@@ -294,7 +294,7 @@ export function useThreadScroll({
 
   useLayoutEffect(() => {
     if (!pending || !latestUserId) return
-    if (followedUserRef.current === latestUserId && followAnchorRef.current === latestUserId) return
+    if (followedUserRef.current === latestUserId) return
     const parent = scrollRef.current
     stickToBottomRef.current = true
     followAnchorRef.current = latestUserId

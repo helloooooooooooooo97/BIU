@@ -139,7 +139,7 @@ export function insertPickChips(editor: Editor, refs: PickRef[]) {
   if (!refs.length || editor.isDestroyed) return
   editor
     .chain()
-    .focus()
+    .focus(undefined, { scrollIntoView: false })
     .insertContent(refs.map(chipContent))
     .run()
 }

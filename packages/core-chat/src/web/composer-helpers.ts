@@ -64,9 +64,9 @@ export type SlashState = {
 
 export { handleComposerFormDragOver, runWithBoolFlag } from '@biu/biu-ui/composer-dom'
 
-export function readDroppedUriList(dt: DataTransfer): string {
+export function readDroppedUriList(dt: DataTransfer, allowPlainFallback = true): string {
   try {
-    return dt.getData('text/uri-list') || dt.getData('text/plain') || ''
+    return dt.getData('text/uri-list') || (allowPlainFallback ? dt.getData('text/plain') : '') || ''
   } catch {
     return ''
   }
@@ -295,6 +295,29 @@ export function handleComposerEditorKeyDown(opts: {
   return false
 }
 
+export function scrollComposerSelectionIntoEditor(view: {
+  dom: HTMLElement
+  state: { selection: { head: number } }
+  coordsAtPos: (pos: number, side?: number) => { top: number; bottom: number }
+}): boolean {
+  const box = view.dom.closest<HTMLElement>('.composer-editor')
+  if (!box || box.scrollHeight <= box.clientHeight + 1) return true
+  try {
+    const caret = view.coordsAtPos(view.state.selection.head, 1)
+    const rect = box.getBoundingClientRect()
+    if (rect.height <= 0) return true
+    const margin = 4
+    if (caret.top < rect.top + margin) {
+      box.scrollTop -= rect.top + margin - caret.top
+    } else if (caret.bottom > rect.bottom - margin) {
+      box.scrollTop += caret.bottom - (rect.bottom - margin)
+    }
+  } catch {
+    /* jsdom 或尚未完成布局时忽略坐标查询异常 */
+  }
+  return true
+}
+
 export function syncComposerEditorUpdate(opts: {
   editor: Editor
   form: HTMLFormElement | null
@@ -303,10 +326,12 @@ export function syncComposerEditorUpdate(opts: {
   pick?: PickService
   scheduleCanSubmit: (plain: string, tools: string[], picks: number, imageCount: number) => void
   setExpanded: (expanded: boolean) => void
+  setHasEditorPicks?: (hasPicks: boolean) => void
   schedulePersistDraft: (text: string) => void
 }): Set<string> {
   const { editor, form, picked, pendingImageCount, pick } = opts
   const packed = serializeComposer(editor)
+  opts.setHasEditorPicks?.(packed.refs.length > 0)
   opts.scheduleCanSubmit(packed.plain, picked, packed.refs.length, pendingImageCount)
   const forcedExpanded =
     packed.plain.includes('\n') || packed.refs.length > 0 || picked.length > 0 || pendingImageCount > 0
