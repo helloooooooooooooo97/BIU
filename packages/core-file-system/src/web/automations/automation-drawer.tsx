@@ -302,7 +302,7 @@ export function AutomationDrawer({
             </div>
           </div>
 
-          <div className="fsdb-auto-body">
+          <div className={`fsdb-auto-body${view.kind === 'edit' ? ' is-editor' : ''}`}>
             {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
 
             {view.kind === 'list' ? (
