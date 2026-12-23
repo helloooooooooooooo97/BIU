@@ -5,6 +5,30 @@ import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 export { posixShellArgv, posixShellBin, hostShellKind, describeHostRuntime } from './posix-shell.ts'
+export {
+  isHeavyCommand,
+  resolveChildConcurrencyWorkers,
+  resolveHeavyCmdConcurrency,
+  resolveHeavyCmdMaxQueue,
+  resolveHeavyCmdQueueTimeoutMs,
+  resolveLightCmdConcurrency,
+  sanitizeChildProcessEnv,
+  stripPreserveSymlinksFromNodeOptions,
+  wrapArgvWithOsPriority,
+  type OsPriorityTier,
+  type SanitizeChildEnvOptions,
+  type WrapOsPriorityOptions,
+} from './priority.ts'
+import {
+  isHeavyCommand,
+  resolveHeavyCmdConcurrency,
+  resolveHeavyCmdMaxQueue,
+  resolveHeavyCmdQueueTimeoutMs,
+  resolveLightCmdConcurrency,
+  sanitizeChildProcessEnv,
+  wrapArgvWithOsPriority,
+  type OsPriorityTier,
+} from './priority.ts'
 
 export interface SpawnProgress {
   stdout: string
@@ -168,6 +192,8 @@ export class ConcurrencyLimiter {
 
 export class SubprocessService extends Service {
   private limiter = new ConcurrencyLimiter()
+  private heavyLimiter = new ConcurrencyLimiter()
+  private lightLimiter = new ConcurrencyLimiter()
   private tenantLimiters = new Map<string, ConcurrencyLimiter>()
   private activeStops = new Set<() => void>()
   private disposed = false
@@ -183,21 +209,46 @@ export class SubprocessService extends Service {
     )
   }
 
-  getGaugeStats(): { active: number; limit: number; queued: number } {
-    let queued = this.limiter.pendingCount
+  getGaugeStats(): {
+    active: number
+    limit: number
+    queued: number
+    heavyActive: number
+    heavyLimit: number
+    heavyQueued: number
+    lightActive: number
+    lightLimit: number
+    lightQueued: number
+  } {
+    let queued = this.limiter.pendingCount + this.heavyLimiter.pendingCount + this.lightLimiter.pendingCount
     for (const limiter of this.tenantLimiters.values()) {
       queued += limiter.pendingCount
     }
+    const globalLimit = sandboxMaxConcurrency()
+    const heavyLimit = resolveHeavyCmdConcurrency()
+    const lightLimit = resolveLightCmdConcurrency()
     return {
-      active: Math.max(this.limiter.activeCount, this.activeStops.size),
-      limit: sandboxMaxConcurrency(),
+      active: Math.max(
+        this.limiter.activeCount,
+        this.heavyLimiter.activeCount + this.lightLimiter.activeCount,
+        this.activeStops.size,
+      ),
+      limit: globalLimit > 0 ? globalLimit : heavyLimit + lightLimit,
       queued,
+      heavyActive: this.heavyLimiter.activeCount,
+      heavyLimit,
+      heavyQueued: this.heavyLimiter.pendingCount,
+      lightActive: this.lightLimiter.activeCount,
+      lightLimit,
+      lightQueued: this.lightLimiter.pendingCount,
     }
   }
 
   private disposeAll() {
     this.disposed = true
     this.limiter.dispose()
+    this.heavyLimiter.dispose()
+    this.lightLimiter.dispose()
     for (const limiter of this.tenantLimiters.values()) {
       limiter.dispose()
     }
@@ -239,6 +290,8 @@ export class SubprocessService extends Service {
     validateSpawnArgv(req.argv)
     const wrapped = this.ctx.sandbox.wrap(req)
     validateSpawnArgv(wrapped.argv)
+    const heavy = isHeavyCommand(wrapped.argv)
+    const tier: OsPriorityTier = heavy ? 'heavy' : 'light'
     const tenantLimit = tenantMaxConcurrency()
     const tenantKey = currentTenantScope().key
     const tenantLimiter = tenantLimit > 0 && tenantKey !== '\0' ? this.getTenantLimiter(tenantKey) : null
@@ -255,7 +308,7 @@ export class SubprocessService extends Service {
       const durationMs = Math.max(0, performance.now() - runStarted)
       const startOffsetMs = Math.max(0, Date.now() - durationMs - trace.startedAt)
       const cmdName = String(wrapped.argv[0] ?? 'subprocess').slice(0, 80)
-      const meta: Record<string, string | number | boolean> = {}
+      const meta: Record<string, string | number | boolean> = { tier }
       if (code !== null) meta.exitCode = code
       if (totalQueueWaitMs > 0) meta.queueWaitMs = Math.round(totalQueueWaitMs * 100) / 100
       obs.recordSpan({
@@ -267,39 +320,61 @@ export class SubprocessService extends Service {
         ...(Object.keys(meta).length > 0 ? { meta } : {}),
       })
     }
+    const cleanupIdleTenant = () => {
+      if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
+        this.tenantLimiters.delete(tenantKey)
+      }
+    }
     const releaseTenant = tenantLimiter ? await tenantLimiter.acquire(tenantLimit, signal, { onQueueWait }) : () => {}
     let releaseGlobal: () => void
     try {
       releaseGlobal = await this.limiter.acquire(sandboxMaxConcurrency(), signal, { onQueueWait })
     } catch (error) {
       releaseTenant()
-      if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
-        this.tenantLimiters.delete(tenantKey)
-      }
+      cleanupIdleTenant()
+      throw error
+    }
+    let releaseTier: () => void
+    try {
+      const tierLimiter = heavy ? this.heavyLimiter : this.lightLimiter
+      const tierLimit = heavy ? resolveHeavyCmdConcurrency() : resolveLightCmdConcurrency()
+      const tierOptions: ConcurrencyAcquireOptions = heavy
+        ? {
+            maxQueue: resolveHeavyCmdMaxQueue(),
+            queueTimeoutMs: resolveHeavyCmdQueueTimeoutMs(),
+            onQueueWait,
+          }
+        : { onQueueWait }
+      releaseTier = await tierLimiter.acquire(tierLimit, signal, tierOptions)
+    } catch (error) {
+      releaseGlobal()
+      releaseTenant()
+      cleanupIdleTenant()
       throw error
     }
     let released = false
     const release = () => {
       if (released) return
       released = true
+      releaseTier()
       releaseGlobal()
       releaseTenant()
-      if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
-        this.tenantLimiters.delete(tenantKey)
-      }
+      cleanupIdleTenant()
     }
     if (this.disposed) {
       release()
       throw new Error('subprocess service disposed')
     }
+    const spawnEnv = sanitizeChildProcessEnv(wrapped.env, tier)
+    const spawnArgv = wrapArgvWithOsPriority(wrapped.argv, tier)
     return new Promise((resolve, reject) => {
       let child: ChildProcess
       try {
         // Unix：独立进程组，超时才能杀管道子进程。否则只 SIGTERM shell，
         // grep|cat 仍占着 stdout，child.close 永远不来，agent 整回合卡死。
-        child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
+        child = spawn(spawnArgv[0]!, spawnArgv.slice(1), {
           cwd: wrapped.cwd,
-          env: wrapped.env,
+          env: spawnEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           detached: process.platform !== 'win32',

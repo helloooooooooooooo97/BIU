@@ -22,6 +22,11 @@ import {
   AcpAgentRunner,
   AcpSessionPool,
   AcpStdioClient,
+  DEFAULT_ACP_IDLE_TTL_EPHEMERAL_MS,
+  DEFAULT_ACP_IDLE_TTL_LOADABLE_MS,
+  DEFAULT_LOAD_SESSION_TIMEOUT_MS,
+  MAX_IDLE_TOKEN_AGE_MS,
+  PRESET_AVAILABILITY_CACHE_TTL_MS,
   buildAcpConfigFromPreset,
   buildAcpHandoffPrefix,
   buildAcpProcessEnv,
@@ -32,7 +37,9 @@ import {
   listAcpPresetsWithAvailability,
   pickAcpPermissionOption,
   probeAcpAgent,
+  resolveAcpBinaryPath,
   resolveAcpBiuMcpMode,
+  resolveAcpMaxLiveProcesses,
   resolveAcpPresetStatus,
 } from './index.ts'
 import { resetAcpPresetsCache } from './presets.ts'
@@ -46,6 +53,7 @@ import { AgentLoopService } from '../loop/index.ts'
  */
 const MOCK_ACP_SERVER_SCRIPT = `
 const fs = require('node:fs');
+const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let nextId = 100;
@@ -55,7 +63,13 @@ const pendingPerm = new Map();
 let activePrompt = null;
 const logFile = process.env.MOCK_ACP_LOG_FILE || '';
 const httpMcpCap = process.env.MOCK_ACP_HTTP_MCP_CAP;
+const loadSessionCap = process.env.MOCK_ACP_LOAD_SESSION_CAP;
 const rejectHttpMcp = process.env.MOCK_ACP_REJECT_HTTP_MCP === '1';
+
+if (process.env.MOCK_ACP_GRANDCHILD_PID_FILE) {
+  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  fs.writeFileSync(process.env.MOCK_ACP_GRANDCHILD_PID_FILE, String(grandchild.pid), 'utf8');
+}
 
 function recordCall(entry) {
   if (!logFile) return;
@@ -84,7 +98,7 @@ rl.on('line', (line) => {
 
   if (msg.method === 'initialize') {
     const agentCapabilities = {
-      loadSession: true,
+      loadSession: loadSessionCap !== 'false',
       promptCapabilities: { image: true },
     };
     if (httpMcpCap === 'false') {
@@ -116,6 +130,15 @@ rl.on('line', (line) => {
               BIU_WORKSPACE_ID: process.env.BIU_WORKSPACE_ID ?? null,
               BIU_AGENT_ID: process.env.BIU_AGENT_ID ?? null,
               BIU_CLI_PROFILE: process.env.BIU_CLI_PROFILE ?? null,
+            },
+          }
+        : {}),
+      ...(process.env.MOCK_ACP_LOG_RUNTIME_ENV === '1'
+        ? {
+            runtimeEnv: {
+              UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? null,
+              NODE_OPTIONS: process.env.NODE_OPTIONS ?? null,
+              VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? null,
             },
           }
         : {}),
@@ -2467,6 +2490,336 @@ describe('ACP CLI-first auth env injection, scrubbing, and MCP policy switch', (
       assert.equal(fakeSessions.record.events.filter((ev) => ev.type === 'system/compact').length, 0)
     } finally {
       pool.disposeAll()
+    }
+  })
+
+  it('increases loadSession RPC timeout to 60s, sanitizes ACP child env, and kills detached process group grandchildren on close()', async () => {
+    assert.equal(DEFAULT_LOAD_SESSION_TIMEOUT_MS, 60_000)
+    assert.equal(PRESET_AVAILABILITY_CACHE_TTL_MS, 120_000)
+
+    const logPath = join(mockDir, `acp-env-pgid-${Date.now()}.jsonl`)
+    const pidFile = join(mockDir, `acp-grandchild-${Date.now()}.pid`)
+    const prevNodeOpts = process.env.NODE_OPTIONS
+    const prevUv = process.env.UV_THREADPOOL_SIZE
+    process.env.NODE_OPTIONS = '--preserve-symlinks'
+    process.env.UV_THREADPOOL_SIZE = '16'
+
+    const pool = new AcpSessionPool({ sweepIntervalMs: 0 })
+    try {
+      const entry = await pool.acquire(
+        'agent-pgid-check',
+        mockAcpConfig({
+          env: {
+            MOCK_ACP_LOG_FILE: logPath,
+            MOCK_ACP_LOG_RUNTIME_ENV: '1',
+            MOCK_ACP_GRANDCHILD_PID_FILE: pidFile,
+          },
+        }),
+        mockDir,
+      )
+      assert.ok(entry.client.isAlive())
+
+      const rawLog = await readFile(logPath, 'utf8')
+      const firstNew = rawLog
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { method?: string; runtimeEnv?: Record<string, string | null> })
+        .find((row) => row.method === 'session/new')
+      assert.ok(firstNew?.runtimeEnv)
+      assert.equal(firstNew.runtimeEnv.UV_THREADPOOL_SIZE, '4')
+      assert.equal(firstNew.runtimeEnv.NODE_OPTIONS, null)
+      assert.ok(firstNew.runtimeEnv.VITEST_MAX_WORKERS === '1' || firstNew.runtimeEnv.VITEST_MAX_WORKERS === '2')
+
+      if (process.platform !== 'win32') {
+        const grandchildPid = Number((await readFile(pidFile, 'utf8')).trim())
+        assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
+        // Confirm grandchild is alive before close
+        process.kill(grandchildPid, 0)
+
+        pool.dispose('agent-pgid-check')
+
+        // Wait up to 2s for SIGTERM on process group to terminate the grandchild
+        let dead = false
+        for (let i = 0; i < 40; i += 1) {
+          try {
+            process.kill(grandchildPid, 0)
+            await new Promise((r) => setTimeout(r, 50))
+          } catch {
+            dead = true
+            break
+          }
+        }
+        assert.equal(dead, true, `grandchild pid ${grandchildPid} should be terminated with detached process group`)
+      }
+    } finally {
+      pool.disposeAll()
+      if (prevNodeOpts === undefined) delete process.env.NODE_OPTIONS
+      else process.env.NODE_OPTIONS = prevNodeOpts
+      if (prevUv === undefined) delete process.env.UV_THREADPOOL_SIZE
+      else process.env.UV_THREADPOOL_SIZE = prevUv
+      await unlink(logPath).catch(() => undefined)
+      await unlink(pidFile).catch(() => undefined)
+    }
+  })
+
+  it('fixes token leak: persistent onProcessExit survives setHandlers({}) and revokes CLI token on idle crash or dead pool.get()', async () => {
+    const { bindAgentTokenContext, resolveAgentTokenContext } = await import('@biu/host-runtime/data-paths')
+    const pool = new AcpSessionPool({ sweepIntervalMs: 0 })
+    const revokedTokens: string[] = []
+    try {
+      const ctx = new Context()
+      const fakeSessions = createFakeSessions({
+        id: 'agent-idle-crash',
+        version: 1,
+        project: { name: 'crash', path: mockDir },
+        config: {
+          title: 'ACP Idle Crash Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig(),
+        },
+        events: [],
+      })
+      ctx.provide('sessions' as never, fakeSessions as never)
+
+      const mintedToken = `tok-idle-crash-${Date.now()}`
+      bindAgentTokenContext(mintedToken, {
+        callerAgentId: 'agent-idle-crash',
+        callChain: ['agent-idle-crash'],
+        spawnDepth: 0,
+        expiresAt: Date.now() + 60_000,
+      })
+
+      const entry = await pool.acquire(
+        'agent-idle-crash',
+        mockAcpConfig(),
+        mockDir,
+        undefined,
+        async (remoteSessionId) => {
+          await fakeSessions.patchConfig('agent-idle-crash', {
+            acp: { ...mockAcpConfig(), remoteSessionId },
+          })
+        },
+        {
+          resolveCliEnv: async () => ({
+            env: { BIU_HOST_URL: 'http://127.0.0.1:3151', BIU_TOKEN: mintedToken, BIU_AGENT_ID: 'agent-idle-crash' },
+            revoke: async () => {
+              revokedTokens.push(mintedToken)
+            },
+          }),
+        },
+      )
+
+      // Run a turn (which clears per-turn handlers via setHandlers({}) in finally)
+      const runner = new AcpAgentRunner(ctx, pool, 'agent-idle-crash', new AbortController().signal)
+      const turn = await runner.run([{ id: 'm1', kind: 'wake', text: 'hello' }])
+      assert.ok(turn.text.includes('hello'))
+      assert.ok(resolveAgentTokenContext(mintedToken), 'token should remain bound while idle process is alive')
+
+      // Simulate unexpected idle process crash (kill child directly without calling pool.dispose)
+      const pid = entry.client.getPid()
+      assert.ok(pid && pid > 0)
+      process.kill(pid, 'SIGKILL')
+
+      // Wait for persistent onProcessExit to fire and clean up
+      for (let i = 0; i < 40 && pool.size() > 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      assert.equal(pool.size(), 0)
+      assert.deepEqual(revokedTokens, [mintedToken])
+      assert.equal(resolveAgentTokenContext(mintedToken), null)
+
+      // Also verify pool.get() revokes token & unbinds agent context if an entry is found dead before exit event
+      const token2 = `tok-dead-get-${Date.now()}`
+      bindAgentTokenContext(token2, {
+        callerAgentId: 'agent-dead-get',
+        callChain: ['agent-dead-get'],
+        spawnDepth: 0,
+        expiresAt: Date.now() + 60_000,
+      })
+      const entry2 = await pool.acquire('agent-dead-get', mockAcpConfig(), mockDir, undefined, undefined, {
+        resolveCliEnv: async () => ({
+          env: { BIU_HOST_URL: 'http://127.0.0.1:3151', BIU_TOKEN: token2, BIU_AGENT_ID: 'agent-dead-get' },
+          revoke: async () => {
+            revokedTokens.push(token2)
+          },
+        }),
+      })
+      entry2.client.close()
+      assert.equal(pool.get('agent-dead-get'), undefined)
+      assert.equal(pool.size(), 0)
+      assert.ok(revokedTokens.includes(token2))
+      assert.equal(resolveAgentTokenContext(token2), null)
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('enforces LRU cap (loadable evicted before ephemeral), differentiated idle TTL, 3.5h token age recycling, and safety-pin guards', async () => {
+    assert.equal(DEFAULT_ACP_IDLE_TTL_LOADABLE_MS, 180_000)
+    assert.equal(DEFAULT_ACP_IDLE_TTL_EPHEMERAL_MS, 900_000)
+    assert.equal(MAX_IDLE_TOKEN_AGE_MS, 3.5 * 60 * 60 * 1000)
+
+    // Formula checks: clamp(floor(totalMemGB * 0.25 / 0.32), 8, 24)
+    assert.equal(resolveAcpMaxLiveProcesses({}, 8 * 1024 ** 3), 8)
+    assert.equal(resolveAcpMaxLiveProcesses({}, 16 * 1024 ** 3), 12)
+    assert.equal(resolveAcpMaxLiveProcesses({}, 64 * 1024 ** 3), 24)
+    assert.equal(resolveAcpMaxLiveProcesses({ BIU_ACP_MAX_LIVE_PROCESSES: '10' }, 64 * 1024 ** 3), 10)
+
+    const pool = new AcpSessionPool({
+      maxLiveProcesses: 2,
+      idleTtlLoadableMs: 180_000,
+      idleTtlEphemeralMs: 900_000,
+      maxIdleTokenAgeMs: MAX_IDLE_TOKEN_AGE_MS,
+      sweepIntervalMs: 0,
+    })
+
+    try {
+      // 1. Acquire ephemeral (supportsLoadSession=false) first, then loadable (supportsLoadSession=true)
+      const recentBase = Date.now()
+      const ephEntry = await pool.acquire(
+        'agent-eph',
+        mockAcpConfig({ env: { MOCK_ACP_LOAD_SESSION_CAP: 'false' } }),
+        mockDir,
+      )
+      ephEntry.lastActiveAt = recentBase - 20_000
+      const loadEntry = await pool.acquire('agent-load-1', mockAcpConfig(), mockDir)
+      loadEntry.lastActiveAt = recentBase - 10_000
+      assert.equal(pool.size(), 2)
+
+      // Acquiring a 3rd agent evicts loadable agent-load-1 FIRST even though agent-eph is older!
+      const loadEntry2 = await pool.acquire('agent-load-2', mockAcpConfig(), mockDir)
+      assert.equal(pool.size(), 2)
+      assert.equal(pool.get('agent-load-1'), undefined)
+      assert.ok(pool.get('agent-eph'))
+      assert.ok(pool.get('agent-load-2'))
+
+      // 2. Differentiated idle TTL: loadable evicted at 3 min, ephemeral kept until 15 min
+      const baseNow = Date.now()
+      ephEntry.createdAt = baseNow
+      ephEntry.lastActiveAt = baseNow
+      loadEntry2.createdAt = baseNow
+      loadEntry2.lastActiveAt = baseNow
+
+      const evictedAt4Min = pool.sweepIdle(baseNow + 4 * 60 * 1000)
+      assert.equal(evictedAt4Min, 1)
+      assert.equal(pool.get('agent-load-2'), undefined)
+      assert.ok(pool.get('agent-eph'), 'ephemeral entry must survive 4 min idle (< 15 min)')
+
+      // 3. Token max age (3.5h): even if lastActiveAt was just touched, createdAt >= 3.5h recycles idle process
+      ephEntry.lastActiveAt = baseNow + MAX_IDLE_TOKEN_AGE_MS - 1_000
+      const evictedByTokenAge = pool.sweepIdle(baseNow + MAX_IDLE_TOKEN_AGE_MS)
+      assert.equal(evictedByTokenAge, 1)
+      assert.equal(pool.get('agent-eph'), undefined)
+
+      // 4. Safety-pin guards: NEVER evict while activeTurnToken !== 0, inFlightPrompt, or pendingPermissions > 0
+      const pinnedTurn = await pool.acquire('agent-pin-turn', mockAcpConfig(), mockDir)
+      const pinnedPerm = await pool.acquire('agent-pin-perm', mockAcpConfig(), mockDir)
+      pinnedTurn.activeTurnToken = 1
+      pinnedTurn.lastActiveAt = baseNow - 1_000_000
+      pinnedPerm.pendingPermissions = 1
+      pinnedPerm.lastActiveAt = baseNow - 1_000_000
+
+      assert.equal(pool.sweepIdle(baseNow + 24 * 60 * 60 * 1000), 0)
+      assert.equal(pool.size(), 2)
+
+      // Acquiring a 3rd entry while both existing entries are pinned must not evict either pinned entry
+      const pinnedFlight = await pool.acquire('agent-pin-flight', mockAcpConfig(), mockDir)
+      pinnedFlight.inFlightPrompt = Promise.resolve()
+      pinnedFlight.lastActiveAt = baseNow - 1_000_000
+      assert.equal(pool.size(), 3)
+      assert.equal(pool.sweepIdle(baseNow + 24 * 60 * 60 * 1000), 0)
+
+      // Once unpinned, sweepIdle trims back down to idle/cap
+      pinnedTurn.activeTurnToken = 0
+      pinnedPerm.pendingPermissions = 0
+      pinnedFlight.inFlightPrompt = undefined
+      assert.equal(pool.sweepIdle(baseNow + 24 * 60 * 60 * 1000), 3)
+      assert.equal(pool.size(), 0)
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('caches resolveAcpBinaryPath and serves stale listAcpPresetsWithAvailability via SWR without blocking on slow Keychain probe', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'biu-acp-swr-'))
+    const binDir = join(tempRoot, 'bin')
+    const homeDir = join(tempRoot, 'home')
+    try {
+      await mkdir(binDir, { recursive: true })
+      await mkdir(homeDir, { recursive: true })
+      const agyBin = join(binDir, 'agy')
+      await writeFile(agyBin, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(agyBin, 0o755)
+      resetAcpPresetsCache()
+
+      // 1. resolveAcpBinaryPath caches path even after file is removed until resetAcpPresetsCache()
+      const env = { PATH: binDir, HOME: homeDir }
+      const p1 = await resolveAcpBinaryPath('agy', env)
+      assert.equal(p1, agyBin)
+      await unlink(agyBin)
+      const p2 = await resolveAcpBinaryPath('agy', env)
+      assert.equal(p2, agyBin)
+      resetAcpPresetsCache()
+      const p3 = await resolveAcpBinaryPath('agy', env)
+      assert.equal(p3, undefined)
+
+      // Recreate agy for SWR test
+      await writeFile(agyBin, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(agyBin, 0o755)
+      resetAcpPresetsCache()
+
+      let keychainCalls = 0
+      let releaseSecondProbe: ((result: 'found' | 'not_found') => void) | null = null
+      let secondProbeStartedResolve: (() => void) | null = null
+      const secondProbeStarted = new Promise<void>((resolve) => {
+        secondProbeStartedResolve = resolve
+      })
+      const authProbeDeps = {
+        platform: 'darwin' as const,
+        checkKeychain: async (service: string, account?: string) => {
+          if (service === 'gemini' && account === 'antigravity') {
+            keychainCalls += 1
+            if (keychainCalls === 1) return 'not_found' as const
+            secondProbeStartedResolve?.()
+            return new Promise<'found' | 'not_found'>((resolve) => {
+              releaseSecondProbe = resolve
+            })
+          }
+          return 'not_found' as const
+        },
+        runCommand: async () => null,
+      }
+
+      // Cold call populates cache (ttlMs = 20ms)
+      const cold = await listAcpPresetsWithAvailability(env, { authProbeDeps, useCache: true, ttlMs: 20 })
+      assert.equal(cold.find((p) => p.id === 'agy')?.status, 'unauthenticated')
+      assert.equal(keychainCalls, 1)
+
+      // Wait until cache is stale
+      await new Promise((r) => setTimeout(r, 35))
+
+      // Stale call MUST return immediately via SWR without blocking on the pending Keychain probe
+      const swrStart = Date.now()
+      const stale = await listAcpPresetsWithAvailability(env, { authProbeDeps, useCache: true, ttlMs: 120_000 })
+      const swrElapsed = Date.now() - swrStart
+      assert.equal(stale.find((p) => p.id === 'agy')?.status, 'unauthenticated')
+      assert.ok(swrElapsed < 150, `SWR stale read must not block on pending Keychain probe (${swrElapsed}ms)`)
+
+      // Wait for background probe to start, then resolve it and verify cache updated to 'ready'
+      await secondProbeStarted
+      assert.equal(keychainCalls, 2)
+      releaseSecondProbe!('found')
+
+      let refreshed = await listAcpPresetsWithAvailability(env, { authProbeDeps, useCache: true, ttlMs: 120_000 })
+      for (let i = 0; i < 40 && refreshed.find((p) => p.id === 'agy')?.status !== 'ready'; i += 1) {
+        await new Promise((r) => setTimeout(r, 15))
+        refreshed = await listAcpPresetsWithAvailability(env, { authProbeDeps, useCache: true, ttlMs: 120_000 })
+      }
+      assert.equal(refreshed.find((p) => p.id === 'agy')?.status, 'ready')
+      assert.equal(keychainCalls, 2, 'fresh cache hit should not re-probe Keychain')
+    } finally {
+      resetAcpPresetsCache()
+      await rm(tempRoot, { recursive: true, force: true })
     }
   })
 })

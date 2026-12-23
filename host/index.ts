@@ -1,5 +1,5 @@
 import cluster from 'node:cluster'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, constants as osConstants, setPriority } from 'node:os'
 import { Context } from 'cordis'
 import { join } from 'node:path'
 import { readCordisConfig, findRepoRoot } from '@biu/host-plugin-loader'
@@ -287,6 +287,14 @@ function startHost() {
   // Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
   if (!process.env.UV_THREADPOOL_SIZE) {
     process.env.UV_THREADPOOL_SIZE = '16'
+  }
+  // Best-effort control-plane priority elevation so background build/test/ACP children cannot starve the host.
+  if (process.env.BIU_OS_PRIORITY_ISOLATION !== '0') {
+    try {
+      setPriority(process.pid, osConstants.priority.PRIORITY_ABOVE_NORMAL)
+    } catch {
+      /* ignore EACCES/EPERM when unprivileged */
+    }
   }
 
   const rootDir = findRepoRoot()

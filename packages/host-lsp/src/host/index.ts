@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { Service, type Context } from 'cordis'
 import { getLspEnvConfig } from '@biu/host-runtime'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
@@ -10,7 +12,111 @@ export const DEFAULT_LSP_RPC_TIMEOUT_MS = 15_000
 const MAX_LSP_BUFFER_BYTES = 8 * 1024 * 1024
 const MAX_LSP_PENDING_RPCS = 256
 const MAX_LSP_STDERR_CHARS = 4000
-const KILL_GRACE_MS = 500
+const KILL_GRACE_MS = 1_500
+
+const MAC_TASKPOLICY_BIN = '/usr/sbin/taskpolicy'
+const USR_BIN_NICE = '/usr/bin/nice'
+const BIN_NICE = '/bin/nice'
+
+let cachedHasTaskpolicy: boolean | undefined
+let cachedNiceBin: string | null | undefined
+
+function hasTaskpolicyBinary(): boolean {
+  if (cachedHasTaskpolicy === undefined) {
+    cachedHasTaskpolicy = existsSync(MAC_TASKPOLICY_BIN)
+  }
+  return cachedHasTaskpolicy
+}
+
+function resolveNiceBinary(): string | null {
+  if (cachedNiceBin === undefined) {
+    if (existsSync(USR_BIN_NICE)) cachedNiceBin = USR_BIN_NICE
+    else if (existsSync(BIN_NICE)) cachedNiceBin = BIN_NICE
+    else cachedNiceBin = null
+  }
+  return cachedNiceBin
+}
+
+function sanitizeLspChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...env }
+  if (result.NODE_OPTIONS !== undefined) {
+    const cleaned = result.NODE_OPTIONS.replace(/(?:^|\s)--preserve-symlinks(?=\s|$)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) result.NODE_OPTIONS = cleaned
+    else delete result.NODE_OPTIONS
+  }
+  if (process.env.BIU_CHILD_CONCURRENCY_ENV === '0') {
+    return result
+  }
+  const workers = String(Math.max(1, Math.min(2, Math.floor(Math.max(1, cpus().length) / 4))))
+  result.UV_THREADPOOL_SIZE = '4'
+  const defaults: Record<string, string> = {
+    VITEST_MAX_WORKERS: workers,
+    VITEST_MIN_THREADS: '1',
+    VITEST_MAX_THREADS: workers,
+    JEST_MAX_WORKERS: workers,
+    RAYON_NUM_THREADS: workers,
+    CARGO_BUILD_JOBS: workers,
+    GOMAXPROCS: workers,
+    MAKEFLAGS: `-j${workers}`,
+    ESBUILD_WORKER_THREADS: workers,
+    TURBO_CONCURRENCY: workers,
+    npm_config_update_notifier: 'false',
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+  }
+  for (const [k, v] of Object.entries(defaults)) {
+    result[k] ??= v
+  }
+  return result
+}
+
+function wrapLspArgvWithOsPriority(argv: readonly string[]): string[] {
+  if (!argv.length || process.env.BIU_OS_PRIORITY_ISOLATION === '0') return [...argv]
+  if (process.env.VITEST && process.env.BIU_OS_PRIORITY_ISOLATION !== '1') return [...argv]
+  const head = argv[0] ?? ''
+  if (head === MAC_TASKPOLICY_BIN || head === USR_BIN_NICE || head === BIN_NICE || head === 'nice') {
+    return [...argv]
+  }
+  if (process.platform === 'darwin') {
+    const hasTaskpolicy = hasTaskpolicyBinary()
+    const niceBin = resolveNiceBinary()
+    if (hasTaskpolicy && niceBin) {
+      return [MAC_TASKPOLICY_BIN, '-c', 'utility', '--', niceBin, '-n', '8', '--', ...argv]
+    }
+    if (hasTaskpolicy) return [MAC_TASKPOLICY_BIN, '-c', 'utility', '--', ...argv]
+    if (niceBin) return [niceBin, '-n', '8', '--', ...argv]
+  } else if (process.platform === 'linux') {
+    const niceBin = resolveNiceBinary()
+    if (niceBin) return [niceBin, '-n', '10', '--', ...argv]
+  }
+  return [...argv]
+}
+
+function killLspProcessGroup(child: ChildProcessWithoutNullStreams, sig: NodeJS.Signals): void {
+  const pid = child.pid
+  if (pid == null) return
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {
+      try {
+        child.kill()
+      } catch {
+        /* already dead */
+      }
+    })
+    return
+  }
+  try {
+    process.kill(-pid, sig)
+  } catch {
+    try {
+      child.kill(sig)
+    } catch {
+      /* already dead */
+    }
+  }
+}
 
 function lspRpcTimeoutMs(): number {
   return getLspEnvConfig().rpcTimeoutMs
@@ -46,7 +152,14 @@ class StdioLsp {
 
   async start(command: string, args: string[]) {
     this.stop('lsp restarted')
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    const spawnArgv = wrapLspArgvWithOsPriority([command, ...args])
+    const env = sanitizeLspChildEnv(process.env)
+    const child = spawn(spawnArgv[0]!, spawnArgv.slice(1), {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    })
     this.child = child
     this.stderrTail = ''
     this.buf = Buffer.alloc(0)
@@ -116,18 +229,10 @@ class StdioLsp {
       /* ignore */
     }
     if (child.exitCode === null && child.signalCode === null && !child.killed) {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        /* already dead */
-      }
+      killLspProcessGroup(child, 'SIGTERM')
       const forceKill = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            /* already dead */
-          }
+          killLspProcessGroup(child, 'SIGKILL')
         }
       }, KILL_GRACE_MS)
       forceKill.unref?.()
