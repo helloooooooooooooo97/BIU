@@ -147,3 +147,32 @@ test('mcp tools detail tab panel renders full-width tool cards, status dot, allo
     globalThis.fetch = prevFetch
   }
 })
+
+test('McpActivationAction hides enable/disable buttons and shield for builtin servers', () => {
+  const Action = mcpChrome.Action
+  assert.ok(Action)
+
+  const builtinView = render(
+    createElement(Action, {
+      action: { id: 'disable', label: '停用' },
+      record: { id: 'echo', builtin: true, enabled: true, activationScope: '内置' },
+      busy: false,
+      run: () => undefined,
+      renderDefault: () => createElement('button', { type: 'button', 'data-testid': 'default-btn' }, '停用'),
+    }),
+  )
+  assert.equal(builtinView.container.innerHTML, '')
+  builtinView.unmount()
+
+  const normalView = render(
+    createElement(Action, {
+      action: { id: 'disable', label: '停用' },
+      record: { id: 'safety-agent-os', builtin: false, enabled: true, activationScope: '全部代理' },
+      busy: false,
+      run: () => undefined,
+      renderDefault: () => createElement('button', { type: 'button', 'data-testid': 'default-btn' }, '停用'),
+    }),
+  )
+  assert.ok(normalView.container.querySelector('[data-testid="default-btn"]'))
+  assert.ok(normalView.container.querySelector('[data-testid="activation-batch-shield-mcp-safety-agent-os"]'))
+})

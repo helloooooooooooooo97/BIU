@@ -695,7 +695,7 @@ export function ActivationScopeCell(props: {
     ensureStyle()
   }, [])
   if (props.variant === 'shield') {
-    if (props.kind === 'mcp' && props.builtin) return null
+    if ((props.kind === 'mcp' || props.kind === 'skill') && props.builtin) return null
     return (
       <BatchGrantPopover
         kind={props.kind}
@@ -867,7 +867,7 @@ function ActivationScopeCellInner({
   const isOffSummary = (s: string) => !s || s === '停用' || s === 'Off' || s === 'Disabled' || s === t('activation.disabled')
   const localizedSummary = localizeSummary(displaySummary)
 
-  if (kind === 'mcp' && builtin) {
+  if ((kind === 'mcp' || kind === 'skill') && builtin) {
     if (trigger) return trigger
     if (variant === 'caret') return null
     return (

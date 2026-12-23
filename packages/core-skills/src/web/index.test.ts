@@ -187,3 +187,43 @@ test('SkillFilesCell renders read-only /api/skills/file download links and hides
     ]),
   )
 })
+
+test('SkillActivationAction hides enable/disable buttons and shield for builtin skills and renders them for normal skills', () => {
+  const builtinView = render(
+    createElement(coreSkillsUi.SkillActivationAction, {
+      action: { id: 'disable', label: '停用' },
+      record: { id: 'biu-orchestrate', builtin: true, enabled: true, activationScope: '全部代理' },
+      busy: false,
+      run: () => undefined,
+      renderDefault: () => createElement('button', { type: 'button', 'data-testid': 'default-btn' }, '停用'),
+    }),
+  )
+  assert.equal(builtinView.container.innerHTML, '')
+  builtinView.unmount()
+
+  const normalView = render(
+    createElement(coreSkillsUi.SkillActivationAction, {
+      action: { id: 'disable', label: '停用' },
+      record: { id: 'custom-skill', builtin: false, enabled: true, activationScope: '全部代理' },
+      busy: false,
+      run: () => undefined,
+      renderDefault: () => createElement('button', { type: 'button', 'data-testid': 'default-btn' }, '停用'),
+    }),
+  )
+  assert.ok(normalView.container.querySelector('[data-testid="default-btn"]'))
+  assert.ok(normalView.container.querySelector('[data-testid="activation-batch-shield-skill-custom-skill"]'))
+})
+
+test('SkillActivationCell renders static read-only pill for builtin skills', () => {
+  const builtinCell = render(
+    createElement(coreSkillsUi.SkillActivationCell, {
+      field: 'activationScope',
+      spec: { type: 'string' },
+      value: '全部代理',
+      record: { id: 'biu-orchestrate', builtin: true, enabled: true },
+      fallback: '',
+    }),
+  )
+  assert.equal(builtinCell.container.querySelector('button'), null)
+  assert.ok(builtinCell.container.querySelector('.biu-act-pill.is-readonly'))
+})

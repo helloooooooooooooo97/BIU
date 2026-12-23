@@ -400,3 +400,165 @@ test('db.list rejects unknown filter keys and invalid tag::<id>::<field> filters
     await ctx.fiber.dispose()
   }
 })
+
+test('/mcp and /skills bypass visibleCache so runtime enabled/builtin changes never return stale rows across sorts', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const mcpState: DbRecord = {
+    id: 'safety-agent-os',
+    title: 'safety-agent-os',
+    enabled: false,
+    builtin: false,
+    status: 'idle',
+    ...{ createdAt: 1, updatedAt: 1 },
+  }
+  const skillRows: DbRecord[] = [
+    {
+      id: 'biu-orchestrate',
+      title: 'BIU 多代理编排指南',
+      enabled: true,
+      builtin: true,
+      ...{ createdAt: 1, updatedAt: 1 },
+    },
+    {
+      id: 'custom-skill',
+      title: '自定义技能',
+      enabled: false,
+      builtin: false,
+      ...{ createdAt: 2, updatedAt: 2 },
+    },
+  ]
+  const mcpSpec: CollectionSpec = {
+    id: 'mcp',
+    path: '/mcp',
+    label: 'MCP',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        enabled: { type: 'boolean', writable: true },
+        builtin: { type: 'boolean' },
+        status: { type: 'select', enum: ['idle', 'connecting', 'ready', 'error'] },
+      },
+    },
+    records: { create: false, update: true, delete: false },
+    list: async () => [{ ...mcpState }],
+    get: async (id) => (id === 'safety-agent-os' ? { ...mcpState } : null),
+    update: async (_id, patch) => {
+      Object.assign(mcpState, patch)
+      return { ...mcpState }
+    },
+    actions: [
+      {
+        id: 'enable',
+        label: '启用',
+        when: { builtin: false, enabled: false },
+        run: async () => {
+          mcpState.enabled = true
+          mcpState.status = 'error'
+          throw new Error('fetch failed')
+        },
+      },
+      {
+        id: 'disable',
+        label: '停用',
+        when: { builtin: false, enabled: true },
+        run: async () => {
+          mcpState.enabled = false
+          mcpState.status = 'idle'
+          return { ...mcpState }
+        },
+      },
+    ],
+  }
+  const skillsSpec: CollectionSpec = {
+    id: 'skills',
+    path: '/skills',
+    label: '技能',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        enabled: { type: 'boolean', writable: true },
+        builtin: { type: 'boolean' },
+      },
+    },
+    records: { create: false, update: true, delete: false },
+    list: async () => skillRows.map((row) => ({ ...row })),
+    get: async (id) => skillRows.find((row) => row.id === id) ?? null,
+    update: async (id, patch) => {
+      const target = skillRows.find((row) => row.id === id)
+      if (!target) throw new Error('not found')
+      Object.assign(target, patch)
+      return { ...target }
+    },
+    actions: [
+      {
+        id: 'enable',
+        label: '启用',
+        requiredAction: 'resource:read',
+        when: { enabled: false, builtin: false },
+        run: async (id) => {
+          const target = skillRows.find((row) => row.id === id)
+          if (target) target.enabled = true
+          return target
+        },
+      },
+      {
+        id: 'disable',
+        label: '停用',
+        requiredAction: 'resource:read',
+        when: { enabled: true, builtin: false },
+        run: async (id) => {
+          const target = skillRows.find((row) => row.id === id)
+          if (target) target.enabled = false
+          return target
+        },
+      },
+    ],
+  }
+  db.register(mcpSpec)
+  db.register(skillsSpec)
+  try {
+    const asCollection = (res: Awaited<ReturnType<typeof db.list>>) => {
+      assert.equal(res.kind, 'collection')
+      return res as { kind: 'collection'; items: Array<Record<string, unknown>> }
+    }
+    const viewSorts = [
+      { field: 'sortOrder', dir: 'asc' as const },
+      { field: 'updatedAt', dir: 'desc' as const },
+    ]
+    const beforeMcp = asCollection(await db.list('/mcp', undefined, { sorts: viewSorts }))
+    assert.equal(beforeMcp.items[0]?.enabled, false)
+
+    // Simulate MCP enable persisting enabled=true and status='error', then throwing fetch failed.
+    const genBefore = db.cacheGeneration()
+    await assert.rejects(() => db.action('/mcp/safety-agent-os', 'enable'), /fetch failed/)
+    assert.ok(db.cacheGeneration() > genBefore, 'failed MCP enable/disable action must bump collection cache')
+
+    const afterMcp = asCollection(await db.list('/mcp', undefined, { sorts: viewSorts }))
+    assert.equal(afterMcp.items[0]?.enabled, true)
+    assert.equal(afterMcp.items[0]?.status, 'error')
+    assert.equal(afterMcp.items[0]?.builtin, false)
+
+    // Calling enable again fails with action not available, while disable succeeds.
+    await assert.rejects(() => db.action('/mcp/safety-agent-os', 'enable'), /action not available: enable/)
+    await db.action('/mcp/safety-agent-os', 'disable')
+    const afterDisable = asCollection(await db.list('/mcp', undefined, { sorts: viewSorts }))
+    assert.equal(afterDisable.items[0]?.enabled, false)
+
+    // Skills: bypass visibleCache for out-of-band state toggles, and protect builtin skill.
+    const beforeSkills = asCollection(await db.list('/skills', undefined, { sorts: viewSorts }))
+    assert.equal(beforeSkills.items.find((r) => r.id === 'biu-orchestrate')?.builtin, true)
+    assert.equal(beforeSkills.items.find((r) => r.id === 'custom-skill')?.enabled, false)
+
+    skillRows[1]!.enabled = true
+    const afterSkills = asCollection(await db.list('/skills', undefined, { sorts: viewSorts }))
+    assert.equal(afterSkills.items.find((r) => r.id === 'custom-skill')?.enabled, true)
+    await assert.rejects(() => db.action('/skills/biu-orchestrate', 'disable'), /action not available: disable/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

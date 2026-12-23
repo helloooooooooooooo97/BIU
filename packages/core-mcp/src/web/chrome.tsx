@@ -153,7 +153,9 @@ function McpActivationCell({ value, record }: FsCellProps) {
 }
 
 function McpActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
-  if ((action.id === 'enable' || action.id === 'disable') && record?.builtin !== true) {
+  if (action.id === 'enable' || action.id === 'disable') {
+    const isBuiltin = record?.builtin === true || record?.builtin === 'true'
+    if (isBuiltin) return null
     return (
       <span className="fsdb-action-split">
         {renderDefault?.()}
@@ -161,7 +163,7 @@ function McpActivationAction({ action, record, busy, renderDefault }: FsActionPr
           kind="mcp"
           resourceId={String(record?.id ?? '')}
           summary={String(record?.activationScope ?? '')}
-          builtin={record?.builtin === true}
+          builtin={false}
           disabled={busy}
           variant="shield"
           tone={actionTone(action.id, action.tone)}

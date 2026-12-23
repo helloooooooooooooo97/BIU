@@ -2,6 +2,7 @@ import { currentAccountId } from '@biu/host-runtime/data-paths'
 import type { PermissionAction } from '@biu/host-runtime/ports'
 import type { DbRecord } from '@biu/type-file-system'
 import {
+  MCP_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
@@ -94,7 +95,16 @@ export async function executeRecordAction(
     await host.requirePath(spec.path, 'resource:create')
   }
   if (!action.run) throw new Error(`action has no handler: ${actionId}`)
-  const result = await action.run(parts[1]!, record, args)
+  let result: unknown
+  try {
+    result = await action.run(parts[1]!, record, args)
+  } catch (error) {
+    // MCP 启用动作会先落盘 enabled=true 再尝试连接；若连接失败抛错，仍需刷新列表缓存与广播，避免按钮停留在「启用」。
+    if (spec.path === MCP_COLLECTION_PATH && (actionId === 'enable' || actionId === 'disable')) {
+      host.bump(spec.path)
+    }
+    throw error
+  }
   if (actionId === 'add-child' && result && typeof result === 'object' && 'id' in result) {
     const childId = String((result as { id?: unknown }).id ?? '').trim()
     if (childId && spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH) {
