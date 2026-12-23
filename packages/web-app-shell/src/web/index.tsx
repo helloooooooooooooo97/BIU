@@ -42,7 +42,7 @@ import {
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { ChatSplitStage } from './chat-split-pane.tsx'
-import { chatSplitStore } from './chat-split-store.ts'
+import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
 import { ROOT_LEAF_ID, isSplitTree } from './workbench-split-tree.ts'
 import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
@@ -451,6 +451,10 @@ function Shell(props: SlotProps) {
   }, [location.pathname, navigate])
 
   const chatIsSplit = useStore(chatSplitStore, (s) => isSplitTree(s.splitTree))
+  const focusedSplitAgentId = useStore(chatSplitStore, (s) =>
+    isSplitTree(s.splitTree) ? getFocusedSplitAgentId(s) : null,
+  )
+  const effectiveGlobalAgentId = chatIsSplit && focusedSplitAgentId ? focusedSplitAgentId : (routeAgentId ?? agentId)
   const handleChatSplitRight = useCallback(() => {
     chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'row', agentId)
   }, [agentId])
@@ -458,8 +462,18 @@ function Shell(props: SlotProps) {
     chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'column', agentId)
   }, [agentId])
   const handleChatCollapseSplits = useCallback(() => {
-    chatSplitStore.getState().collapseAll()
-  }, [])
+    const nextTree = chatSplitStore.getState().collapseAll()
+    const keepId = getFocusedSplitAgentId({ splitTree: nextTree, focusedLeafId: ROOT_LEAF_ID })
+    if (keepId && keepId !== agentId) {
+      applyChatCollapsed(false)
+      if (isWorkbenchAppPath(location.pathname)) {
+        setActiveChatTarget({ kind: 'session', id: keepId })
+        void sessionView.load(keepId)
+      } else {
+        navigate(sessionAppPath(keepId))
+      }
+    }
+  }, [agentId, applyChatCollapsed, location.pathname, navigate, sessionView, setActiveChatTarget])
   const handleOpenSplitAgentInMain = useCallback(
     (targetAgentId: string) => {
       if (!targetAgentId) return
@@ -472,6 +486,37 @@ function Shell(props: SlotProps) {
       }
     },
     [applyChatCollapsed, location.pathname, navigate, sessionView, setActiveChatTarget],
+  )
+  const handleFocusSplitAgent = useCallback(
+    (targetAgentId: string) => {
+      if (!targetAgentId) return
+      if (!isSplitTree(chatSplitStore.getState().splitTree)) return
+      if (isWorkbenchAppPath(location.pathname)) return
+      const nextPath = sessionAppPath(targetAgentId)
+      if (location.pathname === nextPath) return
+      lastAppliedRouteKeyRef.current = JSON.stringify({ kind: 'session', agentId: targetAgentId })
+      navigate(nextPath, { replace: true })
+    },
+    [location.pathname, navigate],
+  )
+  const handleClosePrimarySplitLeaf = useCallback(() => {
+    const beforeRoot = getFocusedSplitAgentId({
+      splitTree: chatSplitStore.getState().splitTree,
+      focusedLeafId: ROOT_LEAF_ID,
+    })
+    const nextTree = chatSplitStore.getState().closeLeaf(ROOT_LEAF_ID)
+    if (!nextTree) return
+    const nextRoot = getFocusedSplitAgentId({ splitTree: nextTree, focusedLeafId: ROOT_LEAF_ID })
+    if (nextRoot && nextRoot !== beforeRoot) {
+      handleOpenSplitAgentInMain(nextRoot)
+    }
+  }, [handleOpenSplitAgentInMain])
+  const handleOpenSplitConfig = useCallback(
+    (targetId: string) => {
+      setConfigTargetAgentId(targetId || null)
+      setConfigOpen(true)
+    },
+    [setConfigOpen, setConfigTargetAgentId],
   )
 
   const chatHeader = (
@@ -527,6 +572,8 @@ function Shell(props: SlotProps) {
             useSessionView={useSessionView}
             sessionView={sessionView}
             project={project}
+            targetAgentId={agentId}
+            onSelectAgent={handleOpenSplitAgentInMain}
             renaming={renamingTitle}
             onRenameDone={() => setRenamingTitle(false)}
           />
@@ -537,6 +584,7 @@ function Shell(props: SlotProps) {
           useSessionView={useSessionView}
           sessionView={sessionView}
           localOnly={workspaceLocation === 'device'}
+          targetAgentId={agentId}
           isSplit={chatIsSplit}
           onSplitRight={agentId ? handleChatSplitRight : undefined}
           onSplitDown={agentId ? handleChatSplitDown : undefined}
@@ -547,7 +595,18 @@ function Shell(props: SlotProps) {
             setConfigOpen(true)
           }}
         />
-        {canCollapseChat ? (
+        {chatIsSplit ? (
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title={t('workbench.tabMenu.closePane')}
+            aria-label={t('workbench.tabMenu.closePane')}
+            data-testid={`chat-split-close-${ROOT_LEAF_ID}`}
+            onClick={handleClosePrimarySplitLeaf}
+          >
+            <XMarkIcon {...chromeIcon} />
+          </button>
+        ) : canCollapseChat ? (
           <button
             type="button"
             className="chat-view-header-expand"
@@ -681,7 +740,7 @@ function Shell(props: SlotProps) {
           onWidthLive={onSidebarWidthLive}
           showChatSidebar={showChatSidebar}
           visitedChatSidebar={visitedChatSidebar}
-          routeAgentId={routeAgentId}
+          routeAgentId={effectiveGlobalAgentId}
           routeChannelId={routeChannelId}
           useSessionView={useSessionView}
           sessionView={sessionView}
@@ -725,9 +784,14 @@ function Shell(props: SlotProps) {
             <ChatSplitStage
               store={chatSplitStore}
               sessionSource={sessionSource}
-              primaryAgentId={routeAgentId ?? agentId}
+              sessionView={sessionView}
+              useSessionView={useSessionView}
+              localOnly={workspaceLocation === 'device'}
+              primaryAgentId={agentId ?? routeAgentId}
               slots={slots}
               onOpenInMain={handleOpenSplitAgentInMain}
+              onFocusAgent={handleFocusSplitAgent}
+              onOpenConfig={handleOpenSplitConfig}
             >
               {chatHeader}
               <AgentMainPanels

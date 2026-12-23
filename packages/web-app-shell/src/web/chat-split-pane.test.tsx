@@ -1,14 +1,15 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Context } from 'cordis'
 import { SlotsService } from '@biu/web-slots'
-import { SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, SessionViewService } from '@biu/web-session-view'
 import {
   CHAT_AGENT_DRAG_MIME,
   CHAT_AGENT_DRAG_PREFIX,
   createChatSplitStore,
   extractDragAgentId,
+  getFocusedSplitAgentId,
   hasAgentDragPayload,
   setAgentDragPayload,
 } from './chat-split-store.ts'
@@ -79,10 +80,21 @@ describe('chat-split-store', () => {
     store.getState().closeLeaf(secondLeafId)
     expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
 
-    // Collapse all returns to single root leaf
+    // Focus the remaining secondary leaf and verify collapseAll keeps the focused agent
+    const remainingSecondary = listLeaves(store.getState().splitTree)[1]!
+    expect(store.getState().focusLeaf(remainingSecondary.id)).toBe('agent-c')
+    expect(getFocusedSplitAgentId(store.getState())).toBe('agent-c')
+
     store.getState().collapseAll()
     expect(isSplitTree(store.getState().splitTree)).toBe(false)
     expect(listLeaves(store.getState().splitTree)[0]?.id).toBe(ROOT_LEAF_ID)
+    expect(listLeaves(store.getState().splitTree)[0]?.activeTab).toBe('agent-c')
+
+    // Closing ROOT_LEAF_ID promotes the neighbor leaf's agent into ROOT_LEAF_ID
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'agent-f')
+    store.getState().closeLeaf(ROOT_LEAF_ID)
+    expect(isSplitTree(store.getState().splitTree)).toBe(false)
+    expect(listLeaves(store.getState().splitTree)[0]?.activeTab).toBe('agent-f')
   })
 
   it('encodes and extracts sidebar agent drag payloads via MIME and text/plain fallback', () => {
@@ -113,11 +125,13 @@ describe('ChatSplitStage', () => {
     const ctx = new Context()
     const slots = new SlotsService(ctx)
     const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
     sessionView.replace({
+      agentId: 'ag-1',
       sessions: [
-        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10 },
-        { id: 'ag-2', title: 'Split Agent Two', eventCount: 1, updatedAt: 20 },
-        { id: 'ag-3', title: 'Split Agent Three', eventCount: 1, updatedAt: 30 },
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-2', title: 'Split Agent Two', eventCount: 1, updatedAt: 20, project: { name: 'sxkh', path: '/sxkh' } },
+        { id: 'ag-3', title: 'Split Agent Three', eventCount: 1, updatedAt: 30, project: { name: 'biu', path: '/biu' } },
       ],
     })
     slots.fill('root', () => null, {
@@ -130,14 +144,18 @@ describe('ChatSplitStage', () => {
 
     const store = createChatSplitStore()
     const onOpenInMain = vi.fn()
+    const onFocusAgent = vi.fn()
 
     render(
       <ChatSplitStage
         store={store}
         sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
         primaryAgentId="ag-1"
         slots={slots}
         onOpenInMain={onOpenInMain}
+        onFocusAgent={onFocusAgent}
       >
         <div data-testid="primary-chat-node">primary</div>
       </ChatSplitStage>,
@@ -180,9 +198,26 @@ describe('ChatSplitStage', () => {
     expect(screen.getByTestId('fake-embed-ag-3')).toBeTruthy()
     expect(screen.getByTestId('inspector-split-branch-column')).toBeTruthy()
 
-    // Clicking title opens agent in main chat
-    fireEvent.click(screen.getByTestId(`chat-split-title-${secondLeafId}`))
-    expect(onOpenInMain).toHaveBeenCalledWith('ag-2')
+    // Secondary leaf renders the unified breadcrumb (root/project/leaf) and full ChatHeaderMoreMenu
+    const secondLeafNode = screen.getByTestId(`chat-split-leaf-${secondLeafId}`)
+    const secondScope = within(secondLeafNode)
+    expect(secondScope.getByTestId('agent-chat-breadcrumb')).toBeTruthy()
+    expect(secondScope.getByTestId('chat-crumb-root')).toBeTruthy()
+    expect(secondScope.getByTestId('chat-crumb-project').textContent).toContain('sxkh')
+    expect(secondScope.getByTestId('chat-crumb-agent').textContent).toContain('Split Agent Two')
+    expect(secondScope.getByTestId('chat-header-more')).toBeTruthy()
+
+    // Focusing/clicking inside a leaf makes that leaf focused and reports its agent globally
+    onFocusAgent.mockClear()
+    fireEvent.pointerDown(screen.getByTestId('fake-embed-ag-2'))
+    expect(secondLeafNode.getAttribute('data-focused')).toBe('true')
+    expect(onFocusAgent).toHaveBeenCalledWith('ag-2', secondLeafId)
+
+    // Focusing back into primary leaf reports ag-1 globally
+    onFocusAgent.mockClear()
+    fireEvent.pointerDown(screen.getByTestId('primary-chat-node'))
+    expect(screen.getByTestId(`chat-split-leaf-${ROOT_LEAF_ID}`).getAttribute('data-focused')).toBe('true')
+    expect(onFocusAgent).toHaveBeenCalledWith('ag-1', ROOT_LEAF_ID)
 
     // Closing second leaf keeps third leaf and primary intact
     fireEvent.click(screen.getByTestId(`chat-split-close-${secondLeafId}`))

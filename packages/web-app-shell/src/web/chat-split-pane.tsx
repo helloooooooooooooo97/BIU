@@ -1,15 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { XMarkIcon } from '@heroicons/react/16/solid'
-import {
-  getAgentStatusesSnapshot,
-  isAgentStateActive,
-  subscribeAgentStatuses,
-} from '@biu/web-client/agent-status'
 import { RenderBoundary } from '@biu/biu-ui/render-boundary'
 import { useI18n } from '@biu/public-i18n/react'
-import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
-import { localizeSessionMascotTitle } from '@biu/types/session'
 import { useSlotEntries, type SlotsService } from '@biu/web-slots'
 import {
   bindSessionView,
@@ -17,6 +10,7 @@ import {
   type SessionListItem,
   type SessionViewService,
 } from '@biu/web-session-view'
+import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { chromeIcon } from './chrome-icon.ts'
 import {
   extractDragAgentId,
@@ -35,76 +29,87 @@ import {
 } from './workbench-split-tree.ts'
 import {
   WorkbenchDropOverlay,
-  WorkbenchPaneMoreMenu,
   WorkbenchSplitDividers,
 } from './workbench-split-view.tsx'
 
-const SecondaryLeafHeader = memo(function SecondaryLeafHeader({
+const ChatLeafHeader = memo(function ChatLeafHeader({
   leafId,
   agentId,
   session,
-  onOpenInMain,
+  sessionView,
+  useSessionView,
+  localOnly,
+  splitActive,
+  onSelectAgent,
   onSplitRight,
   onSplitDown,
   onCloseLeaf,
   onCollapseAll,
+  onOpenConfig,
 }: {
   leafId: string
   agentId: string
   session?: SessionListItem
-  onOpenInMain: (agentId: string) => void
+  sessionView: SessionViewService
+  useSessionView: ReturnType<typeof bindSessionView>
+  localOnly: boolean
+  splitActive: boolean
+  onSelectAgent: (leafId: string, agentId: string) => void
   onSplitRight: (leafId: string) => void
   onSplitDown: (leafId: string) => void
   onCloseLeaf: (leafId: string) => void
   onCollapseAll: () => void
+  onOpenConfig?: (agentId: string) => void
 }) {
-  const { t, locale } = useI18n('shell')
-  const statusSnap = useSyncExternalStore(
-    subscribeAgentStatuses,
-    () => getAgentStatusesSnapshot().get(agentId),
-    () => undefined,
+  const { t } = useI18n('shell')
+  const [renaming, setRenaming] = useState(false)
+
+  useEffect(() => {
+    setRenaming(false)
+  }, [agentId])
+
+  const handleSelect = useCallback(
+    (nextAgentId: string) => {
+      onSelectAgent(leafId, nextAgentId)
+    },
+    [leafId, onSelectAgent],
   )
-  const status = statusSnap?.state
-  const busy = isAgentStateActive(status)
-  const identity = useMemo(
-    () => resolveSessionMascot(agentId, session?.mascot),
-    [agentId, session?.mascot],
+
+  const handleCreate = useCallback(
+    (projectPath?: string) => {
+      void sessionView.newSession({ projectPath }).then((newId) => {
+        if (newId) onSelectAgent(leafId, newId)
+      })
+    },
+    [leafId, onSelectAgent, sessionView],
   )
-  const title = session
-    ? localizeSessionMascotTitle(session.title, session.mascot, locale) || session.title || t('sessionTitle.unnamed')
-    : agentId
 
   return (
     <header className="chat-view-header chat-split-leaf-header" data-biu-ignore>
       <div className="chat-view-header-left min-w-0">
-        <button
-          type="button"
-          className="inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13px] font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover)"
-          title={t('shell.openInMain')}
-          data-testid={`chat-split-title-${leafId}`}
-          onClick={() => onOpenInMain(agentId)}
-        >
-          <SidebarMascot
-            size={16}
-            agentId={agentId}
-            identity={identity}
-            status={status}
-            busy={busy}
-            animate={false}
-            title=""
-          />
-          <span className="truncate">{title}</span>
-        </button>
+        <ChatHeaderBreadcrumb
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          project={session?.project ?? null}
+          targetAgentId={agentId}
+          onSelectAgent={handleSelect}
+          onCreateAgent={handleCreate}
+          renaming={renaming}
+          onRenameDone={() => setRenaming(false)}
+        />
       </div>
       <div className="chat-view-header-right">
-        <WorkbenchPaneMoreMenu
-          leafId={`chat-${leafId}`}
-          isSplit
-          compact
+        <ChatHeaderMoreMenu
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          localOnly={localOnly}
+          targetAgentId={agentId}
+          isSplit={splitActive}
           onSplitRight={() => onSplitRight(leafId)}
           onSplitDown={() => onSplitDown(leafId)}
-          onCloseLeaf={() => onCloseLeaf(leafId)}
-          onCollapseAll={onCollapseAll}
+          onCollapseSplits={splitActive ? onCollapseAll : undefined}
+          onStartRename={() => setRenaming(true)}
+          onOpenConfig={() => onOpenConfig?.(agentId)}
         />
         <button
           type="button"
@@ -163,13 +168,19 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
   isFocused,
   rectStyle,
   sessions,
+  sessionView,
+  useSessionView,
+  localOnly,
   slots,
   primaryContent,
   onOpenInMain,
+  onFocusAgent,
+  onSelectAgent,
   onSplitRight,
   onSplitDown,
   onCloseLeaf,
   onCollapseAll,
+  onOpenConfig,
 }: {
   leaf: SplitLeafNode
   store: ChatSplitStore
@@ -177,13 +188,19 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
   isFocused: boolean
   rectStyle: { left: string; top: string; width: string; height: string } | undefined
   sessions: SessionListItem[]
+  sessionView: SessionViewService
+  useSessionView: ReturnType<typeof bindSessionView>
+  localOnly: boolean
   slots: SlotsService
   primaryContent: ReactNode
   onOpenInMain: (agentId: string) => void
+  onFocusAgent?: (agentId: string, leafId: string) => void
+  onSelectAgent: (leafId: string, agentId: string) => void
   onSplitRight: (leafId: string) => void
   onSplitDown: (leafId: string) => void
   onCloseLeaf: (leafId: string) => void
   onCollapseAll: () => void
+  onOpenConfig?: (agentId: string) => void
 }) {
   const isPrimary = leaf.id === ROOT_LEAF_ID
   const dropZone = useStore(store, (s) =>
@@ -194,6 +211,11 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
     () => (leafAgentId ? sessions.find((item) => item.id === leafAgentId) : undefined),
     [leafAgentId, sessions],
   )
+
+  const activateLeaf = () => {
+    const nextAgentId = store.getState().focusLeaf(leaf.id)
+    if (nextAgentId) onFocusAgent?.(nextAgentId, leaf.id)
+  }
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
     if (!hasAgentDragPayload(store, event)) return
@@ -225,6 +247,9 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
     const outcome = store.getState().dropAgentOnLeaf(agentId, leaf.id, zone)
     if (outcome?.kind === 'navigate') {
       onOpenInMain(outcome.agentId)
+    } else if (outcome?.kind === 'updated') {
+      const nextAgentId = store.getState().focusLeaf(store.getState().focusedLeafId)
+      if (nextAgentId) onFocusAgent?.(nextAgentId, store.getState().focusedLeafId)
     }
   }
 
@@ -235,9 +260,8 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
       data-leaf-id={leaf.id}
       data-focused={isFocused ? 'true' : 'false'}
       data-testid={splitActive ? `chat-split-leaf-${leaf.id}` : 'chat-split-root'}
-      onPointerDown={() => {
-        if (splitActive && !isFocused) store.getState().focusLeaf(leaf.id)
-      }}
+      onPointerDownCapture={activateLeaf}
+      onFocusCapture={activateLeaf}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -246,15 +270,20 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
         primaryContent
       ) : (
         <>
-          <SecondaryLeafHeader
+          <ChatLeafHeader
             leafId={leaf.id}
             agentId={leafAgentId}
             session={session}
-            onOpenInMain={onOpenInMain}
+            sessionView={sessionView}
+            useSessionView={useSessionView}
+            localOnly={localOnly}
+            splitActive={splitActive}
+            onSelectAgent={onSelectAgent}
             onSplitRight={onSplitRight}
             onSplitDown={onSplitDown}
             onCloseLeaf={onCloseLeaf}
             onCollapseAll={onCollapseAll}
+            onOpenConfig={onOpenConfig}
           />
           <SecondaryLeafBody agentId={leafAgentId} session={session} slots={slots} />
         </>
@@ -268,20 +297,31 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
  * 聊天区递归分栏舞台：
  * - 复用工作台 `workbench-split-tree.ts` 扁平矩形布局 + `WorkbenchSplitDividers` + `WorkbenchDropOverlay`。
  * - 单栏↔分栏↔多栏切换时，主分栏（`ROOT_LEAF_ID`）及所有存活子分栏保持稳定 React Fiber 与 key，不卸载重建。
+ * - 所有分栏使用相同的面包屑（窄空间优先收缩父级保叶节点）与更多菜单，不区分主次。
  */
 export const ChatSplitStage = memo(function ChatSplitStage({
   store,
   sessionSource,
+  sessionView,
+  useSessionView,
+  localOnly = false,
   primaryAgentId,
   slots,
   onOpenInMain,
+  onFocusAgent,
+  onOpenConfig,
   children,
 }: {
   store: ChatSplitStore
   sessionSource: SessionViewService | ReturnType<typeof bindSessionView>
+  sessionView: SessionViewService
+  useSessionView: ReturnType<typeof bindSessionView>
+  localOnly?: boolean
   primaryAgentId: string | null
   slots: SlotsService
   onOpenInMain: (agentId: string) => void
+  onFocusAgent?: (agentId: string, leafId: string) => void
+  onOpenConfig?: (agentId: string) => void
   children: ReactNode
 }) {
   const splitTree = useStore(store, (s) => s.splitTree)
@@ -301,6 +341,13 @@ export const ChatSplitStage = memo(function ChatSplitStage({
   const layout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
   const splitActive = isSplitTree(splitTree)
 
+  const handleSelectAgent = useCallback(
+    (leafId: string, nextAgentId: string) => {
+      store.getState().setLeafAgent(leafId, nextAgentId)
+      onFocusAgent?.(nextAgentId, leafId)
+    },
+    [onFocusAgent, store],
+  )
   const handleSplitRight = useCallback(
     (leafId: string) => {
       store.getState().splitLeafDuplicate(leafId, 'row', primaryAgentId)
@@ -315,13 +362,29 @@ export const ChatSplitStage = memo(function ChatSplitStage({
   )
   const handleCloseLeaf = useCallback(
     (leafId: string) => {
-      store.getState().closeLeaf(leafId)
+      const nextTree = store.getState().closeLeaf(leafId)
+      if (!nextTree) return
+      const nextFocusId = store.getState().focusedLeafId
+      const rootLeaf = layout.leaves.find((item) => item.leaf.id === ROOT_LEAF_ID)?.leaf
+      const nextRootLeaf = computeSplitLayout(nextTree).leaves.find((item) => item.leaf.id === ROOT_LEAF_ID)?.leaf
+      if (leafId === ROOT_LEAF_ID && nextRootLeaf?.activeTab && nextRootLeaf.activeTab !== rootLeaf?.activeTab) {
+        onOpenInMain(nextRootLeaf.activeTab)
+      }
+      const nextFocusedAgent = store.getState().focusLeaf(nextFocusId)
+      if (nextFocusedAgent) onFocusAgent?.(nextFocusedAgent, nextFocusId)
     },
-    [store],
+    [layout.leaves, onFocusAgent, onOpenInMain, store],
   )
   const handleCollapseAll = useCallback(() => {
-    store.getState().collapseAll()
-  }, [store])
+    const nextTree = store.getState().collapseAll()
+    const rootLeaf = computeSplitLayout(nextTree).leaves[0]?.leaf
+    if (rootLeaf?.activeTab && rootLeaf.activeTab !== primaryAgentId) {
+      onOpenInMain(rootLeaf.activeTab)
+    }
+    if (rootLeaf?.activeTab) {
+      onFocusAgent?.(rootLeaf.activeTab, ROOT_LEAF_ID)
+    }
+  }, [onFocusAgent, onOpenInMain, primaryAgentId, store])
   const handleRatioChange = useCallback(
     (branchId: string, ratio: number) => {
       store.getState().setSplitRatio(branchId, ratio)
@@ -375,13 +438,19 @@ export const ChatSplitStage = memo(function ChatSplitStage({
               : undefined
           }
           sessions={sessions}
+          sessionView={sessionView}
+          useSessionView={useSessionView}
+          localOnly={localOnly}
           slots={slots}
           primaryContent={children}
           onOpenInMain={onOpenInMain}
+          onFocusAgent={onFocusAgent}
+          onSelectAgent={handleSelectAgent}
           onSplitRight={handleSplitRight}
           onSplitDown={handleSplitDown}
           onCloseLeaf={handleCloseLeaf}
           onCollapseAll={handleCollapseAll}
+          onOpenConfig={onOpenConfig}
         />
       ))}
       {splitActive ? (
