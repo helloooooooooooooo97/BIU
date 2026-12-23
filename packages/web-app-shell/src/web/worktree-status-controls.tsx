@@ -76,71 +76,71 @@ export function formatWorktreeStatusSummary(
 function WorktreeStatusGlyph({ status }: { status: GitWorktreeStatus }) {
   if (status === 'dirty') {
     return (
-      <svg viewBox="0 0 12 12" fill="none" aria-hidden="true" className="sidebar-worktree-status-svg">
-        <circle cx="6" cy="6" r="3" fill="currentColor" />
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="sidebar-worktree-status-svg">
+        <circle cx="8" cy="8" r="3.25" fill="currentColor" />
       </svg>
     )
   }
   if (status === 'unmerged') {
     return (
       <svg
-        viewBox="0 0 12 12"
+        viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeWidth="1.45"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
         className="sidebar-worktree-status-svg"
       >
-        <path d="M6 9.25V2.75" />
-        <path d="M3.25 5.25 6 2.5l2.75 2.75" />
+        <path d="M8 12.25V3.75" />
+        <path d="M4.5 7 8 3.5 11.5 7" />
       </svg>
     )
   }
   if (status === 'merged') {
     return (
       <svg
-        viewBox="0 0 12 12"
+        viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.55"
+        strokeWidth="1.45"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
         className="sidebar-worktree-status-svg"
       >
-        <path d="M2.5 6.3 4.9 8.7 9.5 3.6" />
+        <path d="M3.5 8.5 6.5 11.5 12.5 4.75" />
       </svg>
     )
   }
   if (status === 'removed') {
     return (
       <svg
-        viewBox="0 0 12 12"
+        viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.4"
+        strokeWidth="1.45"
         strokeLinecap="round"
         aria-hidden="true"
         className="sidebar-worktree-status-svg"
       >
-        <circle cx="6" cy="6" r="4.1" />
-        <path d="M3.3 8.7 8.7 3.3" />
+        <circle cx="8" cy="8" r="5" />
+        <path d="M4.5 11.5 11.5 4.5" />
       </svg>
     )
   }
   // clean: subtle hollow ring
   return (
     <svg
-      viewBox="0 0 12 12"
+      viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.45"
       aria-hidden="true"
       className="sidebar-worktree-status-svg"
     >
-      <circle cx="6" cy="6" r="2.75" />
+      <circle cx="8" cy="8" r="3.5" />
     </svg>
   )
 }
@@ -158,7 +158,7 @@ export function WorktreeMoreDotsGlyph() {
 const TOOLTIP_CLOSE_DELAY_MS = 120
 
 /**
- * Restrained inline worktree delivery-status icon (16×16px, zero inline text)
+ * Restrained inline worktree delivery-status icon (24×24px button, 16×16px icon, zero inline text)
  * with a rich, hoverable, Escape-dismissible floating tooltip popover showing
  * full status details, target branch, ahead count, and quick-action hint.
  */

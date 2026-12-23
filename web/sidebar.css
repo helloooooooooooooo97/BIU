@@ -1278,17 +1278,17 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   color: var(--biu-color-success, #22c55e);
 }
 
-/* Worktree 交付/合入状态极简指示器（固定 16×16，零行内长文案，不挤压分支名） */
+/* Worktree 交付/合入状态极简指示器（24×24 按钮容器 / 16×16 图标，与右侧常规操作图标尺寸一致） */
 .sidebar-worktree-status-indicator {
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  margin: 0 2px;
+  margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   cursor: pointer;
   line-height: 0;
@@ -1329,8 +1329,13 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 
 .sidebar-worktree-status-svg {
   display: block;
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
+}
+
+.sidebar-worktree-status-popover-ico .sidebar-worktree-status-svg {
+  width: 14px;
+  height: 14px;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-group-head .sidebar-worktree-status-indicator svg {
