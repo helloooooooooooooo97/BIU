@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, it } from 'vitest'
 import { Context } from 'cordis'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import {
+  buildResetAcpRemoteSessionPatch,
   formatAcpCommandLine,
   mergeSessionConfig,
   normalizeSessionAcpConfig,
@@ -2257,6 +2258,215 @@ describe('ACP CLI-first auth env injection, scrubbing, and MCP policy switch', (
       else process.env.BIU_TOKEN = prevHostTok
       if (prevHostProfile === undefined) delete process.env.BIU_CLI_PROFILE
       else process.env.BIU_CLI_PROFILE = prevHostProfile
+    }
+  })
+
+  it('buildAcpHandoffPrefix drops old turns, old summary, and compact tool/result after clear, and injects only summary + newer turns after compact', () => {
+    const eventsAfterClear: SessionEvent[] = [
+      { type: 'user/message', kind: 'wake', text: 'Secret old turn before compact', seq: 0, ts: 1 },
+      { type: 'assistant/message', text: 'Old answer', seq: 1, ts: 2 },
+      { type: 'system/compact', text: 'Old summary that must disappear after clear', seq: 2, ts: 3 },
+      { type: 'user/message', kind: 'wake', text: 'Mid turn before clear', seq: 3, ts: 4 },
+      {
+        type: 'tool/call',
+        id: 'tc-clear',
+        name: 'db_action',
+        arguments: JSON.stringify({ path: '/agents/a1', action: 'clear' }),
+        seq: 4,
+        ts: 5,
+      },
+      { type: 'system/compact', text: '', seq: 5, ts: 6 },
+      { type: 'tool/result', id: 'tc-clear', name: 'db_action', ok: true, detail: '已清空上下文', seq: 6, ts: 7 },
+    ]
+    const clearedHandoff = buildAcpHandoffPrefix({
+      priorEvents: eventsAfterClear,
+      biuMcpAttached: false,
+      locale: 'en-US',
+      mode: 'full',
+      systemPrompt: 'Stay concise.',
+    })
+    assert.ok(clearedHandoff.includes('<biu_agent_instructions>'))
+    assert.ok(!clearedHandoff.includes('<earlier_summary>'))
+    assert.ok(!clearedHandoff.includes('<biu_conversation_handoff>'))
+    assert.ok(!clearedHandoff.includes('Secret old turn'))
+    assert.ok(!clearedHandoff.includes('Old summary that must disappear'))
+    assert.ok(!clearedHandoff.includes('Mid turn before clear'))
+    assert.ok(!clearedHandoff.includes('db_action'))
+
+    // New turn after clear appears without any <earlier_summary>
+    const withPostClearTurn = buildAcpHandoffPrefix({
+      priorEvents: [
+        ...eventsAfterClear,
+        { type: 'user/message', kind: 'wake', text: 'Fresh question after clear', seq: 7, ts: 8 },
+        { type: 'assistant/message', text: 'Fresh answer after clear', seq: 8, ts: 9 },
+      ],
+      biuMcpAttached: false,
+      locale: 'en-US',
+      mode: 'full',
+    })
+    assert.ok(!withPostClearTurn.includes('<earlier_summary>'))
+    assert.ok(!withPostClearTurn.includes('Old summary that must disappear'))
+    assert.ok(withPostClearTurn.includes('User: Fresh question after clear'))
+    assert.ok(withPostClearTurn.includes('Assistant: Fresh answer after clear'))
+  })
+
+  it('runs session/new without old history after clear and with only summary after compact', async () => {
+    const logPath = join(mockDir, 'acp-clear-compact-handoff.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-cc',
+      version: 1,
+      config: {
+        title: 'ACP Clear Compact Agent',
+        runtime: 'acp',
+        locale: 'en-US',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: logPath } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      // Turn 1: establishes remote session
+      const r1 = new AcpAgentRunner(ctx, pool, 'agent-acp-cc', new AbortController().signal)
+      await r1.run([{ id: 'm1', kind: 'wake', text: 'Secret topic Alpha' }])
+      assert.equal(pool.size(), 1)
+      assert.equal(fakeSessions.record.config?.acp?.remoteSessionId, 'gemini-sess-1')
+
+      // Clear context: write empty system/compact, reset ACP remote session config, dispose pooled process
+      await fakeSessions.append('agent-acp-cc', { type: 'system/compact', text: '' })
+      const clearPatch = buildResetAcpRemoteSessionPatch(fakeSessions.record.config)
+      assert.ok(clearPatch)
+      await fakeSessions.patchConfig('agent-acp-cc', clearPatch as Record<string, unknown>)
+      pool.dispose('agent-acp-cc')
+      assert.equal(pool.size(), 0)
+      assert.equal(fakeSessions.record.config?.acp?.remoteSessionId, undefined)
+
+      // Turn 2 after clear: must call session/new (not session/load) and omit pre-clear history
+      const r2 = new AcpAgentRunner(ctx, pool, 'agent-acp-cc', new AbortController().signal)
+      await r2.run([{ id: 'm2', kind: 'wake', text: 'Fresh topic Beta' }])
+
+      // Compact context with summary: write system/compact(summary), reset ACP remote session, dispose pool
+      await fakeSessions.append('agent-acp-cc', { type: 'system/compact', text: 'Summary of Beta work' })
+      const compactPatch = buildResetAcpRemoteSessionPatch(fakeSessions.record.config)
+      assert.ok(compactPatch)
+      await fakeSessions.patchConfig('agent-acp-cc', compactPatch as Record<string, unknown>)
+      pool.dispose('agent-acp-cc')
+
+      // Turn 3 after compact: must call session/new and inject <earlier_summary> without raw pre-compact turns
+      const r3 = new AcpAgentRunner(ctx, pool, 'agent-acp-cc', new AbortController().signal)
+      await r3.run([{ id: 'm3', kind: 'wake', text: 'Continue Gamma' }])
+
+      const calls = await readMockAcpLog(logPath)
+      const newCalls = calls.filter((c) => c.method === 'session/new')
+      const loadCalls = calls.filter((c) => c.method === 'session/load')
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt') as Array<{ text?: string }>
+      assert.equal(newCalls.length, 3)
+      assert.equal(loadCalls.length, 0)
+      assert.equal(promptCalls.length, 3)
+
+      const prompt2Text = promptCalls[1]?.text ?? ''
+      assert.ok(prompt2Text.includes('Fresh topic Beta'))
+      assert.ok(!prompt2Text.includes('Secret topic Alpha'))
+      assert.ok(!prompt2Text.includes('<earlier_summary>'))
+
+      const prompt3Text = promptCalls[2]?.text ?? ''
+      assert.ok(prompt3Text.includes('<earlier_summary>\nSummary of Beta work\n</earlier_summary>'))
+      assert.ok(prompt3Text.includes('Continue Gamma'))
+      assert.ok(!prompt3Text.includes('Secret topic Alpha'))
+      assert.ok(!prompt3Text.includes('Fresh topic Beta'))
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('auto-compacts ACP session when usage.inputTokens exceeds autoCompactInputTokens, resets remote session, and hands off summary on next turn', async () => {
+    const logPath = join(mockDir, 'acp-auto-compact.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-auto',
+      version: 1,
+      config: {
+        title: 'ACP Auto Compact Agent',
+        runtime: 'acp',
+        locale: 'en-US',
+        // Mock server returns inputTokens: 12 on standard replies -> threshold 10 triggers auto-compact
+        autoCompactInputTokens: 10,
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: logPath } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      // Turn 1: exceeds autoCompactInputTokens (12 > 10) -> reply succeeds, system/compact written, remote session & pool reset
+      const r1 = new AcpAgentRunner(ctx, pool, 'agent-acp-auto', new AbortController().signal)
+      const t1 = await r1.run([{ id: 'ac1', kind: 'wake', text: 'Implement billing module' }])
+      assert.equal(t1.text, 'Echo[gemini-sess-1]: Implement billing module')
+      assert.equal(pool.size(), 0)
+      assert.equal(fakeSessions.record.config?.acp?.remoteSessionId, undefined)
+      assert.equal(fakeSessions.record.config?.acp?.syncedEventSeq, undefined)
+      assert.equal(fakeSessions.record.config?.acpRemoteSessions, undefined)
+
+      const compactEvents = fakeSessions.record.events.filter((ev) => ev.type === 'system/compact')
+      assert.equal(compactEvents.length, 1)
+      const summaryText = compactEvents[0]?.type === 'system/compact' ? compactEvents[0].text : ''
+      assert.ok(summaryText.includes('Implement billing module'))
+      assert.ok(summaryText.includes('Echo[gemini-sess-1]: Implement billing module'))
+
+      // Turn 2: raises threshold so it won't auto-compact again; starts fresh session/new with <earlier_summary>
+      await fakeSessions.patchConfig('agent-acp-auto', { autoCompactInputTokens: 1000 })
+      const r2 = new AcpAgentRunner(ctx, pool, 'agent-acp-auto', new AbortController().signal)
+      const t2 = await r2.run([{ id: 'ac2', kind: 'wake', text: 'Add invoice tests' }])
+      assert.ok(t2.text.includes('Add invoice tests'))
+      assert.ok(t2.text.includes('<earlier_summary>'))
+      assert.equal(pool.size(), 1)
+      assert.equal(fakeSessions.record.config?.acp?.remoteSessionId, 'gemini-sess-1')
+
+      const calls = await readMockAcpLog(logPath)
+      const newCalls = calls.filter((c) => c.method === 'session/new')
+      const loadCalls = calls.filter((c) => c.method === 'session/load')
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt') as Array<{ text?: string }>
+      assert.equal(newCalls.length, 2)
+      assert.equal(loadCalls.length, 0)
+      const prompt2Text = promptCalls[1]?.text ?? ''
+      assert.ok(prompt2Text.includes('<earlier_summary>'))
+      assert.ok(prompt2Text.includes('Implement billing module'))
+      assert.ok(prompt2Text.includes('Add invoice tests'))
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('does not trigger ACP auto-compact on cancelled turns', async () => {
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-auto-cancel',
+      version: 1,
+      config: {
+        title: 'ACP Auto Compact Cancel Agent',
+        runtime: 'acp',
+        autoCompactInputTokens: 1,
+        acp: mockAcpConfig(),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    const abort = new AbortController()
+    try {
+      const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-auto-cancel', abort.signal)
+      setTimeout(() => abort.abort(), 80)
+      await assert.rejects(
+        () => runner.run([{ id: 'c1', kind: 'wake', text: '__SLOW__' }]),
+        /cancelled/,
+      )
+      assert.equal(fakeSessions.record.events.filter((ev) => ev.type === 'system/compact').length, 0)
+    } finally {
+      pool.disposeAll()
     }
   })
 })

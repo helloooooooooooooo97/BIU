@@ -1,9 +1,13 @@
-import { isSessionCompactPoint, sessionCompactSummaryText } from '@biu/types/session'
+import { isSessionCompactPoint, sessionCompactSummaryText, type SessionAcpConfig } from '@biu/types/session'
 import type { PostStepReq } from '@biu/types/agent-loop'
 import type { LlmClient } from '@biu/host-llm'
+import { inferAcpPreset } from '../acp/presets.ts'
 import { COMPACT_GUIDE } from '../session-compact.ts'
 
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000
+export const ACP_LARGE_CONTEXT_WINDOW_TOKENS = 1_000_000
+/** ACP 协议 usage_update.size 合法下限，过滤明显异常的极小值避免误触发压缩。 */
+const MIN_REPORTED_ACP_CONTEXT_WINDOW_TOKENS = 16_000
 /** 未显式配置时，输入 token 达到上下文窗口的该比例即主动压缩，给下一步的输出与工具结果预留余量。 */
 export const DEFAULT_AUTO_COMPACT_RATIO = 0.8
 /** LLM 结构化摘要的超时；超时/失败/取消一律回落到机械摘要。 */
@@ -12,10 +16,48 @@ export const DEFAULT_STRUCTURED_COMPACT_TIMEOUT_MS = 60_000
 export const STRUCTURED_COMPACT_TRANSCRIPT_CHARS = 60_000
 /** 摘要结果上限。 */
 export const STRUCTURED_COMPACT_MAX_CHARS = 12_000
+/** ACP 本地自动压缩摘要上限（与 handoff 摘要窗口保持一致）。 */
+export const ACP_AUTO_COMPACT_SUMMARY_MAX_CHARS = 3_500
 
 /** 模型上下文窗口转 token。没有 1m 开关时按 200k。 */
 export function contextWindowTokens(label?: string): number {
   return label === '1m' ? 1_000_000 : DEFAULT_CONTEXT_WINDOW_TOKENS
+}
+
+/**
+ * 解析 ACP 会话对应的上下文窗口上限：
+ * 1. 若 ACP CLI 在 `usage_update.size` 显式上报了合法窗口（>= 16k），优先信任其真实上报；
+ * 2. 否则按模型 ID / 预设推断（Gemini / Antigravity / 含 1m 标识的模型按 1,000,000；其余按 200,000 兜底）。
+ */
+export function resolveAcpContextWindowTokens(
+  acp?: SessionAcpConfig | null,
+  opts?: { currentModelId?: string; reportedWindowTokens?: number },
+): number {
+  const reported = opts?.reportedWindowTokens
+  if (typeof reported === 'number' && Number.isFinite(reported) && reported >= MIN_REPORTED_ACP_CONTEXT_WINDOW_TOKENS) {
+    return Math.floor(reported)
+  }
+  const modelId = (
+    acp?.configOptions?.model?.trim() ||
+    acp?.model?.trim() ||
+    opts?.currentModelId?.trim() ||
+    ''
+  ).toLowerCase()
+  if (modelId) {
+    if (/(?:^|[\s\-_[\(/])1m(?:$|[\s\-_\]\)/])/i.test(modelId) || modelId.includes('gemini')) {
+      return ACP_LARGE_CONTEXT_WINDOW_TOKENS
+    }
+    return DEFAULT_CONTEXT_WINDOW_TOKENS
+  }
+  const preset = (
+    acp?.preset?.trim().toLowerCase() ||
+    (acp?.command ? inferAcpPreset(acp.command, acp.args) : undefined) ||
+    ''
+  ).toLowerCase()
+  if (preset === 'gemini' || preset === 'agy') {
+    return ACP_LARGE_CONTEXT_WINDOW_TOKENS
+  }
+  return DEFAULT_CONTEXT_WINDOW_TOKENS
 }
 
 /**
@@ -36,7 +78,15 @@ export function shouldAutoCompact(req: Pick<PostStepReq, 'inputTokens' | 'contex
   return !req.toolCalls.some((call) => isSessionCompactPoint({ type: 'tool/call', ...call }))
 }
 
-type CompactEvent = { type?: string; text?: string; name?: string; detail?: string; arguments?: string; partial?: boolean }
+type CompactEvent = {
+  type?: string
+  text?: string
+  name?: string
+  detail?: string
+  arguments?: string
+  partial?: boolean
+  files?: ReadonlyArray<{ path?: string; title?: string; added?: number; removed?: number; reverted?: boolean }>
+}
 
 /** 用压缩点之后的近期对话做一段短摘要，作为新前缀。不往助手正文里插提示。 */
 export function mechanicalCompactText(events: CompactEvent[]): string {
@@ -55,6 +105,69 @@ export function mechanicalCompactText(events: CompactEvent[]): string {
   }
   const body = lines.slice(-12).join('\n').slice(0, 4000)
   return body || '此前上下文已超过上限。旧内容可用检索找回。'
+}
+
+/**
+ * 为 ACP / 无原生 LLM 客户端场景生成本地紧凑交接摘要：
+ * - 不依赖任何外部 API Key，永不失败；
+ * - 保留上一压缩点摘要（若上一压缩点为 clear 则不带旧摘要）+ 近期对话与工具结果 + 修改文件列表；
+ * - 总长度控制在 ACP handoff 摘要预算内，便于下一轮无缝走 session/new + handoff 接续。
+ */
+export function buildAcpCompactSummary(
+  events: readonly CompactEvent[],
+  maxChars = ACP_AUTO_COMPACT_SUMMARY_MAX_CHARS,
+): string {
+  let lastCompactIdx = -1
+  let previousSummary = ''
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!
+    if (isSessionCompactPoint(ev)) {
+      lastCompactIdx = i
+      previousSummary = sessionCompactSummaryText(ev)
+      break
+    }
+  }
+  const recent = lastCompactIdx >= 0 ? events.slice(lastCompactIdx + 1) : events
+  const lines: string[] = []
+  const editedFiles: string[] = []
+  for (const event of recent) {
+    if (event.partial) continue
+    if (event.type === 'user/message' && event.text?.trim()) {
+      lines.push(`用户: ${event.text.trim().slice(0, 400)}`)
+    } else if (event.type === 'assistant/message' && event.text?.trim() && !event.text.includes('[自动压缩]')) {
+      lines.push(`助手: ${event.text.trim().slice(0, 400)}`)
+    } else if (event.type === 'tool/result' && event.detail?.trim()) {
+      lines.push(`工具 ${event.name || ''}: ${event.detail.trim().slice(0, 180)}`)
+    } else if (event.type === 'content/edits' && Array.isArray(event.files)) {
+      for (const file of event.files) {
+        if (file?.reverted) continue
+        const p = String(file?.path || file?.title || '').trim()
+        if (!p) continue
+        const stat = file.added || file.removed ? ` (+${file.added ?? 0}/-${file.removed ?? 0})` : ''
+        editedFiles.push(`${p}${stat}`)
+      }
+    }
+  }
+
+  const sections: string[] = []
+  const prevTrimmed = previousSummary.trim()
+  if (prevTrimmed) {
+    const prevCap = Math.max(400, Math.floor(maxChars * 0.35))
+    const prevClipped = prevTrimmed.length > prevCap ? `${prevTrimmed.slice(0, prevCap).trimEnd()}…` : prevTrimmed
+    sections.push(`【此前摘要】\n${prevClipped}`)
+  }
+  const recentBody = lines.slice(-12).join('\n')
+  if (recentBody) {
+    sections.push(prevTrimmed ? `【近期进展】\n${recentBody}` : recentBody)
+  }
+  if (editedFiles.length) {
+    const uniqueEdits = [...new Set(editedFiles)].slice(0, 12)
+    sections.push(`【已修改文件】\n${uniqueEdits.join(', ')}`)
+  }
+  const combined = sections.join('\n\n').trim()
+  if (!combined) return '此前上下文已超过上限。旧内容可用检索找回。'
+  if (combined.length <= maxChars) return combined
+  return `${combined.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`
 }
 
 /** 当前（最后一个 turn/start 之后）回合里用户的原始请求，回合中途压缩时拼进摘要，避免下一步丢失任务目标。 */

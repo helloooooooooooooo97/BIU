@@ -173,6 +173,7 @@ export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['/help', 'show this help'],
   ['/status', 'show agent status'],
   ['/compact [focus]', 'ask the agent to compact its context'],
+  ['/clear-context', 'clear the agent context and reset remote session'],
   ['/clear', 'clear the screen'],
   ['/new [title]', 'start a fresh BIU agent and attach to it'],
   ['/agents', 'list agents'],
@@ -1309,6 +1310,10 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         case '/compact':
           say(pal.dim('asking the agent to compact its context…'))
           await send(compactPrompt(agentId, argText), { echo: false })
+          return
+        case '/clear-context':
+          await client.dbAction(`/agents/${agentId}`, 'clear')
+          say(pal.dim('context cleared (next turn starts fresh)'))
           return
         case '/cancel':
           await client.cancelAgent(agentId)

@@ -64,6 +64,9 @@ export function projectTrajectoryRows(events: SessionEvent[]): TrajectoryRow[] {
       usage = event.usage
     } else if (event.type === 'user/message' || event.type === 'system/prompt') {
       summary = event.text.slice(0, 160)
+    } else if (event.type === 'system/compact') {
+      const trimmed = event.text.trim()
+      summary = trimmed ? `compact: ${trimmed.slice(0, 150)}` : 'clear context'
     } else if (event.type === 'tool/call') {
       callId = event.id
       summary = `${event.name}(${event.arguments.slice(0, 80)})`

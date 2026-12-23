@@ -55,6 +55,12 @@ export function statInputComposition(events: SessionEvent[]): InputComposition {
   // —— 第二遍：按归属 turn 累计输入字数 ——
   let openTurn: number | null = null
   let systemChars = 0
+  if (lastCompactIdx >= 0) {
+    const compactEvent = events[lastCompactIdx]!
+    if (compactEvent.type === 'system/compact') {
+      systemChars += len(compactEvent.text)
+    }
+  }
   const byTurn = new Map<number, number>()
 
   const add = (owner: number | null, n: number) => {

@@ -895,6 +895,47 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   return Object.keys(next).length ? next : undefined
 }
 
+export type SessionAcpConfigPatch = Omit<SessionAcpConfig, 'remoteSessionId' | 'syncedEventSeq'> & {
+  remoteSessionId?: string | null
+  syncedEventSeq?: number | null
+}
+
+/**
+ * 构造「清空当前 ACP 远端会话状态（remoteSessionId / syncedEventSeq 及对应 acpRemoteSessions 缓存）」的 patch。
+ * 若配置中没有任何 ACP 远端会话信息，返回 null。
+ */
+export function buildResetAcpRemoteSessionPatch(
+  config: SessionConfig | undefined | null,
+): {
+  acp?: SessionAcpConfigPatch
+  acpRemoteSessions?: Record<string, SessionAcpRemoteSessionState> | null
+} | null {
+  if (!config) return null
+  const curAcp = config.acp
+  const curRemoteMap = config.acpRemoteSessions
+  if (curAcp?.command?.trim()) {
+    const engineKey = acpEngineSessionKey(curAcp)
+    const hasActiveRemote =
+      Boolean(curAcp.remoteSessionId?.trim()) || curAcp.syncedEventSeq !== undefined
+    const hasMapEntry = Boolean(engineKey && curRemoteMap && engineKey in curRemoteMap)
+    if (!hasActiveRemote && !hasMapEntry) return null
+    const nextMap: Record<string, SessionAcpRemoteSessionState> = { ...(curRemoteMap ?? {}) }
+    if (engineKey) delete nextMap[engineKey]
+    return {
+      acp: {
+        ...curAcp,
+        remoteSessionId: null,
+        syncedEventSeq: null,
+      },
+      acpRemoteSessions: Object.keys(nextMap).length > 0 ? nextMap : null,
+    }
+  }
+  if (curRemoteMap && Object.keys(curRemoteMap).length > 0) {
+    return { acpRemoteSessions: null }
+  }
+  return null
+}
+
 export function mergeSessionConfig(
   base: SessionConfig | undefined,
   patch: Omit<
@@ -902,6 +943,7 @@ export function mergeSessionConfig(
     | 'title'
     | 'runtime'
     | 'acp'
+    | 'acpRemoteSessions'
     | 'systemPrompt'
     | 'templateId'
     | 'skills'
@@ -923,7 +965,8 @@ export function mergeSessionConfig(
   > & {
     title?: string | null
     runtime?: SessionRuntime | null
-    acp?: SessionAcpConfig | null
+    acp?: SessionAcpConfigPatch | null
+    acpRemoteSessions?: Record<string, SessionAcpRemoteSessionState> | null
     systemPrompt?: string | null
     templateId?: string | null
     skills?: string[] | null
@@ -961,7 +1004,15 @@ export function mergeSessionConfig(
   if ('acp' in patch) {
     const remoteMap: Record<string, SessionAcpRemoteSessionState> = { ...(next.acpRemoteSessions ?? {}) }
     const baseKey = acpEngineSessionKey(base?.acp)
-    if (baseKey && base?.acp?.remoteSessionId) {
+    const explicitClearRemoteSession =
+      patch.acp != null &&
+      'remoteSessionId' in patch.acp &&
+      (patch.acp.remoteSessionId === null || patch.acp.remoteSessionId === '')
+    const explicitClearSyncedSeq =
+      patch.acp != null &&
+      'syncedEventSeq' in patch.acp &&
+      patch.acp.syncedEventSeq === null
+    if (!explicitClearRemoteSession && baseKey && base?.acp?.remoteSessionId) {
       remoteMap[baseKey] = {
         sessionId: base.acp.remoteSessionId,
         ...(base.acp.syncedEventSeq !== undefined ? { syncedEventSeq: base.acp.syncedEventSeq } : {}),
@@ -974,11 +1025,17 @@ export function mergeSessionConfig(
       if (normalized) {
         const mergedAcp: SessionAcpConfig = { ...normalized }
         const nextKey = acpEngineSessionKey(mergedAcp)
-        if (isSameAcpEngine(base?.acp, mergedAcp)) {
+        if (explicitClearRemoteSession) {
+          delete mergedAcp.remoteSessionId
+          delete mergedAcp.syncedEventSeq
+          if (nextKey) delete remoteMap[nextKey]
+          if (baseKey && isSameAcpEngine(base?.acp, mergedAcp)) delete remoteMap[baseKey]
+        } else if (isSameAcpEngine(base?.acp, mergedAcp)) {
           if (!mergedAcp.remoteSessionId && base?.acp?.remoteSessionId) {
             mergedAcp.remoteSessionId = base.acp.remoteSessionId
           }
           if (
+            !explicitClearSyncedSeq &&
             mergedAcp.syncedEventSeq === undefined &&
             base?.acp?.syncedEventSeq !== undefined &&
             mergedAcp.remoteSessionId === base?.acp?.remoteSessionId
@@ -987,7 +1044,11 @@ export function mergeSessionConfig(
           }
         } else if (!mergedAcp.remoteSessionId && nextKey && remoteMap[nextKey]) {
           mergedAcp.remoteSessionId = remoteMap[nextKey]!.sessionId
-          if (mergedAcp.syncedEventSeq === undefined && remoteMap[nextKey]!.syncedEventSeq !== undefined) {
+          if (
+            !explicitClearSyncedSeq &&
+            mergedAcp.syncedEventSeq === undefined &&
+            remoteMap[nextKey]!.syncedEventSeq !== undefined
+          ) {
             mergedAcp.syncedEventSeq = remoteMap[nextKey]!.syncedEventSeq
           }
         }

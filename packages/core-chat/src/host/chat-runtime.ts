@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { enrichSessionProject } from '@biu/host-sessions'
+import { enrichSessionProject, resolveAcpContextWindowTokens } from '@biu/host-sessions'
 import { sliceTailTurns } from '@biu/host-sessions/window'
 import { runWithToolPolicy } from '@biu/host-tools'
 import type { HostAgentStateSnapshot, SessionConfig, SessionEvent } from '@biu/types/session'
@@ -355,7 +355,19 @@ export function buildChatPublicView(
         description: '挂上目标并一直做到完成。/goal 目标；/goal pause、resume、clear',
         origin: 'core' as const,
       },
-      ...ctx.tools.catalog().filter((item) => item.name !== 'goal'),
+      {
+        name: 'clear',
+        description: '清空当前上下文并重置远端会话（历史记录仍保留）',
+        origin: 'core' as const,
+      },
+      {
+        name: 'compact',
+        description: '压缩当前上下文为交接摘要并开启新上下文',
+        origin: 'core' as const,
+      },
+      ...ctx.tools
+        .catalog()
+        .filter((item) => item.name !== 'goal' && item.name !== 'clear' && item.name !== 'compact'),
     ],
     extraTools: config.extraTools,
   }
@@ -484,7 +496,18 @@ export function resolveEffectiveSessionConfig(
 
 /** 这条会话当前模型实际用的上下文窗口。 */
 export function resolveContextWindowFor(ctx: Context, config: ChatConfig, agentId?: string | null): ContextWindow {
-  const { effective } = resolveEffectiveSessionConfig(ctx, config, agentId)
+  const { config: sessionConfig, effective } = resolveEffectiveSessionConfig(ctx, config, agentId)
+  if (sessionConfig?.runtime === 'acp' && sessionConfig.acp?.command?.trim()) {
+    const acpRuntime =
+      typeof ctx.get === 'function'
+        ? (ctx.get('acpRuntime' as never) as {
+            getModels?: (id: string, fallbackAcp?: SessionConfig['acp']) => { currentModelId?: string } | undefined
+          } | undefined)
+        : undefined
+    const currentModelId = agentId ? acpRuntime?.getModels?.(agentId, sessionConfig.acp)?.currentModelId : undefined
+    const tokens = resolveAcpContextWindowTokens(sessionConfig.acp, { currentModelId })
+    return tokens >= 1_000_000 ? '1m' : '200k'
+  }
   const provider = effective.provider as ChatProvider
   const caps = inferModelCapabilities(effective.model, provider)
   const endpointId = (effective as { endpointId?: string }).endpointId ?? config.endpointId

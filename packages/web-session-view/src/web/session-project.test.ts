@@ -372,6 +372,19 @@ test('formatTrajectoryUsage formats input/output and cache tokens', () => {
   assert.equal(formatTrajectoryUsage({ inputTokens: 20, outputTokens: 8, cacheReadTokens: 4 }), '20→8 c4')
 })
 
+test('projectNodes renders system/compact events as cleared or compacted markers', () => {
+  const nodes = projectNodes([
+    { type: 'user/message', text: 'before', kind: 'wake', seq: 1, ts: 10 },
+    { type: 'system/compact', text: 'summary text', seq: 2, ts: 20 },
+    { type: 'system/compact', text: '', seq: 3, ts: 30 },
+  ])
+  const turnMarkers = nodes.filter((node) => node.kind === 'turn')
+  assert.equal(turnMarkers.length, 2)
+  assert.equal(turnMarkers[0]?.id, 'compact-2')
+  assert.equal(turnMarkers[1]?.id, 'compact-3')
+  assert.notEqual(turnMarkers[0]?.text, turnMarkers[1]?.text)
+})
+
 test('reply & step histPct is token-weighted average over all llm.chat usage', () => {
   const nodes = projectNodes([
     { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },

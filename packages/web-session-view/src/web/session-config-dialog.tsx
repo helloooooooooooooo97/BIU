@@ -283,6 +283,8 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const [acpCommandDraft, setAcpCommandDraft] = useState('')
   const [acpProbeBusy, setAcpProbeBusy] = useState(false)
   const [acpProbeResult, setAcpProbeResult] = useState<{ ok: boolean; detail: string } | null>(null)
+  const [clearContextBusy, setClearContextBusy] = useState(false)
+  const [clearContextDone, setClearContextDone] = useState(false)
   const titleFocusedRef = useRef(false)
   const promptFocusedRef = useRef(false)
   const compactFocusedRef = useRef(false)
@@ -300,6 +302,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     setCompactDraft('')
     setAcpCommandDraft('')
     setAcpProbeResult(null)
+    setClearContextDone(false)
   }, [agentId, open])
 
   const refresh = useCallback(async () => {
@@ -459,6 +462,29 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     const result = await runAcpProbe(commandLine, activeSession?.project?.path)
     setAcpProbeResult(result)
     setAcpProbeBusy(false)
+  }
+
+  async function handleClearContext() {
+    if (!agentId) return
+    setClearContextBusy(true)
+    setClearContextDone(false)
+    setError('')
+    try {
+      const res = await callApiResult(FSDB_CONTRACTS.action, {
+        body: { path: `/agents/${agentId}`, action: 'clear' },
+      })
+      if (!res.ok) {
+        setError(res.error || `Error: HTTP ${res.status}`)
+        return
+      }
+      setClearContextDone(true)
+      await refresh()
+      void sessionView.refreshSessions({ refresh: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setClearContextBusy(false)
+    }
   }
 
   if (!open) return null
@@ -898,6 +924,22 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                         }}
                       />
                     </label>
+
+                    <div className="scfg-row">
+                      <div className="scfg-row-copy">
+                        <span className="scfg-label">{t('config.clearContextLabel')}</span>
+                        <span className="scfg-hint">{t('config.clearContextHint')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || clearContextBusy}
+                        data-testid="config-clear-context"
+                        className="shrink-0 rounded-md border border-(--biu-color-border) px-2.5 py-1.5 text-xs font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-hover) disabled:opacity-50"
+                        onClick={() => void handleClearContext()}
+                      >
+                        {clearContextDone ? t('config.clearContextDone') : t('config.clearContextButton')}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="scfg-section">

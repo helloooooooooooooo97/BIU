@@ -1388,4 +1388,104 @@ test('sessionsCollection wires per-account reviewedAt so user A clearing review/
   }
 })
 
+test('sessionsCollection clear and compact actions append system/compact, clear ACP remote session state, and dispose pooled ACP process', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  const disposedIds: string[] = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  ctx.provide('acpRuntime' as never)
+  ctx.set('acpRuntime' as never, {
+    disposeSession: (id: string) => {
+      disposedIds.push(id)
+      return true
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  try {
+    const spec = registeredSpecs[0]!
+    const clearAction = spec.actions?.find((a) => a.id === 'clear')
+    const compactAction = spec.actions?.find((a) => a.id === 'compact')
+    assert.ok(clearAction?.run)
+    assert.ok(compactAction?.run)
+
+    const agent = await ctx.sessions.create('ag-acp-reset', {
+      config: {
+        runtime: 'acp',
+        acp: {
+          preset: 'gemini',
+          command: 'gemini',
+          args: ['--acp'],
+          remoteSessionId: 'remote-gem-1',
+          syncedEventSeq: 12,
+        },
+        acpRemoteSessions: {
+          'gemini --acp': { sessionId: 'remote-gem-1', syncedEventSeq: 12 },
+          'claude --acp': { sessionId: 'remote-claude-9', syncedEventSeq: 5 },
+        },
+      },
+    })
+    await ctx.sessions.append(agent.id, { type: 'user/message', text: 'old turn', kind: 'wake' })
+
+    // 1. compact without args.text returns guide only and does NOT mutate session or dispose ACP
+    const guideRes = (await compactAction.run(agent.id, { id: agent.id }, {})) as { kind?: string }
+    assert.equal(guideRes.kind, 'guide')
+    assert.equal(disposedIds.length, 0)
+    assert.equal((await ctx.sessions.require(agent.id)).config?.acp?.remoteSessionId, 'remote-gem-1')
+
+    // 2. compact with args.text appends system/compact, clears active remoteSessionId/syncedEventSeq & current engine cache, disposes ACP
+    const compactRes = (await compactAction.run(agent.id, { id: agent.id }, { text: 'Phase 1 done' })) as {
+      ok?: boolean
+      acpReset?: boolean
+    }
+    assert.equal(compactRes.ok, true)
+    assert.equal(compactRes.acpReset, true)
+    assert.deepEqual(disposedIds, [agent.id])
+
+    const afterCompact = await ctx.sessions.require(agent.id)
+    const compactEv = afterCompact.events.at(-1)
+    assert.equal(compactEv?.type, 'system/compact')
+    assert.equal(compactEv?.type === 'system/compact' ? compactEv.text : null, 'Phase 1 done')
+    assert.equal(afterCompact.config?.acp?.remoteSessionId, undefined)
+    assert.equal(afterCompact.config?.acp?.syncedEventSeq, undefined)
+    assert.equal(afterCompact.config?.acpRemoteSessions?.['gemini --acp'], undefined)
+    assert.equal(afterCompact.config?.acpRemoteSessions?.['claude --acp']?.sessionId, 'remote-claude-9')
+
+    // 3. Re-seed remote session and run clear action -> appends empty system/compact & resets ACP again
+    await ctx.sessions.patchConfig(agent.id, {
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+        remoteSessionId: 'remote-gem-2',
+        syncedEventSeq: 20,
+      },
+    })
+    const clearRes = (await clearAction.run(agent.id, { id: agent.id }, {})) as {
+      ok?: boolean
+      acpReset?: boolean
+    }
+    assert.equal(clearRes.ok, true)
+    assert.equal(clearRes.acpReset, true)
+    assert.deepEqual(disposedIds, [agent.id, agent.id])
+
+    const afterClear = await ctx.sessions.require(agent.id)
+    const clearEv = afterClear.events.at(-1)
+    assert.equal(clearEv?.type, 'system/compact')
+    assert.equal(clearEv?.type === 'system/compact' ? clearEv.text : null, '')
+    assert.equal(afterClear.config?.acp?.remoteSessionId, undefined)
+    assert.equal(afterClear.config?.acp?.syncedEventSeq, undefined)
+    assert.equal(afterClear.config?.acpRemoteSessions?.['gemini --acp'], undefined)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 
