@@ -9,6 +9,7 @@ import type {
   WebhookSignaturePreset,
 } from '@biu/type-file-system'
 import { FS_NAMESPACE } from '../locales/index.ts'
+import { AutoSelect } from './auto-select.tsx'
 
 type WebhookTrigger = Extract<AutomationTrigger, { type: 'webhook.received' }>
 
@@ -136,33 +137,33 @@ export function WebhookSection({
       )}
 
       <div className="fsdb-auto-row">
-        <label className="fsdb-auto-field">
+        <div className="fsdb-auto-field">
           <span className="fsdb-auto-label">{t('automation.webhook.authMode')}</span>
-          <select
-            className="fsdb-auto-select"
+          <AutoSelect
             value={trigger.authMode ?? 'token_only'}
-            onChange={(e) => onChange({ ...trigger, authMode: e.target.value as WebhookAuthMode })}
-          >
-            <option value="token_only">{t('automation.webhook.authTokenOnly')}</option>
-            <option value="hmac_sha256">{t('automation.webhook.authHmac')}</option>
-            <option value="bearer_header">{t('automation.webhook.authBearer')}</option>
-          </select>
-        </label>
+            options={[
+              { value: 'token_only', label: t('automation.webhook.authTokenOnly') },
+              { value: 'hmac_sha256', label: t('automation.webhook.authHmac') },
+              { value: 'bearer_header', label: t('automation.webhook.authBearer') },
+            ]}
+            onChange={(next) => onChange({ ...trigger, authMode: next as WebhookAuthMode })}
+          />
+        </div>
 
         {trigger.authMode === 'hmac_sha256' ? (
-          <label className="fsdb-auto-field">
+          <div className="fsdb-auto-field">
             <span className="fsdb-auto-label">{t('automation.webhook.preset')}</span>
-            <select
-              className="fsdb-auto-select"
+            <AutoSelect
               value={trigger.signaturePreset ?? 'biu'}
-              onChange={(e) => onChange({ ...trigger, signaturePreset: e.target.value as WebhookSignaturePreset })}
-            >
-              <option value="biu">BIU (X-BIU-Signature-256)</option>
-              <option value="github">GitHub (X-Hub-Signature-256)</option>
-              <option value="feishu">Feishu / Lark</option>
-              <option value="custom">Custom HMAC</option>
-            </select>
-          </label>
+              options={[
+                { value: 'biu', label: 'BIU (X-BIU-Signature-256)' },
+                { value: 'github', label: 'GitHub (X-Hub-Signature-256)' },
+                { value: 'feishu', label: 'Feishu / Lark' },
+                { value: 'custom', label: 'Custom HMAC' },
+              ]}
+              onChange={(next) => onChange({ ...trigger, signaturePreset: next as WebhookSignaturePreset })}
+            />
+          </div>
         ) : null}
 
         {trigger.authMode === 'bearer_header' ? (
@@ -179,18 +180,18 @@ export function WebhookSection({
       </div>
 
       <div className="fsdb-auto-row">
-        <label className="fsdb-auto-field">
+        <div className="fsdb-auto-field">
           <span className="fsdb-auto-label">{t('automation.webhook.ingestMode')}</span>
-          <select
-            className="fsdb-auto-select"
+          <AutoSelect
             value={trigger.ingestMode ?? 'passthrough'}
-            onChange={(e) => onChange({ ...trigger, ingestMode: e.target.value as WebhookIngestMode })}
-          >
-            <option value="passthrough">{t('automation.webhook.ingestPassthrough')}</option>
-            <option value="create_record">{t('automation.webhook.ingestCreate')}</option>
-            <option value="upsert_record">{t('automation.webhook.ingestUpsert')}</option>
-          </select>
-        </label>
+            options={[
+              { value: 'passthrough', label: t('automation.webhook.ingestPassthrough') },
+              { value: 'create_record', label: t('automation.webhook.ingestCreate') },
+              { value: 'upsert_record', label: t('automation.webhook.ingestUpsert') },
+            ]}
+            onChange={(next) => onChange({ ...trigger, ingestMode: next as WebhookIngestMode })}
+          />
+        </div>
 
         {trigger.ingestMode === 'upsert_record' ? (
           <label className="fsdb-auto-field">

@@ -26,6 +26,7 @@ import {
   type AgentTemplateOption,
   type SaveAutomationPayload,
 } from './api.ts'
+import { AutoSelect } from './auto-select.tsx'
 import { WebhookSection } from './webhook-section.tsx'
 
 const VARIABLE_CHIPS = [
@@ -281,6 +282,7 @@ export function RuleEditor({
 
   return (
     <div className="fsdb-auto-editor">
+      <div className="fsdb-auto-editor-scroll">
       {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
 
       <div className="fsdb-auto-field">
@@ -302,7 +304,7 @@ export function RuleEditor({
       </div>
 
       <div className="fsdb-auto-editor-actions">
-        <div className="fsdb-auto-tabs" style={{ padding: 0, margin: 0, borderBottom: 0 }}>
+        <div className="fsdb-auto-tabs is-inline">
           <button
             type="button"
             className={`fsdb-auto-pill${scope === 'personal' ? ' is-active' : ''}`}
@@ -340,18 +342,15 @@ export function RuleEditor({
           <span>{t('automation.editor.when')}</span>
         </div>
 
-        <select
-          className="fsdb-auto-select"
+        <AutoSelect
           value={trigger.type}
-          data-testid="fsdb-auto-trigger-select"
-          onChange={(e) => setTrigger(defaultTrigger(e.target.value as AutomationTriggerType))}
-        >
-          {AUTOMATION_TRIGGER_TYPES.map((tt) => (
-            <option key={tt} value={tt}>
-              {t(`automation.trigger.${tt}`)}
-            </option>
-          ))}
-        </select>
+          testId="fsdb-auto-trigger-select"
+          options={AUTOMATION_TRIGGER_TYPES.map((tt) => ({
+            value: tt,
+            label: t(`automation.trigger.${tt}`),
+          }))}
+          onChange={(next) => setTrigger(defaultTrigger(next as AutomationTriggerType))}
+        />
 
         {trigger.type === 'record.updated' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -381,44 +380,40 @@ export function RuleEditor({
             <div className="fsdb-auto-field">
               <span className="fsdb-auto-label">{t('automation.editor.transition')}</span>
               <div className="fsdb-auto-row">
-                <select
-                  className="fsdb-auto-select"
+                <AutoSelect
                   value={trigger.transition?.field ?? ''}
-                  onChange={(e) => {
-                    const field = e.target.value
+                  placeholder={t('automation.editor.transitionNone')}
+                  options={[
+                    { value: '', label: t('automation.editor.transitionNone') },
+                    ...filterFields.map((f) => ({ value: f.key, label: f.field.label || f.key })),
+                  ]}
+                  onChange={(field) =>
                     setTrigger({
                       ...trigger,
                       transition: field
                         ? { field, op: trigger.transition?.op ?? 'changed_to', value: trigger.transition?.value ?? '' }
                         : undefined,
                     })
-                  }}
-                >
-                  <option value="">{t('automation.editor.transitionNone')}</option>
-                  {filterFields.map((f) => (
-                    <option key={f.key} value={f.key}>
-                      {f.field.label || f.key}
-                    </option>
-                  ))}
-                </select>
+                  }
+                />
                 {trigger.transition ? (
                   <>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={trigger.transition.op}
-                      onChange={(e) =>
+                      options={[
+                        { value: 'any_change', label: 'any_change' },
+                        { value: 'changed_to', label: 'changed_to' },
+                        { value: 'changed_from', label: 'changed_from' },
+                        { value: 'tag_added', label: 'tag_added' },
+                        { value: 'tag_removed', label: 'tag_removed' },
+                      ]}
+                      onChange={(next) =>
                         setTrigger({
                           ...trigger,
-                          transition: { ...trigger.transition!, op: e.target.value as FieldTransitionOp },
+                          transition: { ...trigger.transition!, op: next as FieldTransitionOp },
                         })
                       }
-                    >
-                      <option value="any_change">any_change</option>
-                      <option value="changed_to">changed_to</option>
-                      <option value="changed_from">changed_from</option>
-                      <option value="tag_added">tag_added</option>
-                      <option value="tag_removed">tag_removed</option>
-                    </select>
+                    />
                     {trigger.transition.op !== 'any_change' ? (
                       <input
                         type="text"
@@ -450,18 +445,18 @@ export function RuleEditor({
         ) : null}
 
         {trigger.type === 'record.deleted' ? (
-          <label className="fsdb-auto-field">
+          <div className="fsdb-auto-field">
             <span className="fsdb-auto-label">{t('automation.editor.deleteMode')}</span>
-            <select
-              className="fsdb-auto-select"
+            <AutoSelect
               value={trigger.mode ?? 'any'}
-              onChange={(e) => setTrigger({ ...trigger, mode: e.target.value as 'any' | 'trash' | 'purge' })}
-            >
-              <option value="any">{t('automation.editor.deleteAny')}</option>
-              <option value="trash">{t('automation.editor.deleteTrash')}</option>
-              <option value="purge">{t('automation.editor.deletePurge')}</option>
-            </select>
-          </label>
+              options={[
+                { value: 'any', label: t('automation.editor.deleteAny') },
+                { value: 'trash', label: t('automation.editor.deleteTrash') },
+                { value: 'purge', label: t('automation.editor.deletePurge') },
+              ]}
+              onChange={(next) => setTrigger({ ...trigger, mode: next as 'any' | 'trash' | 'purge' })}
+            />
+          </div>
         ) : null}
 
         {trigger.type === 'webhook.received' ? (
@@ -522,19 +517,17 @@ export function RuleEditor({
               ))}
             </div>
             <div className="fsdb-auto-row">
-              <label className="fsdb-auto-field">
+              <div className="fsdb-auto-field">
                 <span className="fsdb-auto-label">{t('automation.editor.cronMode')}</span>
-                <select
-                  className="fsdb-auto-select"
+                <AutoSelect
                   value={trigger.mode ?? 'once'}
-                  onChange={(e) =>
-                    setTrigger({ ...trigger, mode: e.target.value as 'once' | 'per_matching_record' })
-                  }
-                >
-                  <option value="once">{t('automation.editor.cronOnce')}</option>
-                  <option value="per_matching_record">{t('automation.editor.cronPerRecord')}</option>
-                </select>
-              </label>
+                  options={[
+                    { value: 'once', label: t('automation.editor.cronOnce') },
+                    { value: 'per_matching_record', label: t('automation.editor.cronPerRecord') },
+                  ]}
+                  onChange={(next) => setTrigger({ ...trigger, mode: next as 'once' | 'per_matching_record' })}
+                />
+              </div>
               {trigger.mode === 'per_matching_record' ? (
                 <label className="fsdb-auto-field">
                   <span className="fsdb-auto-label">{t('automation.editor.cronMaxRecords')}</span>
@@ -581,7 +574,7 @@ export function RuleEditor({
           ) : null}
         </div>
 
-        <div className="fsdb-auto-tabs" style={{ padding: 0, margin: 0, borderBottom: 0 }}>
+        <div className="fsdb-auto-tabs is-inline">
           <button
             type="button"
             className={`fsdb-auto-pill${conditionMode === 'independent' ? ' is-active' : ''}`}
@@ -674,34 +667,31 @@ export function RuleEditor({
             {action.type === 'agent.send' ? (
               <>
                 <div className="fsdb-auto-row">
-                  <label className="fsdb-auto-field">
+                  <div className="fsdb-auto-field">
                     <span className="fsdb-auto-label">{t('automation.editor.targetAgent')}</span>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={action.targetAgentId}
-                      onChange={(e) => updateActionAt(idx, { ...action, targetAgentId: e.target.value })}
-                    >
-                      <option value="">-- 选择代理 --</option>
-                      {agents.map((ag) => (
-                        <option key={ag.id} value={ag.id}>
-                          {ag.title} ({ag.id})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="fsdb-auto-field">
+                      placeholder="选择代理"
+                      options={[
+                        { value: '', label: '选择代理' },
+                        ...agents.map((ag) => ({ value: ag.id, label: ag.title || ag.id })),
+                      ]}
+                      onChange={(next) => updateActionAt(idx, { ...action, targetAgentId: next })}
+                    />
+                  </div>
+                  <div className="fsdb-auto-field">
                     <span className="fsdb-auto-label">{t('automation.editor.busyPolicy')}</span>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={action.busyPolicy ?? 'queue'}
-                      onChange={(e) =>
-                        updateActionAt(idx, { ...action, busyPolicy: e.target.value as 'queue' | 'skip_if_busy' })
+                      options={[
+                        { value: 'queue', label: t('automation.editor.busyQueue') },
+                        { value: 'skip_if_busy', label: t('automation.editor.busySkip') },
+                      ]}
+                      onChange={(next) =>
+                        updateActionAt(idx, { ...action, busyPolicy: next as 'queue' | 'skip_if_busy' })
                       }
-                    >
-                      <option value="queue">{t('automation.editor.busyQueue')}</option>
-                      <option value="skip_if_busy">{t('automation.editor.busySkip')}</option>
-                    </select>
-                  </label>
+                    />
+                  </div>
                 </div>
                 <label className="fsdb-auto-field">
                   <span className="fsdb-auto-label">{t('automation.editor.promptTemplate')}</span>
@@ -732,36 +722,29 @@ export function RuleEditor({
             {action.type === 'agent.spawn' ? (
               <>
                 <div className="fsdb-auto-row">
-                  <label className="fsdb-auto-field">
+                  <div className="fsdb-auto-field">
                     <span className="fsdb-auto-label">{t('automation.editor.templateRef')}</span>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={action.templateRef ?? 'standard'}
-                      onChange={(e) => updateActionAt(idx, { ...action, templateRef: e.target.value || undefined })}
-                    >
-                      {templates.map((tpl) => (
-                        <option key={tpl.ref} value={tpl.ref}>
-                          {tpl.emoji ? `${tpl.emoji} ` : ''}
-                          {tpl.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="fsdb-auto-field">
+                      options={templates.map((tpl) => ({
+                        value: tpl.ref,
+                        label: tpl.label,
+                      }))}
+                      onChange={(next) => updateActionAt(idx, { ...action, templateRef: next || undefined })}
+                    />
+                  </div>
+                  <div className="fsdb-auto-field">
                     <span className="fsdb-auto-label">{t('automation.editor.parentAgent')}</span>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={action.parentAgentId ?? ''}
-                      onChange={(e) => updateActionAt(idx, { ...action, parentAgentId: e.target.value || undefined })}
-                    >
-                      <option value="">-- 无 --</option>
-                      {agents.map((ag) => (
-                        <option key={ag.id} value={ag.id}>
-                          {ag.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      placeholder="无"
+                      options={[
+                        { value: '', label: '无' },
+                        ...agents.map((ag) => ({ value: ag.id, label: ag.title || ag.id })),
+                      ]}
+                      onChange={(next) => updateActionAt(idx, { ...action, parentAgentId: next || undefined })}
+                    />
+                  </div>
                 </div>
                 <label className="fsdb-auto-field">
                   <span className="fsdb-auto-label">{t('automation.editor.titleTemplate')}</span>
@@ -811,17 +794,18 @@ export function RuleEditor({
                       onChange={(e) => updateActionAt(idx, { ...action, url: e.target.value })}
                     />
                   </label>
-                  <label className="fsdb-auto-field" style={{ flex: 1 }}>
+                  <div className="fsdb-auto-field" style={{ flex: 1 }}>
                     <span className="fsdb-auto-label">{t('automation.editor.webhookMethod')}</span>
-                    <select
-                      className="fsdb-auto-select"
+                    <AutoSelect
                       value={action.method ?? 'POST'}
-                      onChange={(e) => updateActionAt(idx, { ...action, method: e.target.value as 'POST' | 'PUT' })}
-                    >
-                      <option value="POST">POST</option>
-                      <option value="PUT">PUT</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: 'POST', label: 'POST', mono: true },
+                        { value: 'PUT', label: 'PUT', mono: true },
+                      ]}
+                      mono
+                      onChange={(next) => updateActionAt(idx, { ...action, method: next as 'POST' | 'PUT' })}
+                    />
+                  </div>
                 </div>
 
                 <label className="fsdb-auto-field">
@@ -1063,22 +1047,22 @@ export function RuleEditor({
 
             {action.type === 'notice.send' ? (
               <>
-                <label className="fsdb-auto-field">
+                <div className="fsdb-auto-field">
                   <span className="fsdb-auto-label">{t('automation.editor.noticeRecipients')}</span>
-                  <select
-                    className="fsdb-auto-select"
+                  <AutoSelect
                     value={action.recipientMode ?? 'creator'}
-                    onChange={(e) =>
+                    options={[
+                      { value: 'creator', label: t('automation.editor.noticeCreator') },
+                      { value: 'record_owner', label: t('automation.editor.noticeRecordOwner') },
+                    ]}
+                    onChange={(next) =>
                       updateActionAt(idx, {
                         ...action,
-                        recipientMode: e.target.value as 'creator' | 'record_owner' | 'specific_accounts',
+                        recipientMode: next as 'creator' | 'record_owner' | 'specific_accounts',
                       })
                     }
-                  >
-                    <option value="creator">{t('automation.editor.noticeCreator')}</option>
-                    <option value="record_owner">{t('automation.editor.noticeRecordOwner')}</option>
-                  </select>
-                </label>
+                  />
+                </div>
                 <label className="fsdb-auto-field">
                   <span className="fsdb-auto-label">{t('automation.editor.noticeTitle')}</span>
                   <input
@@ -1112,17 +1096,16 @@ export function RuleEditor({
 
         {actions.length < MAX_AUTOMATION_ACTIONS ? (
           <div className="fsdb-auto-row">
-            <select
-              className="fsdb-auto-select"
-              value={addActionType}
-              onChange={(e) => setAddActionType(e.target.value as AutomationActionType)}
-            >
-              {AUTOMATION_ACTION_TYPES.map((at) => (
-                <option key={at} value={at}>
-                  {t(`automation.action.${at}`)}
-                </option>
-              ))}
-            </select>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <AutoSelect
+                value={addActionType}
+                options={AUTOMATION_ACTION_TYPES.map((at) => ({
+                  value: at,
+                  label: t(`automation.action.${at}`),
+                }))}
+                onChange={(next) => setAddActionType(next as AutomationActionType)}
+              />
+            </div>
             <button
               type="button"
               className="fsdb-auto-btn"
@@ -1136,6 +1119,7 @@ export function RuleEditor({
             </button>
           </div>
         ) : null}
+      </div>
       </div>
 
       <div className="fsdb-auto-editor-footer">
