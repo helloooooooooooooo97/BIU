@@ -27,6 +27,7 @@ import {
 import { useCordisService } from '@biu/web-slots'
 import { useDatabaseUi } from './database-ui.ts'
 import { CrumbItemGlyph, TableGlyph } from './nav-glyphs.tsx'
+import { crumbRecordLabel } from './sidebar-preview.ts'
 import { paintCollectionViews, viewsForRegisteredCollection } from './collection-nav.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import { FS_NAMESPACE, fsT } from './locales/index.ts'
@@ -408,12 +409,10 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           hydratedTabRecords.delete(key)
           return
         }
-        const label = String(row.title ?? row.name ?? '').trim()
+        const label = crumbRecordLabel({ ...row, id: rid })
         const emoji = typeof row.emoji === 'string' ? row.emoji : undefined
         const mascot = row.mascot
-        if (label || emoji || mascot != null) {
-          rememberRecords(col, [{ id: rid, label, ...(emoji ? { emoji } : {}), ...(mascot != null ? { mascot } : {}) }])
-        }
+        rememberRecords(col, [{ id: rid, label, ...(emoji ? { emoji } : {}), ...(mascot != null ? { mascot } : {}) }])
       })
       .catch(() => {
         hydratedTabRecords.delete(key)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, test, vi } from 'vitest'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { Context, Service } from 'cordis'
 import { CordisProvider } from '@biu/web-slots'
 import type { CollectionInfo } from '@biu/type-file-system'
@@ -9,10 +9,11 @@ import { databaseRecordPath } from './database-path.ts'
 import { DatabaseInspectorTab, bindInspectorSnapshot } from './inspector-database.tsx'
 import { setInspectorDbPath } from './inspector-db-route.ts'
 import { listShareOwnerExtras, registerShareOwnerExtra } from './share-owner-corner.tsx'
-import { upsertSavedView } from './view-storage.ts'
+import { rememberRecords, upsertSavedView } from './view-storage.ts'
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   setViaDataCrumbs(false)
   bindInspectorSnapshot(undefined)
 })
@@ -134,4 +135,95 @@ test('DatabaseInspectorTab keeps explicit view breadcrumb even when stale viaDat
   assert.doesNotMatch(detachedView.container.textContent ?? '', /全部数据/)
   assert.equal(detachedView.container.querySelector('button[aria-label="展开父级"]'), null)
   detachedView.unmount()
+})
+
+test('DatabaseInspectorTab shows MCP record title when title equals id', async () => {
+  const snapshot = {
+    collections: [
+      { id: 'mcp', path: '/mcp', label: 'MCP', view: { title: 'MCP', icon: 'link' } } as CollectionInfo,
+    ],
+  }
+  bindInspectorSnapshot({
+    subscribe: () => () => undefined,
+    get: () => snapshot,
+  })
+  upsertSavedView('/mcp', {
+    id: 'all',
+    name: '全部MCP',
+    mode: 'table',
+    sortField: 'title',
+    sortDir: 'asc',
+    filters: {},
+    columns: ['title'],
+  })
+
+  // Case 1: fetched via hydratedTabRecords with title === id
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes(encodeURIComponent('/mcp/safety-agent-os'))) {
+      return new Response(
+        JSON.stringify({ value: { id: 'safety-agent-os', title: 'safety-agent-os' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 404, headers: { 'content-type': 'application/json' } })
+  })
+
+  setInspectorDbPath('pane-mcp-fetch', databaseRecordPath('/mcp', 'safety-agent-os', 'all'))
+  const fetched = render(<DatabaseInspectorTab active paneId="pane-mcp-fetch" seedCollection="/mcp" />)
+  await waitFor(() => {
+    assert.match(fetched.container.textContent ?? '', /全部MCP/)
+    assert.match(fetched.container.textContent ?? '', /safety-agent-os/)
+  })
+  fetched.unmount()
+
+  // Case 2: already cached via rememberRecords with label === id
+  rememberRecords('/mcp', [{ id: 'github-mcp', label: 'github-mcp' }], 'all')
+  setInspectorDbPath('pane-mcp-cached', databaseRecordPath('/mcp', 'github-mcp', 'all'))
+  const cached = render(<DatabaseInspectorTab active paneId="pane-mcp-cached" seedCollection="/mcp" />)
+  assert.match(cached.container.textContent ?? '', /github-mcp/)
+  cached.unmount()
+})
+
+test('DatabaseInspectorTab falls back to name or id for non-pages records with empty title', async () => {
+  const snapshot = {
+    collections: [
+      { id: 'skills', path: '/skills', label: '技能', view: { title: '技能' } } as CollectionInfo,
+      { id: 'tasks', path: '/tasks', label: '任务', view: { title: '任务' } } as CollectionInfo,
+    ],
+  }
+  bindInspectorSnapshot({
+    subscribe: () => () => undefined,
+    get: () => snapshot,
+  })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes(encodeURIComponent('/skills/code-review'))) {
+      return new Response(
+        JSON.stringify({ value: { id: 'code-review', title: '', name: 'Code Review' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes(encodeURIComponent('/tasks/task-no-title'))) {
+      return new Response(
+        JSON.stringify({ value: { id: 'task-no-title', title: '', name: '   ' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 404, headers: { 'content-type': 'application/json' } })
+  })
+
+  setInspectorDbPath('pane-skill-name', databaseRecordPath('/skills', 'code-review'))
+  const skillView = render(<DatabaseInspectorTab active paneId="pane-skill-name" seedCollection="/skills" />)
+  await waitFor(() => {
+    assert.match(skillView.container.textContent ?? '', /Code Review/)
+  })
+  skillView.unmount()
+
+  setInspectorDbPath('pane-task-id-fallback', databaseRecordPath('/tasks', 'task-no-title'))
+  const taskView = render(<DatabaseInspectorTab active paneId="pane-task-id-fallback" seedCollection="/tasks" />)
+  await waitFor(() => {
+    assert.match(taskView.container.textContent ?? '', /task-no-title/)
+  })
+  taskView.unmount()
 })
