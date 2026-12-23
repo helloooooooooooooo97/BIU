@@ -190,9 +190,9 @@ export function usePickService(): PickService | undefined {
 const NOOP_PICK_SUBSCRIBE = () => () => undefined
 const GET_EMPTY_PICK_SNAPSHOT = () => EMPTY_PICK_SNAPSHOT
 
-export function usePickState(pick?: PickService): PickSnapshot {
+export function usePickState(pick?: PickService | null): PickSnapshot {
   const resolved = usePickService()
-  const active = pick ?? resolved
+  const active = pick === null ? undefined : (pick ?? resolved)
   const subscribe = useCallback(
     (fn: () => void) => (active ? active.subscribe(fn) : NOOP_PICK_SUBSCRIBE()),
     [active],

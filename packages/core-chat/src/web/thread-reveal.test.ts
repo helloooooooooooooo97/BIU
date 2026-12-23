@@ -38,11 +38,12 @@ function user(id: string): ChatNode {
   return { id, kind: 'user', text: id }
 }
 
-function reply(id: string): ChatNode {
+function reply(id: string, streaming = false): ChatNode {
   return {
     id,
     kind: 'reply',
     parts: [{ id: `${id}-a`, kind: 'assistant', text: id }],
+    ...(streaming ? { streaming: true } : {}),
     copyText: id,
   }
 }
@@ -593,6 +594,81 @@ describe('thread follows the latest message', () => {
       expect(syncedTurn?.classList.contains('is-live')).toBe(true)
       expect(scroller.scrollTop).toBe(1600)
     } finally {
+      scroller.remove()
+    }
+  })
+
+  it('does not re-pin or yank scrollTop back down when older turns mount during an active streaming turn after user scrolled up', () => {
+    applyHostAgentState({
+      agentId: 's-away-stream',
+      revision: 1,
+      state: 'working',
+      engine: { kind: 'native' },
+      updatedAt: 100,
+    })
+    const listeners = new Set<() => void>()
+    let state = {
+      agentId: 's-away-stream',
+      sessions: [],
+      nodes: [user('u-2'), reply('r-2'), user('u-3'), reply('r-3', true)],
+      trajectory: [],
+      inbox: [],
+      switchingSession: false,
+      hasMoreOlder: false,
+      loadingOlder: false,
+      agentStates: { 's-away-stream': 'working' },
+    } as unknown as SessionViewState
+
+    const sessionView = {
+      subscribe: (fn: () => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      get: () => state,
+      inspectCall: () => undefined,
+      forkCurrent: async () => 'fork-1',
+      loadOlder: async () => false,
+    } as unknown as SessionViewService
+
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, writable: true, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true })
+    scroller.getBoundingClientRect = () => box(0, 800)
+    document.body.appendChild(scroller)
+
+    try {
+      render(
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(ChatThread, {
+            sessionView,
+            useSessionView: bindSessionView(sessionView),
+            renderSlot: () => null,
+          }),
+        ),
+        { container: scroller },
+      )
+
+      // User scrolls up away from the live streaming turn
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+      scroller.scrollTop = 400
+      scroller.dispatchEvent(new Event('scroll'))
+
+      // While still pending on the same latest user turn (u-3), mounting an older turn changes mountedTurns.length
+      act(() => {
+        state = {
+          ...state,
+          nodes: [user('u-1'), reply('r-1'), user('u-2'), reply('r-2'), user('u-3'), reply('r-3', true)],
+        }
+        for (const fn of listeners) fn()
+      })
+
+      expect(scroller.scrollTop).toBe(400)
+    } finally {
+      clearAgentStatusesForTests()
       scroller.remove()
     }
   })

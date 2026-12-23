@@ -100,12 +100,12 @@ export function useComposerSlash({
     (editor: CoreEditor, range: Range, item: ToolCatalogItem) => {
       const ed = editor as unknown as Editor
       if (item.name === 'goal') {
-        editor.chain().focus().insertContentAt(range, '/goal ').run()
+        editor.chain().focus(undefined, { scrollIntoView: false }).insertContentAt(range, '/goal ').run()
         const packed = serializeComposer(ed)
         scheduleCanSubmit(packed.plain, picked, packed.refs.length)
         return
       }
-      editor.chain().focus().deleteRange(range).run()
+      editor.chain().focus(undefined, { scrollIntoView: false }).deleteRange(range).run()
       setPicked((prev) => {
         const nextTools = prev.includes(item.name) ? prev : [...prev, item.name]
         const packed = serializeComposer(ed)

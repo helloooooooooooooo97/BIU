@@ -16,11 +16,13 @@ import { bindSessionView, useSessionViewValue, type ApprovalMode, type InboxQueu
 import {
   consumePlainPasteIntent,
   filePickFromPath,
+  formatPicks,
   markPlainPasteIntent,
   pickKey,
   readPickClipboard,
   textPickFromPlain,
   usePickState,
+  type PickRef,
   type PickService,
 } from '@biu/core-pick/web'
 import { ConfirmDialog, HeadlessDismiss } from '@biu/biu-ui'
@@ -59,6 +61,7 @@ import {
   revokePendingImages,
   runBoolSafe,
   runWithBoolFlag,
+  scrollComposerSelectionIntoEditor,
   sendComposerPayload,
   syncComposerEditorUpdate,
   writeDraft,
@@ -179,6 +182,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const activeDraftSessionRef = useRef<string | null>(null)
   const restoringDraftRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
+  const [hasEditorPicks, setHasEditorPicks] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [modelOpen, setModelOpen] = useState(() => !embed && consumeComposerModelMenuOpen())
   const [configOpen, setConfigOpen] = useState(false)
@@ -213,7 +217,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
       setReleasingTakeover(false)
     }
   }, [terminalTakeover, agentId])
-  const { refs: pickRefs } = usePickState(pick)
+  // 内嵌输入框（如代理详情页）未显式注入独立 PickService 时，传 null 明确拒绝回退全局 PickService，
+  // 防止左侧主会话的附件/引用通过全局单例串台到其他代理输入框。
+  const { refs: pickRefs } = usePickState(embed ? (pick ?? null) : pick)
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -284,7 +290,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
     setPendingImages((prev) => appendPendingImages(prev, files))
   }, [])
 
-  const takeDroppedRef = useRef<(dt: DataTransfer | null | undefined) => boolean>(() => false)
+  const takeDroppedRef = useRef<
+    (dt: DataTransfer | null | undefined, opts?: { allowPlainUriFallback?: boolean; skipImages?: boolean }) => boolean
+  >(() => false)
+  const insertLocalPickChipsRef = useRef<(refs: PickRef[], expectedAgentId?: string | null) => void>(() => undefined)
   const live = useRef({ filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed })
   useLayoutEffect(() => {
     live.current = { filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
@@ -307,12 +316,19 @@ const ChatComposerCore = memo(function ChatComposerCore({
     extensions,
     editorProps: {
       attributes: { class: 'composer-tiptap', role: 'textbox', 'aria-label': tChat('composer.inputAria') },
+      handleScrollToSelection(view) {
+        return scrollComposerSelectionIntoEditor(view)
+      },
       handlePaste(_view, event) {
         const plainOnly = consumePlainPasteIntent()
         const images = collectClipboardImages(event.clipboardData)
-        if (images.length) {
+        const handledFiles =
+          !plainOnly && event.clipboardData?.files?.length
+            ? takeDroppedRef.current(event.clipboardData, { allowPlainUriFallback: false, skipImages: true })
+            : false
+        if (images.length || handledFiles) {
           event.preventDefault()
-          addImageFiles(images)
+          if (images.length) addImageFiles(images)
           return true
         }
         const raw = event.clipboardData?.getData('text/plain') ?? ''
@@ -320,15 +336,14 @@ const ChatComposerCore = memo(function ChatComposerCore({
         const copiedPicks = readPickClipboard(event.clipboardData, raw)
         if (copiedPicks?.length) {
           event.preventDefault()
-          if (editorRef.current) insertPickChips(editorRef.current, copiedPicks)
-          else live.current.pick?.addMany(copiedPicks)
+          insertLocalPickChipsRef.current(copiedPicks)
           return true
         }
         if (raw.trim().length < COMPOSER_PASTE_PICK_CHARS) return false
         const ref = textPickFromPlain(live.current.route, raw)
         if (!ref) return false
         event.preventDefault()
-        live.current.pick?.add(ref)
+        insertLocalPickChipsRef.current([ref])
         return true
       },
       handleDrop(_view, event) {
@@ -374,6 +389,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
         pick: live.current.pick,
         scheduleCanSubmit,
         setExpanded,
+        setHasEditorPicks,
         schedulePersistDraft,
       })
     },
@@ -427,9 +443,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
       if (typeof draft === 'string' && draft) {
         runComposerCommands(editor, (ed) => ed.commands.setContent(jsonFromDraft(draft)))
         const { refs } = serializeComposer(editor)
-        if (refs.length) pick?.addMany(refs)
+        setHasEditorPicks(refs.length > 0)
       } else {
         runComposerCommands(editor, (ed) => ed.commands.clearContent())
+        setHasEditorPicks(false)
       }
       if (keep.length && !pick?.picking) pick?.addMany(keep)
       pickKeysRef.current = collectPickKeys(editor)
@@ -451,53 +468,71 @@ const ChatComposerCore = memo(function ChatComposerCore({
       const draft = pick?.takeDraft()
       if (draft?.text) {
         const prefix = serializeComposer(editor).plain.trim() ? ' ' : ''
-        editor.chain().focus().insertContent(`${prefix}${draft.text}`).run()
+        editor.chain().focus(undefined, { scrollIntoView: false }).insertContent(`${prefix}${draft.text}`).run()
       }
       const packed = serializeComposer(editor)
+      setHasEditorPicks(packed.refs.length > 0)
       scheduleCanSubmit(packed.plain, picked, packed.refs.length, pendingImages.length)
       if (draft?.send) queueMicrotask(() => formRef.current?.requestSubmit())
     })
   }, [pickRefs, editor, picked.length, pendingImages.length])
 
+  const insertLocalPickChips = useCallback((refs: PickRef[], expectedAgentId?: string | null) => {
+    if (!refs.length) return
+    const currentAgentId = live.current.target.agentId
+    if (expectedAgentId && currentAgentId && currentAgentId !== expectedAgentId) {
+      // 异步上传期间用户切换了会话：绝不把上一个会话的附件塞进当前会话，改写回原会话草稿
+      const prevDraft = readDraftMap()[expectedAgentId] ?? ''
+      const formatted = formatPicks(refs)
+      if (formatted) {
+        writeDraft(expectedAgentId, prevDraft.trim() ? `${prevDraft.trim()} ${formatted}` : formatted)
+      }
+      return
+    }
+    const ed = editorRef.current
+    if (composerEditorReady(ed)) {
+      insertPickChips(ed, refs)
+    }
+  }, [])
+
   const takeDroppedFiles = useCallback(
-    (dt: DataTransfer | null | undefined) => {
+    (
+      dt: DataTransfer | null | undefined,
+      opts?: { allowPlainUriFallback?: boolean; skipImages?: boolean },
+    ) => {
       if (!dt) return false
-      const uriList = readDroppedUriList(dt)
+      const uriList = readDroppedUriList(dt, opts?.allowPlainUriFallback ?? true)
       const files = dt.files
       const paths = collectDroppedFilePaths(files, { uriList })
-      const images = collectImageFiles(files).filter((file) => !fileAbsolutePath(file))
+      const images = opts?.skipImages ? [] : collectImageFiles(files).filter((file) => !fileAbsolutePath(file))
       const uploads = filesNeedingUpload(files)
       if (!paths.length && !images.length && !uploads.length) return false
       if (paths.length) {
         const refs = paths
           .map((path) => filePickFromPath(path, live.current.route))
           .filter((ref): ref is NonNullable<typeof ref> => Boolean(ref))
-        if (refs.length) {
-          if (live.current.pick) live.current.pick.addMany(refs)
-          else if (editor) insertPickChips(editor, refs)
-        }
+        if (refs.length) insertLocalPickChips(refs)
       }
       if (images.length) addImageFiles(images)
       if (uploads.length) {
         void (async () => {
           const uploadAgentId = await live.current.target.ensureSession()
-          const refs = []
+          const refs: PickRef[] = []
           for (const file of uploads) {
             const path = await uploadComposerFile(uploadAgentId, file)
             const ref = filePickFromUpload(path, file, live.current.route)
             if (ref) refs.push(ref)
           }
           if (!refs.length) return
-          const ed = editorRef.current
-          if (live.current.pick) live.current.pick.addMany(refs)
-          else if (ed) insertPickChips(ed, refs)
+          insertLocalPickChips(refs, uploadAgentId)
         })()
       }
       return true
     },
-    [addImageFiles, editor],
+    [addImageFiles, insertLocalPickChips],
   )
   useLayoutEffect(() => {
+    insertLocalPickChipsRef.current = insertLocalPickChips
     takeDroppedRef.current = takeDroppedFiles
   })
 
@@ -507,6 +542,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     runComposerCommands(editor, (ed) => ed.commands.clearContent(true))
     closeSlash(editor)
     setPicked([])
+    setHasEditorPicks(false)
     setPendingImages(revokePendingImages)
     pickKeysRef.current = new Set()
     setExpanded(false)
@@ -521,12 +557,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
     if (!composerEditorReady(editor)) return
     const slashState = COMPOSER_SLASH_PLUGIN_KEY.getState(editor.state) as { active?: boolean } | undefined
     if (slashState?.active) {
-      editor.commands.focus()
+      editor.commands.focus(undefined, { scrollIntoView: false })
     } else {
       const { $from } = editor.state.selection
       const before = editor.state.doc.textBetween($from.start(), $from.pos, '\n', '\0')
       const needsSpace = before.length > 0 && !/[\s\0]$/.test(before)
-      editor.chain().focus().insertContent(`${needsSpace ? ' ' : ''}/`).run()
+      editor.chain().focus(undefined, { scrollIntoView: false }).insertContent(`${needsSpace ? ' ' : ''}/`).run()
     }
     if (catalog.length === 0) {
       void getChatConfig<{ toolCatalog?: ToolCatalogItem[] }>()
@@ -542,9 +578,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
       if (!ok || !composerEditorReady(editor)) return
       runComposerCommands(editor, (ed) => {
         ed.commands.setContent(jsonFromDraft(item.text))
-        ed.commands.focus('end')
+        ed.commands.focus('end', { scrollIntoView: false })
       })
-      scheduleCanSubmit(item.text, picked, pickRefs.length, pendingImages.length)
+      const packed = serializeComposer(editor)
+      scheduleCanSubmit(item.text, picked, Math.max(packed.refs.length, pickRefs.length), pendingImages.length)
     })()
   }
 
@@ -718,7 +755,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
       ) : (
       <form
         ref={formRef}
-        className={`composer-pill${expanded ? ' is-expanded' : ''}${pickRefs.length || picked.length || pendingImages.length ? ' has-chips' : ''}`}
+        className={`composer-pill${expanded ? ' is-expanded' : ''}${hasEditorPicks || pickRefs.length || picked.length || pendingImages.length ? ' has-chips' : ''}`}
         onSubmit={onSubmit}
         onDragOver={handleComposerFormDragOver}
         onDrop={onDrop}

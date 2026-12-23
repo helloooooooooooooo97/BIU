@@ -6,6 +6,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import type { SessionViewService, SessionViewState } from '@biu/web-session-view'
+import { scrollComposerSelectionIntoEditor } from './composer-helpers.ts'
 import { SessionRecordChat, type SessionSnapshotBus } from './sessions-chrome.tsx'
 
 beforeEach(() => {
@@ -571,4 +572,167 @@ test('CSS cascade layers keep embedded scroll, sticky overrides, and grid stage 
   // Defensive grid-template-rows: minmax(0, 1fr) on stage grid wrappers
   assert.match(styleComponents, /\.inspector-stage,\s*\.app-stage\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s)
   assert.match(workbenchCss, /\.inspector-split-leaf-stage\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s)
+
+  // Embedded agent detail scroller must reset scroll-padding-bottom to 0 and disable scroll anchoring on sticky composer
+  assert.match(
+    styleComponents,
+    /\.fsdb-right-body:has\(\.fsdb-detail-stage \.chat-pane-embed\)[\s\S]*?scroll-padding-bottom:\s*0;/,
+  )
+  assert.match(styleComponents, /\.chat-pane-embed-composer\s*\{[^}]*overflow-anchor:\s*none;/s)
+})
+
+test('typing or focusing inside SessionRecordChat embedded composer while scrolled up does not scroll messages down or re-pin to bottom', async () => {
+  const resizeCallbacks: Array<() => void> = []
+  class FakeResizeObserver {
+    constructor(cb: () => void) {
+      resizeCallbacks.push(cb)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/chat/config') {
+        return new Response(JSON.stringify({ provider: 'deepseek', model: 'deepseek-v4-flash', toolCatalog: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/agent-typing-scroll' && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            id: 'agent-typing-scroll',
+            busy: false,
+            hasMore: false,
+            events: [
+              { type: 'user/message', text: '历史问题', kind: 'wake', seq: 1, ts: 1000 },
+              { type: 'assistant/message', text: '历史长回复', seq: 2, ts: 1001 },
+              { type: 'turn/end', turn: 1, reason: 'complete', seq: 3, ts: 1002 },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }),
+  )
+
+  const { service } = makeFakeSessionView('agent-sidebar')
+  const { bus, emit } = makeSnapshotBus()
+  const view = render(
+    <MemoryRouter>
+      <div className="fsdb-right-body" data-testid="embed-scroller">
+        <SessionRecordChat
+          record={{ id: 'agent-typing-scroll', title: '打字防滚测试' }}
+          field="events"
+          spec={{ type: 'file', label: '会话' }}
+          value={null}
+          sessionView={service}
+          snapshot={bus}
+        />
+      </div>
+    </MemoryRouter>,
+  )
+
+  const scroller = view.getByTestId('embed-scroller')
+  let mockScrollHeight = 2000
+  let mockScrollTop = 0
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => mockScrollHeight, configurable: true })
+  Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true })
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => mockScrollTop,
+    set: (v: number) => {
+      mockScrollTop = v
+    },
+    configurable: true,
+  })
+
+  const textbox = await waitFor(() => {
+    assert.ok(view.getByText('历史长回复'))
+    const el = view.container.querySelector<HTMLElement>('[data-testid="session-record-composer"] [role="textbox"]')
+    assert.ok(el)
+    return el
+  })
+
+  // User scrolls up to read history (away from bottom: maxScroll = 1400, user stops at 850)
+  fireEvent.wheel(scroller, { deltaY: -80 })
+  mockScrollTop = 850
+  fireEvent.scroll(scroller)
+
+  // User focuses composer and types characters; simulate browser native caret/focus downward scroll jump
+  fireEvent.focusIn(textbox)
+  fireEvent.keyDown(textbox, { key: 'a' })
+  fireEvent.input(textbox)
+  mockScrollTop = 920
+  fireEvent.scroll(scroller)
+  assert.equal(scroller.scrollTop, 850, 'typing in embedded composer must restore pre-typing scrollTop instead of drifting down')
+
+  // Even a larger browser scroll jump near the bottom during typing must be rejected and NOT re-pin stickToBottom
+  fireEvent.keyDown(textbox, { key: 'b' })
+  mockScrollTop = 1380
+  fireEvent.scroll(scroller)
+  assert.equal(scroller.scrollTop, 850)
+
+  // Incoming streaming output + ResizeObserver must STILL respect user's away-from-bottom reading position
+  mockScrollHeight = 2400
+  act(() => {
+    emit('session', {
+      agentId: 'agent-typing-scroll',
+      event: { type: 'assistant/chunk', text: '后台流式新内容', seq: 10, ts: 2000 },
+    })
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 850, 'streaming updates while typing away from bottom must not yank viewport down')
+
+  // Explicit downward wheel clears the typing guard and lets the user scroll manually
+  fireEvent.wheel(scroller, { deltaY: 120 })
+  mockScrollTop = 1100
+  fireEvent.scroll(scroller)
+  assert.equal(scroller.scrollTop, 1100)
+})
+
+test('scrollComposerSelectionIntoEditor scrolls only .composer-editor and never outer .fsdb-right-body', () => {
+  const outer = document.createElement('div')
+  outer.className = 'fsdb-right-body'
+  let outerTop = 420
+  Object.defineProperty(outer, 'scrollTop', {
+    get: () => outerTop,
+    set: (v: number) => {
+      outerTop = v
+    },
+    configurable: true,
+  })
+
+  const box = document.createElement('div')
+  box.className = 'composer-editor'
+  let boxTop = 0
+  Object.defineProperty(box, 'scrollHeight', { value: 320, configurable: true })
+  Object.defineProperty(box, 'clientHeight', { value: 120, configurable: true })
+  Object.defineProperty(box, 'scrollTop', {
+    get: () => boxTop,
+    set: (v: number) => {
+      boxTop = v
+    },
+    configurable: true,
+  })
+  box.getBoundingClientRect = () => ({ top: 500, bottom: 620, left: 0, right: 300, width: 300, height: 120, x: 0, y: 500, toJSON: () => ({}) })
+
+  const dom = document.createElement('div')
+  box.appendChild(dom)
+  outer.appendChild(box)
+
+  const handled = scrollComposerSelectionIntoEditor({
+    dom,
+    state: { selection: { head: 10 } },
+    coordsAtPos: () => ({ top: 615, bottom: 640 }),
+  })
+
+  assert.equal(handled, true)
+  assert.equal(box.scrollTop, 24, 'only internal .composer-editor should scroll to reveal caret')
+  assert.equal(outer.scrollTop, 420, 'outer .fsdb-right-body must never be scrolled by composer selection reveal')
 })

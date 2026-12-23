@@ -386,6 +386,7 @@ export function SessionRecordChat({
   const navigate = useNavigate()
   const paneRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const composerWrapRef = useRef<HTMLDivElement>(null)
   const cordisSlots = useCordisService<SlotsService>('slots')
   const resolvedSlots = slots ?? cordisSlots
   const renderSlot = useCallback(
@@ -449,6 +450,7 @@ export function SessionRecordChat({
   const lastScrollTopRef = useRef(0)
   const prependRef = useRef<{ top: number; height: number } | null>(null)
   const prefetchLockRef = useRef(false)
+  const composerInputGuardRef = useRef<{ scrollTop: number; until: number } | null>(null)
 
   const clearScrollToBottomGuard = useCallback(() => {
     scrollingToBottomRef.current = false
@@ -489,6 +491,7 @@ export function SessionRecordChat({
     const scroller = findEmbedScroller(paneRef.current)
     if (!scroller) return
     const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+    composerInputGuardRef.current = null
     stickToBottomRef.current = true
     clearScrollToBottomGuard()
     if (behavior === 'smooth') {
@@ -579,6 +582,7 @@ export function SessionRecordChat({
       setLocalLoadingOlder(false)
       setLocalProject(undefined)
       stickToBottomRef.current = true
+      composerInputGuardRef.current = null
       clearScrollToBottomGuard()
       updateAwayFromBottom(false)
       embedScrollStore.setUnread(false)
@@ -788,11 +792,31 @@ export function SessionRecordChat({
     loadMoreOlderRef.current = loadMoreOlder
   }, [loadMoreOlder])
 
-  // 监听外层滚动容器：上滑松开自动下滚，滑回底部重新跟随；滚近消息顶部时懒加载更早回合
+  // 监听外层滚动容器：上滑松开自动下滚，滑回底部重新跟随；滚近消息顶部时懒加载更早回合；
+  // 同时防止在底部 sticky 输入框内聚焦/打字/IME 时被浏览器原生 caret scroll 意外把消息区往下拽。
   useEffect(() => {
-    const scroller = findEmbedScroller(paneRef.current)
-    if (!scroller) return
+    const paneEl = paneRef.current
+    const scroller = findEmbedScroller(paneEl)
+    if (!paneEl || !scroller) return
     lastScrollTopRef.current = scroller.scrollTop
+    const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+    const clearComposerInputGuard = () => {
+      composerInputGuardRef.current = null
+    }
+    const armComposerInputGuard = (event: Event) => {
+      const wrap = composerWrapRef.current
+      const target = event.target
+      if (!wrap || !(target instanceof Node) || !wrap.contains(target)) return
+      const dist = distanceFromChatBottom(scroller)
+      if (stickToBottomRef.current && dist <= CHAT_PIN_BOTTOM_PX) return
+      const now = nowMs()
+      const existing = composerInputGuardRef.current
+      if (existing && now <= existing.until) {
+        existing.until = now + 250
+      } else {
+        composerInputGuardRef.current = { scrollTop: scroller.scrollTop, until: now + 250 }
+      }
+    }
     const onScroll = () => {
       const top = scroller.scrollTop
       if (adjustingScrollRef.current) {
@@ -800,9 +824,20 @@ export function SessionRecordChat({
         syncAwayFromBottom(distanceFromChatBottom(scroller))
         return
       }
+      const guard = composerInputGuardRef.current
+      if (guard) {
+        if (nowMs() > guard.until) {
+          composerInputGuardRef.current = null
+        } else if (top > guard.scrollTop + 0.5) {
+          // 拦截由输入框打字/聚焦引起的非用户滚动下跳，恢复打字前阅读位置且不重新贴底
+          setScrollerTop(scroller, guard.scrollTop)
+          syncAwayFromBottom(distanceFromChatBottom(scroller))
+          return
+        }
+      }
       const prevTop = lastScrollTopRef.current
-      const scrollingUp = top < prevTop - 1
-      const scrollingDown = top > prevTop + 1
+      const scrollingUp = top < prevTop - 0.5
+      const scrollingDown = top > prevTop + 0.5
       lastScrollTopRef.current = top
       const dist = distanceFromChatBottom(scroller)
       if (scrollingUp) {
@@ -825,6 +860,7 @@ export function SessionRecordChat({
       }
     }
     const onWheel = (event: WheelEvent) => {
+      clearComposerInputGuard()
       // 滚轮先于 scroll；必须立刻松钉，否则 ResizeObserver / 贴底 layout 会把位移拽回去。
       if (event.deltaY < 0) {
         clearScrollToBottomGuard()
@@ -833,11 +869,19 @@ export function SessionRecordChat({
         stickToBottomRef.current = true
       }
     }
+    const onScrollerPointerDown = (event: PointerEvent) => {
+      const wrap = composerWrapRef.current
+      const target = event.target
+      if (wrap && target instanceof Node && wrap.contains(target)) return
+      clearComposerInputGuard()
+    }
     let lastTouchY: number | null = null
     const onTouchStart = (event: TouchEvent) => {
+      clearComposerInputGuard()
       lastTouchY = event.touches[0]?.clientY ?? null
     }
     const onTouchMove = (event: TouchEvent) => {
+      clearComposerInputGuard()
       const nextY = event.touches[0]?.clientY
       if (nextY == null) return
       if (lastTouchY != null && nextY > lastTouchY + 0.5) {
@@ -850,21 +894,39 @@ export function SessionRecordChat({
       lastTouchY = null
     }
     syncAwayFromBottom(distanceFromChatBottom(scroller))
+    const inputGuardEvents = [
+      'focusin',
+      'keydown',
+      'beforeinput',
+      'input',
+      'compositionstart',
+      'compositionupdate',
+      'compositionend',
+    ] as const
+    for (const type of inputGuardEvents) {
+      paneEl.addEventListener(type, armComposerInputGuard, true)
+    }
     scroller.addEventListener('scroll', onScroll, { passive: true })
     scroller.addEventListener('wheel', onWheel, { passive: true })
+    scroller.addEventListener('pointerdown', onScrollerPointerDown, { passive: true })
     scroller.addEventListener('touchstart', onTouchStart, { passive: true })
     scroller.addEventListener('touchmove', onTouchMove, { passive: true })
     scroller.addEventListener('touchend', onTouchEnd, { passive: true })
     scroller.addEventListener('touchcancel', onTouchEnd, { passive: true })
     return () => {
+      clearComposerInputGuard()
+      for (const type of inputGuardEvents) {
+        paneEl.removeEventListener(type, armComposerInputGuard, true)
+      }
       scroller.removeEventListener('scroll', onScroll)
       scroller.removeEventListener('wheel', onWheel)
+      scroller.removeEventListener('pointerdown', onScrollerPointerDown)
       scroller.removeEventListener('touchstart', onTouchStart)
       scroller.removeEventListener('touchmove', onTouchMove)
       scroller.removeEventListener('touchend', onTouchEnd)
       scroller.removeEventListener('touchcancel', onTouchEnd)
     }
-  }, [agentId, clearScrollToBottomGuard, syncAwayFromBottom])
+  }, [agentId, clearScrollToBottomGuard, setScrollerTop, syncAwayFromBottom])
 
   // 上滑加载更早消息后补偿高度，保持当前阅读位置不跳动；否则处于贴底态时自动下滚到最新消息
   useLayoutEffect(() => {
@@ -920,6 +982,7 @@ export function SessionRecordChat({
       extraTools: string[] = [],
       images: Array<{ name: string; mime: string; url: string }> = [],
     ) => {
+      composerInputGuardRef.current = null
       stickToBottomRef.current = true
       const scroller = findEmbedScroller(paneRef.current)
       if (scroller) setScrollerTop(scroller, scroller.scrollHeight)
@@ -1163,7 +1226,7 @@ export function SessionRecordChat({
       }
       footer={
         !readOnly ? (
-          <div className="chat-pane-embed-composer" data-testid="session-record-composer">
+          <div ref={composerWrapRef} className="chat-pane-embed-composer" data-testid="session-record-composer">
             <ChatDockStack>
               {shownError ? (
                 <div className="scfg-error !mb-2" role="alert">

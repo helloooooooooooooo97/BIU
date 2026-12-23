@@ -66,7 +66,7 @@ export const PickChipNode = Node.create({
         const pos = typeof getPos === 'function' ? getPos() : undefined
         if (typeof pos !== 'number') return
         const size = editor.state.doc.nodeAt(pos)?.nodeSize ?? 1
-        editor.chain().focus().deleteRange({ from: pos, to: pos + size }).run()
+        editor.chain().focus(undefined, { scrollIntoView: false }).deleteRange({ from: pos, to: pos + size }).run()
       }
       const paint = () => {
         paintQueued = false
