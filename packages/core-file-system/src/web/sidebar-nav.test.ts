@@ -274,8 +274,20 @@ test('表视图记录点标题一律出选择菜单', () => {
     records: [{ id: 'p007', label: 'p007' }],
   })
   assert.equal(unnamed.at(-1)?.label, '')
-  assert.equal(unnamed.at(-1)?.choices[0]?.label, '')
-  assert.notEqual(unnamed.at(-1)?.label, 'p007')
+  assert.equal(unnamed.at(-1)?.choices[0]?.label, 'p007')
+  const mcpRecord = buildCrumbs({
+    collection: '/mcp',
+    collectionLabel: 'MCP',
+    tables: [{ path: '/mcp', label: 'MCP', icon: 'link' }],
+    viewId: 'all',
+    viewName: '全部MCP',
+    views: [{ id: 'all', name: '全部MCP' }],
+    recordId: 'safety-agent-os',
+    recordLabel: 'safety-agent-os',
+    records: [{ id: 'safety-agent-os', label: 'safety-agent-os' }],
+  })
+  assert.equal(mcpRecord.at(-1)?.label, 'safety-agent-os')
+  assert.equal(mcpRecord.at(-1)?.choices[0]?.label, 'safety-agent-os')
   assert.equal(crumbButtonAction(crumbs[1]!, crumbs[0]!), 'menu')
   assert.equal(crumbButtonAction(crumbs[0]!), 'menu')
   assert.equal(crumbLabelAction(crumbs[1]!, crumbs[0]!), crumbs[0]!.target)

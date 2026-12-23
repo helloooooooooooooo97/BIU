@@ -125,10 +125,10 @@ export function crumbHotkeyPane(target: EventTarget | null): 'inspector' | 'main
   return el?.closest('.session-inspector') ? 'inspector' : 'main'
 }
 
-/** 标题还没到时不要用记录 id 充页面名。id 本身也不当标题。 */
-export function recordCrumbLabel(label: string | undefined, id: string) {
+/** 标题还没到（空/未提供）时不闪原始 id；已解析出的标题（含与 id 同名如 /mcp，或空标题回落到 id）正常显示。 */
+export function recordCrumbLabel(label: string | undefined, _id: string) {
   const text = String(label ?? '').trim()
-  if (!text || text === id) return ''
+  if (!text) return ''
   return localizeDefaultRecordTitle(text)
 }
 
