@@ -6,6 +6,7 @@ import { cleanup, render, waitFor } from '@testing-library/react'
 import {
   AgentStatusRing,
   resolveMascotStatus,
+  resolveStatusRingMetrics,
   type AgentActivityState,
 } from './agent-status-ring.tsx'
 import { GrokBotAvatar } from './grok-bot-avatar.tsx'
@@ -260,5 +261,50 @@ describe('agent-status-ring CSS safeguards', () => {
     const cornerCss = readFileSync(resolve(import.meta.dirname, './brand-corner.css'), 'utf8')
     expect(cornerCss).toContain('.session-mascot-mark.is-busy > svg')
     expect(cornerCss).not.toMatch(/\.session-mascot-mark\.is-busy\s+svg\s*\{/)
+  })
+
+  it('scales ring outset and stroke proportionally so large hero mascots never overlap the ring', () => {
+    // Small sidebar sizes preserve the exact CSS default (inset: -3px, strokeScale: 1)
+    expect(resolveStatusRingMetrics(16)).toEqual({ insetPx: 3, strokeScale: 1 })
+    expect(resolveStatusRingMetrics(18)).toEqual({ insetPx: 3, strokeScale: 1 })
+    expect(resolveStatusRingMetrics(16, true)).toEqual({ insetPx: 0, strokeScale: 1 })
+
+    // Verify clear positive gap between mascot outer radius and ring inner stroke across all sizes
+    const ringRatio = 10.6 / 12
+    for (const size of [16, 20, 24, 32, 48, 56, 64, 78]) {
+      const { insetPx, strokeScale } = resolveStatusRingMetrics(size)
+      const mascotRadius = size / 2
+      const ringCenterRadius = (mascotRadius + insetPx) * ringRatio
+      const strokeHalf = (1.85 * strokeScale) / 2
+      const ringInnerRadius = ringCenterRadius - strokeHalf
+      expect(ringInnerRadius, `ring overlaps mascot at size=${size}px`).toBeGreaterThan(mascotRadius)
+    }
+
+    // 56px hero mascot + 11px ring outset fits cleanly in the 78px detail title slot
+    const heroMetrics = resolveStatusRingMetrics(56)
+    expect(heroMetrics.insetPx).toBe(11)
+    expect(56 + heroMetrics.insetPx * 2).toBe(78)
+
+    const smallView = render(<AgentStatusRing status="review" size={16} />)
+    const smallRing = smallView.container.querySelector('.agent-status-ring') as HTMLElement
+    expect(smallRing.getAttribute('data-ring-inset')).toBe('3')
+    expect(smallRing.style.inset).toBe('')
+    cleanup()
+
+    const heroView = render(<AgentStatusRing status="review" size={56} />)
+    const heroRing = heroView.container.querySelector('.agent-status-ring') as HTMLElement
+    expect(heroRing.getAttribute('data-ring-inset')).toBe('11')
+    expect(heroRing.style.top).toBe('-11px')
+    expect(heroRing.style.right).toBe('-11px')
+    const heroCircle = heroRing.querySelector('.agent-status-ring-sweep')
+    expect(Number(heroCircle?.getAttribute('stroke-width'))).toBeGreaterThan(1.8)
+
+    // Detail hero CSS must not force mascot svg to 78px!important
+    const fsdbCss = readFileSync(
+      resolve(import.meta.dirname, '../../../core-file-system/src/web/fsdb.css'),
+      'utf8',
+    )
+    expect(fsdbCss).not.toMatch(/\.fsdb-detail-title-icon\s+\.sidebar-mascot\s*>\s*svg\{[^}]*78px!important/)
+    expect(fsdbCss).toMatch(/\.fsdb-detail-title-icon\s+\.sidebar-mascot\s*>\s*svg\{width:56px;height:56px\}/)
   })
 })
