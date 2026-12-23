@@ -190,6 +190,7 @@ describe('NodeView user bubble collapse fade', () => {
 
       expect(onParentClick).not.toHaveBeenCalled()
       expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeNull()
+      expect(container.querySelector('.chat-user-card')?.classList.contains('is-expanded')).toBe(true)
       expect(bubble?.style.maxHeight).toBe('')
       expect(bubble?.className).toContain('overflow-visible')
       expect(toggle?.getAttribute('aria-expanded')).toBe('true')
@@ -199,6 +200,7 @@ describe('NodeView user bubble collapse fade', () => {
       await waitFor(() => {
         expect(container.querySelector('[data-testid="user-expand-fade"]')).toBeTruthy()
       })
+      expect(container.querySelector('.chat-user-card')?.classList.contains('is-expanded')).toBe(false)
       expect(bubble?.style.maxHeight).toBe('80px')
       expect(toggle?.getAttribute('aria-expanded')).toBe('false')
     } finally {
@@ -290,5 +292,57 @@ describe('NodeView user bubble collapse fade', () => {
     expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*height:\s*(?:4\d|5[0-6])px;/s)
     expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*cursor:\s*pointer;/s)
     expect(css).toMatch(/\.chat-user-card-fade\s*\{[^}]*linear-gradient\(\s*to top,[^;]*var\(--biu-color-bg-subtle\)[^;]*transparent/s)
+  })
+
+  it('caps expanded sticky user cards at 2/3 viewport height with internal scrolling and pinned turn bar', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../chat-thread.css'), 'utf8')
+    expect(css).toMatch(/\.chat-user-card\s*\{[^}]*display:\s*flex;/s)
+    expect(css).toMatch(/\.chat-user-card\s*\{[^}]*flex-direction:\s*column;/s)
+    expect(css).toMatch(/\.chat-user-card\s*\{[^}]*max-height:\s*66\.67vh;/s)
+    expect(css).toMatch(/\.chat-user-card\s*\{[^}]*max-height:\s*calc\(100dvh\s*\*\s*2\s*\/\s*3\);/s)
+    expect(css).toMatch(/\.chat-user-card\s*\{[^}]*overflow:\s*hidden;/s)
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*min-height:\s*0;/s)
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*flex:\s*0 1 auto;/s)
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*overflow-y:\s*auto;/s)
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*overscroll-behavior:\s*contain;/s)
+    expect(css).toMatch(/\.chat-user-card-body\s*\{[^}]*scrollbar-width:\s*thin;/s)
+    expect(css).toMatch(/\.chat-user-card\s*>\s*\.user-turn-bar\s*\{[^}]*flex-shrink:\s*0;/s)
+  })
+
+  it('keeps image thumbs and expanded long text inside one scrollable card body without double scrollbars', async () => {
+    const restore = mockUserBubbleHeights(80, 260)
+    try {
+      const node: ChatNode = {
+        id: 'u-img-long',
+        kind: 'user',
+        text: '图文长消息\n'.repeat(30),
+        images: [{ name: 'shot.png', mime: 'image/png', url: '/api/agents/a1/artifacts/shot.png' }],
+        ts: 8000,
+      }
+      const { container } = render(
+        <NodeViewMemo node={node} agentId="a1" onInspect={noopInspect} onFork={noopFork} />,
+      )
+      const fade = await waitFor(() => {
+        const el = container.querySelector<HTMLButtonElement>('[data-testid="user-expand-fade"]')
+        expect(el).toBeTruthy()
+        return el!
+      })
+      fireEvent.click(fade)
+
+      const card = container.querySelector('.chat-user-card')
+      const body = container.querySelector('.chat-user-card-body')
+      const thumbs = container.querySelector('[data-testid="composer-image-thumbs"]')
+      const bubble = container.querySelector<HTMLElement>('[data-testid="user-bubble"]')
+      const turnBar = container.querySelector('[data-testid="user-turn-bar"]')
+
+      expect(card?.classList.contains('is-expanded')).toBe(true)
+      expect(body?.contains(thumbs)).toBe(true)
+      expect(body?.contains(bubble)).toBe(true)
+      expect(body?.contains(turnBar)).toBe(false)
+      expect(bubble?.className).toContain('overflow-visible')
+      expect(bubble?.style.maxHeight).toBe('')
+    } finally {
+      restore()
+    }
   })
 })
