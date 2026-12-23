@@ -215,18 +215,17 @@ export function flattenSidebarSectionNodes(
         })
         if (!hasSubtree || spawnCollapsed) continue
         const guideDepth = Math.min(5, Math.max(1, baseDepth + node.visualDepth + 1))
-        const subgroupChildDepth = Math.min(5, guideDepth + 1)
         if (node.children.length > 0) {
           visitTree(node.children)
         }
         if (node.races?.length) {
           for (const race of node.races) {
-            pushRaceGroup(race, subgroupChildDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+            pushRaceGroup(race, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent)
           }
         }
         if (node.worktrees?.length) {
           for (const wt of node.worktrees) {
-            pushWorktreeGroup(wt, subgroupChildDepth, spawnedWorktreesByParent, spawnedRacesByParent)
+            pushWorktreeGroup(wt, guideDepth, spawnedWorktreesByParent, spawnedRacesByParent)
           }
         }
       }
@@ -256,11 +255,12 @@ export function flattenSidebarSectionNodes(
     })
     if (collapsed) return
 
+    const childSessionDepth = clampDepth(depth + 1)
     if (isPipelineWt) {
       if (wt.pipelineLoop) {
         const loop = wt.pipelineLoop
-        const iterDepth = Math.min(5, depth + 1)
-        const stepDepth = Math.min(5, iterDepth + 1)
+        const iterDepth = childSessionDepth
+        const stepDepth = clampDepth(iterDepth + 1)
         for (const iter of loop.iterations) {
           const iterCollapsed =
             iter.key in collapsedProjects ? Boolean(collapsedProjects[iter.key]) : !iter.isLatest
@@ -290,7 +290,7 @@ export function flattenSidebarSectionNodes(
           }
         }
       } else if (wt.pipeline) {
-        const stepDepth = Math.min(5, depth + 1)
+        const stepDepth = childSessionDepth
         for (const step of wt.pipeline.steps) {
           out.push({
             kind: 'pipeline-step-row',
@@ -303,13 +303,13 @@ export function flattenSidebarSectionNodes(
         }
       }
       if (wt.sessions.length > 0) {
-        pushSessionRows(wt.key, wt.sessions, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+        pushSessionRows(wt.key, wt.sessions, childSessionDepth, spawnedWorktreesByParent, spawnedRacesByParent)
       }
       return
     }
 
     if (wt.sessions.length > 0) {
-      pushSessionRows(wt.key, wt.sessions, depth, spawnedWorktreesByParent, spawnedRacesByParent)
+      pushSessionRows(wt.key, wt.sessions, childSessionDepth, spawnedWorktreesByParent, spawnedRacesByParent)
     }
   }
 
@@ -373,12 +373,12 @@ export function flattenSidebarSectionNodes(
       }
       if (group.races?.length) {
         for (const race of group.races) {
-          pushRaceGroup(race, 2, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+          pushRaceGroup(race, 1, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
         }
       }
       if (group.worktrees?.length) {
         for (const wt of group.worktrees) {
-          pushWorktreeGroup(wt, 2, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
+          pushWorktreeGroup(wt, 1, group.spawnedWorktreesByParent, group.spawnedRacesByParent)
         }
       }
     }

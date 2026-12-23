@@ -718,9 +718,6 @@ const FlatVirtualSidebarList = memo(function FlatVirtualSidebarList({
       {items.map((row) => {
         const node = nodes[row.index]
         if (!node) return null
-        // Spawn rows carry their own `is-spawn-indent-*` class; all other nested nodes indent cleanly by depth.
-        const applyFlatIndent =
-          node.depth > 0 && !(node.kind === 'session-row' && node.spawnNode && node.spawnNode.visualDepth > 0)
         return (
           <div
             key={node.key}
@@ -733,7 +730,6 @@ const FlatVirtualSidebarList = memo(function FlatVirtualSidebarList({
               left: 0,
               width: '100%',
               transform: `translateY(${row.start - virtualScrollMargin}px)`,
-              ...(applyFlatIndent ? { paddingLeft: node.depth * 12 } : {}),
             }}
           >
             {renderNode(node)}

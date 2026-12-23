@@ -3029,3 +3029,117 @@ test('SessionViewService automatically re-fetches sessions when workspace endpoi
     globalThis.fetch = prevFetch
   }
 })
+
+test('newSession inserts the created agent into sessions immediately without waiting for GET /api/agents', async () => {
+  const prevFetch = globalThis.fetch
+  const prevToken = typeof localStorage !== 'undefined' ? localStorage.getItem('biu.account.token') : null
+  if (typeof localStorage !== 'undefined') localStorage.setItem('biu.account.token', 'tok-new-session')
+  const listDeferred: { resolve?: (res: Response) => void } = {}
+  let getListCalls = 0
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (url.endsWith('/api/agents') && method === 'POST') {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 's-instant',
+            title: '新代理',
+            project: {
+              name: 'wt-1',
+              path: '/repo/.worktrees/wt-1',
+              repoRoot: '/repo',
+              isWorktree: true,
+              branch: 'feat/wt-1',
+              boundAt: 200,
+            },
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+    }
+    if (url.endsWith('/api/agents') && method === 'GET') {
+      getListCalls += 1
+      if (getListCalls === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              sessions: [
+                {
+                  id: 's-existing',
+                  title: 'Existing',
+                  eventCount: 1,
+                  updatedAt: 100,
+                  project: {
+                    name: 'wt-1',
+                    path: '/repo/.worktrees/wt-1',
+                    repoRoot: '/repo',
+                    isWorktree: true,
+                    branch: 'feat/wt-1',
+                    worktreeStatus: 'dirty',
+                    targetBranch: 'main',
+                    boundAt: 100,
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        )
+      }
+      // Deliberately hold the post-create GET /api/agents to prove UI renders without waiting on it
+      return new Promise<Response>((resolve) => {
+        listDeferred.resolve = resolve
+      })
+    }
+    if (url.includes('/api/agents/s-instant?turns=')) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 's-instant',
+            events: [{ type: 'session/open', version: 1, seq: 0, ts: 200 }],
+            hasMore: false,
+            totalTurns: 0,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ mode: 'auto', pending: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  try {
+    const view = ctx.sessionView as SessionViewService
+    await view.refreshSessions()
+    assert.equal(view.get().sessions.length, 1)
+
+    const id = await view.newSession({ projectPath: '/repo/.worktrees/wt-1' })
+    assert.equal(id, 's-instant')
+    // Must ALREADY appear in state.sessions (with sibling worktreeStatus preserved) while GET /api/agents is still pending
+    const inserted = view.get().sessions.find((s) => s.id === 's-instant')
+    assert.ok(inserted, 'newly created session must render immediately before GET /api/agents completes')
+    assert.equal(inserted?.project?.worktreeStatus, 'dirty')
+    assert.equal(view.get().agentId, 's-instant')
+
+    listDeferred.resolve?.(
+      new Response(JSON.stringify({ sessions: view.get().sessions }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+  } finally {
+    await fiber.dispose()
+    if (typeof localStorage !== 'undefined') {
+      if (prevToken === null) localStorage.removeItem('biu.account.token')
+      else localStorage.setItem('biu.account.token', prevToken)
+    }
+    globalThis.fetch = prevFetch
+  }
+})

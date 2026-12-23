@@ -360,7 +360,7 @@ export async function openSessionHttpPayload(
   })
   const project =
     record.project && getRuntimePolicy().allowHostPathBinding
-      ? await enrichSessionProject(record.project)
+      ? await enrichSessionProject(record.project, { mode: 'fast', nonBlocking: true })
       : record.project
   const payload: Record<string, unknown> = {
     id: record.id,

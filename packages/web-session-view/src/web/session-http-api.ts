@@ -84,7 +84,14 @@ export async function postApprovalDecisionApi(
 export async function postCreateSessionApi(opts: {
   projectPath?: string
   createProject?: boolean
-}): Promise<{ id: string; project?: SessionProjectSummary }> {
+}): Promise<{
+  id: string
+  title?: string
+  mascot?: SessionListItem['mascot']
+  project?: SessionProjectSummary
+  runtime?: SessionListItem['runtime']
+  acp?: SessionListItem['acp']
+}> {
   const projectPath = opts.projectPath?.trim()
   const createProject = opts.createProject !== false
   const res = await callApiResult(SESSION_CONTRACTS.create, {
@@ -95,7 +102,14 @@ export async function postCreateSessionApi(opts: {
       sessionErrorMessage(res.ok ? res.data : res.body, t('error.createSession', undefined, { ns: SESSION_VIEW_I18N_NS })),
     )
   }
-  let boundProject = res.data.project
+  const raw = res.data as {
+    id: string
+    title?: string
+    mascot?: SessionListItem['mascot']
+    project?: SessionProjectSummary
+    config?: { title?: string; runtime?: SessionListItem['runtime']; acp?: SessionListItem['acp'] }
+  }
+  let boundProject = raw.project
   if (projectPath && !boundProject?.path) {
     // 兼容旧版未在 POST /api/agents 中绑定项目的服务端；绑定失败时回滚删除刚建的空会话，避免落入「未分组」。
     const bind = await callApiResult(SESSION_CONTRACTS.bindProject, {
@@ -113,7 +127,17 @@ export async function postCreateSessionApi(opts: {
     }
     boundProject = bind.data.project
   }
-  return { id: res.data.id, project: boundProject }
+  const title = raw.title?.trim() || raw.config?.title?.trim() || undefined
+  const runtime = raw.config?.runtime === 'acp' ? ('acp' as const) : undefined
+  const acp = raw.config?.acp
+  return {
+    id: raw.id,
+    ...(title ? { title } : {}),
+    ...(raw.mascot ? { mascot: raw.mascot } : {}),
+    ...(boundProject ? { project: boundProject } : {}),
+    ...(runtime ? { runtime } : {}),
+    ...(acp ? { acp } : {}),
+  }
 }
 
 export async function fetchOlderSessionEventsApi(

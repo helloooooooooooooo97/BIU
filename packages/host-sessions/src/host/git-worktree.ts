@@ -1275,9 +1275,10 @@ export function applyGitWorktreeInfo(
 
 export async function enrichSessionProject(
   project: SessionProject | undefined,
+  opts?: ResolveGitWorktreeOptions,
 ): Promise<SessionProject | undefined> {
   if (!project?.path?.trim()) return project
-  const info = await resolveGitWorktreeInfo(project.path)
+  const info = await resolveGitWorktreeInfo(project.path, opts)
   return applyGitWorktreeInfo(project, info)
 }
 

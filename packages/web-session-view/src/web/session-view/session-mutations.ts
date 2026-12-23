@@ -153,18 +153,35 @@ export class SessionMutationsController {
   }
 
   async newSession(opts: { projectPath?: string; createProject?: boolean } = {}) {
-    const { id, project: boundProject } = await postCreateSessionApi(opts)
+    const created = await postCreateSessionApi(opts)
+    const { id, project: rawBoundProject } = created
     markSidebarMascotFresh(id)
-    await this.refreshSessions({ refresh: true })
-    if (boundProject?.path) {
-      const sessions = this.host.getState().sessions
-      const listed = sessions.find((item) => item.id === id)
-      if (listed && listed.project?.path !== boundProject.path) {
-        this.host.replace({
-          sessions: sessions.map((item) => (item.id === id ? { ...item, project: boundProject } : item)),
-        })
+    const prevState = this.host.getState()
+    const siblingProject = rawBoundProject?.path
+      ? prevState.sessions.find(
+          (item) =>
+            item.project?.path === rawBoundProject.path && item.project?.worktreeStatus !== undefined,
+        )?.project
+      : undefined
+    const boundProject = rawBoundProject
+      ? preserveWorktreeStatus(siblingProject, rawBoundProject)
+      : undefined
+    if (!prevState.sessions.some((item) => item.id === id)) {
+      const optimistic: SessionListItem = {
+        id,
+        title: created.title ?? '',
+        eventCount: 0,
+        updatedAt: Date.now(),
+        ...(boundProject ? { project: boundProject } : {}),
+        ...(created.mascot ? { mascot: created.mascot } : {}),
+        ...(created.runtime ? { runtime: created.runtime } : {}),
+        ...(created.acp ? { acp: created.acp } : {}),
       }
+      this.host.replace({
+        sessions: [optimistic, ...prevState.sessions],
+      })
     }
+    void this.refreshSessions({ refresh: true })
     await this.host.load(id, { view: 'chat' })
     const afterLoad = this.host.getState()
     if (boundProject?.path && afterLoad.agentId === id && !afterLoad.project?.path) {
