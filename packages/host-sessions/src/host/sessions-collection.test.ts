@@ -1488,4 +1488,76 @@ test('sessionsCollection clear and compact actions append system/compact, clear 
   }
 })
 
+test('PERF-09: queryAgentsListPageAsync rejects ineligible filter/sort with 0 SQL queries before touching record_meta', async () => {
+  const { queryAgentsListPageAsync } = await import('./sessions-collection.ts')
+  const executedSql: string[] = []
+  const fakeDriver = {
+    dialect: 'sqlite' as const,
+    async query<T>(sql: string): Promise<T[]> {
+      executedSql.push(sql)
+      return []
+    },
+    async queryOne<T>(sql: string): Promise<T | undefined> {
+      executedSql.push(sql)
+      return undefined
+    },
+    async execute(sql: string) {
+      executedSql.push(sql)
+      return { changes: 0 }
+    },
+    async transaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+      return fn(fakeDriver)
+    },
+    async close() {},
+  }
+
+  // Computed activityState filter cannot push down to SQL -> must return null with 0 SQL
+  const resFilter = await queryAgentsListPageAsync(fakeDriver as any, {
+    filter: { activityState: 'running' },
+    sortField: 'updatedAt',
+    sortDir: 'desc',
+    limit: 20,
+    offset: 0,
+  })
+  assert.equal(resFilter, null)
+  assert.equal(executedSql.length, 0, `expected 0 SQL for ineligible filter, got: ${executedSql.join('; ')}`)
+
+  // Computed activityState sort cannot push down to SQL -> must return null with 0 SQL
+  const resSort = await queryAgentsListPageAsync(fakeDriver as any, {
+    sortField: 'activityState',
+    sortDir: 'asc',
+    limit: 20,
+    offset: 0,
+  })
+  assert.equal(resSort, null)
+  assert.equal(executedSql.length, 0, `expected 0 SQL for ineligible sort, got: ${executedSql.join('; ')}`)
+})
+
+test('PERF-09: sessionsCollection listPage skips duplicate hydrateReviewedAts when sessions.listPage already hydrated it', async () => {
+  let hydrateCalls = 0
+  const spec = sessionsCollection({
+    listSummaries: async () => [],
+    listPage: async () => ({
+      rows: [{ id: 'a1', title: 'Agent 1', updatedAt: 1000, eventCount: 2 }],
+      total: 1,
+    }),
+    hydrateReviewedAts: async () => {
+      hydrateCalls += 1
+      return new Map()
+    },
+    rename: async () => {},
+    patchConfig: async () => {},
+    delete: async () => true,
+  })
+
+  const page = await spec.listPage?.({
+    sortField: 'updatedAt',
+    sortDir: 'desc',
+    limit: 20,
+    offset: 0,
+  })
+  assert.equal(page?.rows.length, 1)
+  assert.equal(hydrateCalls, 0, 'sessions.listPage path must not invoke hydrateReviewedAts a second time')
+})
+
 

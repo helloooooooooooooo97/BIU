@@ -63,6 +63,33 @@ import {
 
 export type { DatabaseQueryHost } from './db-query/types.ts'
 
+export interface GroupedListBucketInput {
+  key: string
+  filter?: Record<string, unknown>
+  limit?: number
+  offset?: number
+}
+
+export interface GroupedListOptions {
+  q?: string
+  sortField?: string
+  sortDir?: 'asc' | 'desc'
+  sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+  columns?: string[]
+  includeSchema?: boolean
+}
+
+export interface GroupedListResult {
+  kind: 'grouped'
+  path: string
+  schema?: CollectionSchema
+  buckets: Array<{
+    key: string
+    items: Array<DbRecord & { path: string; kind: unknown }>
+    total: number
+  }>
+}
+
 const BUILTIN_FILTER_KEYS = new Set([
   'id',
   'tag',
@@ -377,16 +404,22 @@ export class DatabaseQueryEngine {
         }
         try {
           const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
-          const pack = await this.visibleSortedCollectionRows(spec, query, sortField, sortDir, page?.sorts, overlay)
-          const visible = scopeFilter ? pack[scopeFilter] : pack.rows
-          const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
-          if (tagFilter) schema = schemaWithTagPack(schema, await this.host.tags.getAsync(tagFilter))
-          const packs = await this.host.tags.listAsync()
-          const matched = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
-          const sorted = treeRootField ? selectTreeRootRows(matched, treeRootField) : matched
-          const total = sorted.length
-          const slice = await this.decorateSliceAsync(spec, sorted.slice(offset, offset + limit), columnKeys)
-          pageResult = formatCollectionListPage(spec, await currentSchemaAsync(), total, offset, limit, slice, columnKeys)
+          const runFallbackAsync = async () => {
+            const pack = await this.visibleSortedCollectionRows(spec, query, sortField, sortDir, page?.sorts, overlay)
+            const visible = scopeFilter ? pack[scopeFilter] : pack.rows
+            const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
+            if (tagFilter) schema = schemaWithTagPack(schema, await this.host.tags.getAsync(tagFilter))
+            const packs = await this.host.tags.listAsync()
+            const matched = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
+            const sorted = treeRootField ? selectTreeRootRows(matched, treeRootField) : matched
+            const total = sorted.length
+            const slice = await this.decorateSliceAsync(spec, sorted.slice(offset, offset + limit), columnKeys)
+            return formatCollectionListPage(spec, await currentSchemaAsync(), total, offset, limit, slice, columnKeys)
+          }
+          pageResult =
+            typeof this.host.tags.withPrefetchedOverlaysAsync === 'function'
+              ? await this.host.tags.withPrefetchedOverlaysAsync([], { sharedScope: true }, runFallbackAsync)
+              : await runFallbackAsync()
         } finally {
           if (auth && actor) {
             auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -405,6 +438,352 @@ export class DatabaseQueryEngine {
       offset: pageResult.offset,
       limit: pageResult.limit,
       items: pageResult.items,
+    }
+  }
+
+  /**
+   * Native single-scan grouped-list engine for `POST /api/db/grouped-list` (rollback via
+   * `BIU_GROUPED_LIST_SINGLE_SCAN=0`):
+   * - Holds one outer `auth.preloadCollectionAsync` across all groups and releases once in `finally`.
+   * - Computes `schemaForCurrentAsync` once and reuses across all groups.
+   * - When groups cannot use SQL pushdown (e.g. `/agents` grouped by computed `activityState`),
+   *   scans the collection rows ONCE inside a shared overlay prefetch scope, filters/counts/slices
+   *   all groups in memory in one pass, and decorates the union of sliced rows in a single pass.
+   */
+  async groupedList(
+    path: string,
+    groups: ReadonlyArray<GroupedListBucketInput>,
+    opts?: GroupedListOptions,
+  ): Promise<GroupedListResult> {
+    const boundedGroups = Array.isArray(groups) ? groups.slice(0, 120) : []
+    const q = typeof opts?.q === 'string' ? opts.q : ''
+    const sortField = typeof opts?.sortField === 'string' ? opts.sortField : ''
+    const sortDir: 'asc' | 'desc' = opts?.sortDir === 'desc' ? 'desc' : 'asc'
+    const sorts = Array.isArray(opts?.sorts) ? opts.sorts : undefined
+    const columns = Array.isArray(opts?.columns)
+      ? opts.columns.filter((c): c is string => typeof c === 'string')
+      : undefined
+    const includeSchema = opts?.includeSchema !== false
+
+    if (boundedGroups.length === 0) {
+      return { kind: 'grouped', path, buckets: [] }
+    }
+
+    const runLegacyPerGroupAsync = async (): Promise<GroupedListResult> => {
+      let sharedSchema: CollectionSchema | undefined
+      const buckets: GroupedListResult['buckets'] = []
+      for (const group of boundedGroups) {
+        const res = (await this.list(
+          path,
+          group.filter && Object.keys(group.filter).length ? group.filter : undefined,
+          {
+            q,
+            sortField,
+            sortDir,
+            sorts,
+            limit: typeof group.limit === 'number' ? group.limit : undefined,
+            offset: typeof group.offset === 'number' ? group.offset : undefined,
+            columns,
+          },
+        )) as {
+          items?: Array<DbRecord & { path: string; kind: unknown }>
+          total?: number
+          schema?: CollectionSchema
+        }
+        if (includeSchema && sharedSchema === undefined && res.schema !== undefined) {
+          sharedSchema = res.schema
+        }
+        buckets.push({
+          key: String(group.key ?? ''),
+          items: Array.isArray(res.items) ? res.items : [],
+          total: typeof res.total === 'number' ? res.total : Array.isArray(res.items) ? res.items.length : 0,
+        })
+      }
+      return {
+        kind: 'grouped',
+        path,
+        ...(includeSchema && sharedSchema !== undefined ? { schema: sharedSchema } : {}),
+        buckets,
+      }
+    }
+
+    if (process.env.BIU_GROUPED_LIST_SINGLE_SCAN === '0') {
+      return runLegacyPerGroupAsync()
+    }
+
+    const parts = splitPath(path)
+    if (parts.length !== 1) {
+      return runLegacyPerGroupAsync()
+    }
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (spec.path === DATA_COLLECTION_PATH || spec.path === TAGS_COLLECTION_PATH) {
+      return runLegacyPerGroupAsync()
+    }
+
+    // Parse & validate all group filters upfront before touching DB/RBAC.
+    const parsedGroups = boundedGroups.map((group) => {
+      const rawFilter = group.filter && Object.keys(group.filter).length ? group.filter : undefined
+      const parsed = parseCollectionListArgs(this.host, spec, rawFilter, {
+        q,
+        sortField,
+        sortDir,
+        sorts,
+        limit: typeof group.limit === 'number' ? group.limit : undefined,
+        offset: typeof group.offset === 'number' ? group.offset : undefined,
+        columns,
+      })
+      if (
+        !parsed.schema.fields.tagId &&
+        rawFilter &&
+        Object.prototype.hasOwnProperty.call(rawFilter, 'tagId') &&
+        rawFilter.tagId != null &&
+        String(rawFilter.tagId).trim() !== ''
+      ) {
+        const tagId = String(rawFilter.tagId).trim()
+        throw new Error(
+          `filter.tagId is only supported on ${TAGS_COLLECTION_PATH}; on ${spec.path} use filter={tag:"${tagId}"} (or db_list ${TAGS_COLLECTION_PATH} filter={tagId:"${tagId}"} to list tagged records across all tables)`,
+        )
+      }
+      return {
+        key: String(group.key ?? ''),
+        parsed,
+      }
+    })
+
+    for (const g of parsedGroups) {
+      if (g.parsed.liveFilter && Object.keys(g.parsed.liveFilter).length > 0) {
+        await this.validateFilterKeysAsync(spec.path, g.parsed.liveFilter, g.parsed.schema)
+      }
+    }
+
+    const baseSchema = parsedGroups[0]!.parsed.schema
+    const auth = this.host.authorization()
+    const actor = auth ? await auth.currentActorAsync() : null
+    if (auth && actor) {
+      await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+    }
+
+    try {
+      const executeGroupedAsync = async (): Promise<GroupedListResult> => {
+        let resolvedSchemaPromise: Promise<CollectionSchema> | null = null
+        const getSharedSchemaAsync = () => {
+          if (!resolvedSchemaPromise) {
+            resolvedSchemaPromise = includeSchema
+              ? this.host.schemaForCurrentAsync
+                ? this.host.schemaForCurrentAsync(spec, baseSchema)
+                : Promise.resolve(this.host.schemaForCurrent(spec, baseSchema))
+              : Promise.resolve(baseSchema)
+          }
+          return resolvedSchemaPromise
+        }
+        const sharedSchema = includeSchema ? await getSharedSchemaAsync() : undefined
+        const formattingSchema = sharedSchema ?? baseSchema
+
+        const results = new Array<GroupedListResult['buckets'][number]>(parsedGroups.length)
+        const remainingIndices: number[] = []
+        const stampedCache = new Map<string, Set<string>>()
+        const getStampedIdsAsync = async (tagId: string): Promise<Set<string>> => {
+          let hit = stampedCache.get(tagId)
+          if (!hit) {
+            hit = await this.host.tags.stampedIdsAsync(spec.path, tagId)
+            stampedCache.set(tagId, hit)
+          }
+          return hit
+        }
+
+        if (spec.listPage) {
+          let pushdownAlive = true
+          for (let i = 0; i < parsedGroups.length; i += 1) {
+            if (!pushdownAlive) {
+              remainingIndices.push(i)
+              continue
+            }
+            const g = parsedGroups[i]!
+            let effectiveIdFilter = g.parsed.idFilter
+            if (g.parsed.schemaFilter && g.parsed.schema.fields.tag) {
+              const stamped = await getStampedIdsAsync(g.parsed.schemaFilter)
+              if (!stamped.size) {
+                results[i] = { key: g.key, items: [], total: 0 }
+                continue
+              }
+              if (effectiveIdFilter?.length) {
+                effectiveIdFilter = effectiveIdFilter.filter((id) => stamped.has(id))
+                if (!effectiveIdFilter.length) {
+                  results[i] = { key: g.key, items: [], total: 0 }
+                  continue
+                }
+              } else {
+                effectiveIdFilter = [...stamped]
+              }
+            }
+            const pushed = await tryListPagePushdownAsync(this.host, {
+              spec,
+              schema: g.parsed.schema,
+              currentSchemaAsync: getSharedSchemaAsync,
+              auth,
+              actor,
+              idFilter: effectiveIdFilter,
+              scopeFilter: g.parsed.scopeFilter,
+              trash: g.parsed.trash,
+              liveFilter: g.parsed.liveFilter,
+              treeRootField: g.parsed.treeRootField,
+              schemaFilter: g.parsed.schemaFilter,
+              q: g.parsed.q,
+              sortField: g.parsed.sortField,
+              sortDir: g.parsed.sortDir,
+              sorts,
+              limit: g.parsed.limit,
+              offset: g.parsed.offset,
+              columnKeys: g.parsed.columnKeys,
+            })
+            if (pushed.handled) {
+              results[i] = {
+                key: g.key,
+                items: pushed.result.items,
+                total: pushed.result.total,
+              }
+            } else {
+              // Once pushdown declines, switch this and all remaining groups to single-scan in-memory pass.
+              pushdownAlive = false
+              remainingIndices.push(i)
+            }
+          }
+        } else {
+          for (let i = 0; i < parsedGroups.length; i += 1) {
+            remainingIndices.push(i)
+          }
+        }
+
+        if (remainingIndices.length > 0) {
+          // Partition by base scan parameters (trash, q, agentId/tagId) — almost always 1 single partition.
+          const partitions = new Map<string, { baseQuery: CollectionListQuery; indices: number[] }>()
+          for (const idx of remainingIndices) {
+            const p = parsedGroups[idx]!.parsed
+            const baseQuery = specListQuery({ q: p.q, trash: p.trash, filter: p.liveFilter })
+            const partKey = `${baseQuery.trash ? 1 : 0}\0${baseQuery.q ?? ''}\0${JSON.stringify(baseQuery.filter ?? {})}`
+            let bucket = partitions.get(partKey)
+            if (!bucket) {
+              bucket = { baseQuery, indices: [] }
+              partitions.set(partKey, bucket)
+            }
+            bucket.indices.push(idx)
+          }
+
+          for (const { baseQuery, indices } of partitions.values()) {
+            const sample = parsedGroups[indices[0]!]!.parsed
+            const needOverlay = indices.some((idx) =>
+              listNeedsMatchOverlay(
+                parsedGroups[idx]!.parsed.liveFilter,
+                parsedGroups[idx]!.parsed.q,
+                parsedGroups[idx]!.parsed.sortField,
+                sorts,
+              ),
+            )
+            const pack = await this.visibleSortedCollectionRows(
+              spec,
+              baseQuery,
+              sample.sortField,
+              sample.sortDir,
+              sorts,
+              needOverlay,
+            )
+            const needsPacksForMatch =
+              Boolean(sample.q.trim()) ||
+              indices.some((idx) => {
+                const lf = parsedGroups[idx]!.parsed.liveFilter
+                if (!lf) return false
+                return Object.keys(lf).some((k) => k === 'tag' || k === '$tree' || k.startsWith('tag::'))
+              })
+            const packs = needsPacksForMatch ? await this.host.tags.listAsync() : []
+
+            const slicesByIndex = new Map<number, { total: number; slice: DbRecord[] }>()
+            const unionRows: DbRecord[] = []
+            const seenRows = new Set<DbRecord>()
+
+            for (const idx of indices) {
+              const g = parsedGroups[idx]!
+              let visible = g.parsed.scopeFilter ? pack[g.parsed.scopeFilter] : pack.rows
+              let allowIds: Set<string> | null = g.parsed.idFilter?.length ? new Set(g.parsed.idFilter) : null
+              if (g.parsed.schemaFilter && g.parsed.schema.fields.tag) {
+                const stamped = await getStampedIdsAsync(g.parsed.schemaFilter)
+                if (!stamped.size) {
+                  slicesByIndex.set(idx, { total: 0, slice: [] })
+                  continue
+                }
+                if (allowIds) {
+                  allowIds = new Set([...allowIds].filter((id) => stamped.has(id)))
+                  if (!allowIds.size) {
+                    slicesByIndex.set(idx, { total: 0, slice: [] })
+                    continue
+                  }
+                } else {
+                  allowIds = stamped
+                }
+              }
+              if (allowIds) {
+                visible = visible.filter((row) => allowIds!.has(String(row.id ?? '')))
+              }
+              const matched = visible.filter(
+                (row) => matchListFilter(row, g.parsed.liveFilter, g.parsed.schema, packs) && matchQuery(row, g.parsed.q, packs),
+              )
+              const sorted = g.parsed.treeRootField ? selectTreeRootRows(matched, g.parsed.treeRootField) : matched
+              const total = sorted.length
+              const slice = sorted.slice(g.parsed.offset, g.parsed.offset + g.parsed.limit)
+              slicesByIndex.set(idx, { total, slice })
+              for (const row of slice) {
+                if (!seenRows.has(row)) {
+                  seenRows.add(row)
+                  unionRows.push(row)
+                }
+              }
+            }
+
+            const decoratedByOrig = new Map<DbRecord, DbRecord>()
+            if (unionRows.length > 0) {
+              const decorated = await this.decorateSliceAsync(spec, unionRows, sample.columnKeys)
+              for (let j = 0; j < unionRows.length; j += 1) {
+                decoratedByOrig.set(unionRows[j]!, decorated[j]!)
+              }
+            }
+
+            for (const idx of indices) {
+              const g = parsedGroups[idx]!
+              const entry = slicesByIndex.get(idx) ?? { total: 0, slice: [] }
+              const decoratedSlice = entry.slice.map((row) => decoratedByOrig.get(row) ?? row)
+              const pageRes = formatCollectionListPage(
+                spec,
+                formattingSchema,
+                entry.total,
+                g.parsed.offset,
+                g.parsed.limit,
+                decoratedSlice,
+                g.parsed.columnKeys,
+              )
+              results[idx] = {
+                key: g.key,
+                items: pageRes.items,
+                total: pageRes.total,
+              }
+            }
+          }
+        }
+
+        return {
+          kind: 'grouped',
+          path,
+          ...(includeSchema && sharedSchema !== undefined ? { schema: sharedSchema } : {}),
+          buckets: results,
+        }
+      }
+
+      return typeof this.host.tags.withPrefetchedOverlaysAsync === 'function'
+        ? await this.host.tags.withPrefetchedOverlaysAsync([], { sharedScope: true }, executeGroupedAsync)
+        : await executeGroupedAsync()
+    } finally {
+      if (auth && actor) {
+        auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
     }
   }
 

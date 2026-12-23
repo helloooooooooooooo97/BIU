@@ -98,21 +98,26 @@ export async function decorateSliceAsync(
   // in that case batch-prefetch the whole slice in one IN query instead of one point query per row.
   const wantBanner = Boolean(need?.banner)
   const packs = !need || need.tag || need.shareScope ? await host.tags.listAsync() : undefined
-  if (host.shares?.hasSqlDriver()) {
-    await host.shares.listRecordsAsync(spec.path)
-  }
   if (!need || need.shareScope || need.shareRole) {
     await host.access.warmCollectionOverlayAsync(spec.path)
+    // Always pre-warm recordShareIdsAsync even when workspaceId is empty (device mode),
+    // preventing N parallel `SELECT ... FROM shares` queries inside Promise.all(rows.map(...)).
+    if (!need || need.shareScope) {
+      await host.access.recordShareIdsAsync(spec.path)
+    }
   }
-  const cachedActorHost = !need || need.people ? await createWarmedActorHostAsync(host.actorHost(), spec, rows) : undefined
   const auth = !need || need.shareRole ? host.authorization() : undefined
   const actor = auth ? await auth.currentActorAsync() : null
   if (auth && actor) {
     await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
   }
   try {
-    const runMapAsync = async () =>
-      Promise.all(rows.map((row) => host.decorateRecordAsync(spec, row, need, packs, cachedActorHost)))
+    const runMapAsync = async () => {
+      // Warm actor host INSIDE the prefetched overlay frame so `recordMetasBatchAsync`
+      // reuses the prefetched `record_meta` map with zero duplicate SQL queries.
+      const cachedActorHost = !need || need.people ? await createWarmedActorHostAsync(host.actorHost(), spec, rows) : undefined
+      return Promise.all(rows.map((row) => host.decorateRecordAsync(spec, row, need, packs, cachedActorHost)))
+    }
     if (wantTag || wantMeta || wantBanner) {
       const pairs = overlayPairsFor(spec, rows)
       if (!wantBanner) {
@@ -230,18 +235,19 @@ export async function scanCollectionRowsNow(
   const schema = schemaFor(spec)
   const wantTag = Boolean(schema.fields.tag)
   const packs = wantTag ? await host.tags.listAsync() : undefined
-  const cachedActorHost = await createWarmedActorHostAsync(host.actorHost(), spec, rows)
-  const runMap = () =>
-    rows.map((row) =>
-      host.applyMetaOverlay(
-        spec,
-        applyRecordPersonOverlay(cachedActorHost, spec, host.applyTagOverlay(spec, row, packs)),
-      ),
-    )
   return host.tags.withPrefetchedOverlaysAsync(
     overlayPairsFor(spec, rows),
     { tags: wantTag, meta: true },
-    runMap,
+    async () => {
+      // Warm actor host INSIDE the prefetched overlay frame so `record_meta` is queried only once.
+      const cachedActorHost = await createWarmedActorHostAsync(host.actorHost(), spec, rows)
+      return rows.map((row) =>
+        host.applyMetaOverlay(
+          spec,
+          applyRecordPersonOverlay(cachedActorHost, spec, host.applyTagOverlay(spec, row, packs)),
+        ),
+      )
+    },
   )
 }
 
@@ -278,11 +284,25 @@ export async function ensureFilterGroupIndexesAsync(
   filter?: Record<string, unknown>,
 ): Promise<void> {
   if (!filter) return
+  const rawTagFields = new Set<string>()
+  const walkRawTree = (node: unknown) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return
+    const rec = node as { field?: unknown; children?: unknown }
+    if (typeof rec.field === 'string' && parseTagFlatColumnKey(rec.field)) rawTagFields.add(rec.field)
+    if (Array.isArray(rec.children)) {
+      for (const child of rec.children) walkRawTree(child)
+    }
+  }
+  for (const key of Object.keys(filter)) {
+    if (key === '$tree') walkRawTree(filter.$tree)
+    else if (!key.startsWith('$') && parseTagFlatColumnKey(key)) rawTagFields.add(key)
+  }
+  if (!rawTagFields.size) return
   await host.tags.ensureListCachedAsync()
   const candidates = new Set<string>()
-  const collectField = (field: string) => {
+  for (const field of rawTagFields) {
     const parsed = parseTagFlatColumnKey(field)
-    if (!parsed) return
+    if (!parsed) continue
     const spec = host.tags
       .get(parsed.packId)
       ?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
@@ -293,18 +313,6 @@ export async function ensureFilterGroupIndexesAsync(
     ) {
       candidates.add(field)
     }
-  }
-  const walkTree = (node: unknown) => {
-    if (!node || typeof node !== 'object' || Array.isArray(node)) return
-    const rec = node as { kind?: unknown; field?: unknown; children?: unknown }
-    if (typeof rec.field === 'string') collectField(rec.field)
-    if (Array.isArray(rec.children)) {
-      for (const child of rec.children) walkTree(child)
-    }
-  }
-  for (const key of Object.keys(filter)) {
-    if (key === '$tree') walkTree(filter.$tree)
-    else if (!key.startsWith('$')) collectField(key)
   }
   for (const field of candidates) {
     await host.tags.ensureGroupIndexAsync(collectionPath, field)

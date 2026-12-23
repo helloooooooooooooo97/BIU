@@ -316,6 +316,13 @@ export class DatabaseService extends Service implements Database {
   stat(path: string) { return this.queryEngine.stat(path) }
   attributeGroups(path: string, field: string, filter?: Record<string, unknown>, q = '') { return this.queryEngine.attributeGroups(path, field, filter, q) }
   list(path: string, filter?: Record<string, unknown>, page?: ListPage) { return this.queryEngine.list(path, filter, page) }
+  groupedList(
+    path: string,
+    groups: Parameters<DatabaseQueryEngine['groupedList']>[1],
+    opts?: Parameters<DatabaseQueryEngine['groupedList']>[2],
+  ) {
+    return this.queryEngine.groupedList(path, groups, opts)
+  }
   collectTag(id: string) { return this.queryEngine.collectTag(id) }
   read(path: string) { return this.queryEngine.read(path) }
   previewStatus(path: string) { return this.queryEngine.previewStatus(path) }

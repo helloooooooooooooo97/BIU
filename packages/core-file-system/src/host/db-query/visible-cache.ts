@@ -188,7 +188,7 @@ export async function loadVisibleSortedPackNow(
       await host.tags.deletedIdsAsync(spec.path)
       await host.tags.ensureListCachedAsync()
     }
-    if (host.shares?.hasSqlDriver()) {
+    if (auth && actor && host.shares?.hasSqlDriver()) {
       await host.shares.listRecordsAsync(spec.path)
     }
     const visibleRaw = await host.visibleRecordsAsync(spec.path, rows)
