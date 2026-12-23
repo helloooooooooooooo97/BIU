@@ -559,7 +559,7 @@ describe('sidebar ACP session row layout', () => {
     assert.equal(svg?.getAttribute('height'), '14')
   })
 
-  it('opens the matching CLI terminal in workbench when clicking the right-most runtime badge without opening the row', () => {
+  it('renders the right-most runtime badge as a static span with engine-name tooltip and does not open a terminal tab on click', () => {
     const received: Array<OpenTerminalTabEventDetail | undefined> = []
     const off = onAppEvent('biu:open-terminal-tab', (detail) => {
       received.push(detail)
@@ -608,27 +608,25 @@ describe('sidebar ACP session row layout', () => {
         </MemoryRouter>,
       )
 
-      fireEvent.click(view.getByTestId('sidebar-session-acp-badge'))
-      fireEvent.click(view.getByTestId('sidebar-session-native-badge'))
+      const acpBadge = view.getByTestId('sidebar-session-acp-badge')
+      const nativeBadge = view.getByTestId('sidebar-session-native-badge')
+
+      assert.equal(acpBadge.tagName, 'SPAN')
+      assert.equal(nativeBadge.tagName, 'SPAN')
+      assert.equal(acpBadge.classList.contains('cursor-pointer'), false)
+      assert.equal(acpBadge.classList.contains('hover:scale-110'), false)
+      assert.equal(nativeBadge.classList.contains('cursor-pointer'), false)
+      assert.equal(nativeBadge.classList.contains('hover:scale-110'), false)
+      assert.equal(acpBadge.getAttribute('title'), 'Claude')
+      assert.equal(acpBadge.getAttribute('aria-label'), 'Claude')
+      assert.equal(nativeBadge.getAttribute('title'), 'BIU CLI')
+      assert.equal(nativeBadge.getAttribute('aria-label'), 'BIU CLI')
+
+      fireEvent.click(acpBadge)
+      fireEvent.click(nativeBadge)
 
       assert.equal(onOpen.mock.calls.length, 0)
-      assert.deepEqual(received, [
-        {
-          cliId: 'claude-code',
-          mode: 'interactive',
-          cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
-          title: '架构问题排查',
-          agentId: 'acp-cli-1',
-        },
-        {
-          cliId: 'biu',
-          mode: 'interactive',
-          cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
-          title: '测试6',
-          initialCommand: 'biu attach native-cli-1',
-          agentId: 'native-cli-1',
-        },
-      ])
+      assert.deepEqual(received, [])
     } finally {
       off()
     }

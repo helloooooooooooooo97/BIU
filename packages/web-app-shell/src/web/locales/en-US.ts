@@ -700,7 +700,6 @@ export const enUS: Record<string, string> = {
   'sidebar.deleteSession': 'Delete agent {title}',
   'sidebar.unstar': 'Unstar {title}',
   'sidebar.star': 'Star {title}',
-  'sidebar.openCliTerminal': 'Open {name} in terminal',
   'sidebar.filterTitle': 'Group, sort, and filter agents',
   'sidebar.groupBy': 'Group',
   'sidebar.groupNone': 'None',
