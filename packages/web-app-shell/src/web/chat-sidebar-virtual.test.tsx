@@ -2793,7 +2793,7 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
   assert.match(
     css,
-    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*20px;[^}]*height:\s*20px;[^}]*margin:\s*0 2px;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*11px;[^}]*line-height:\s*1;/s,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;[^}]*min-width:\s*14px;[^}]*height:\s*14px;[^}]*margin:\s*0 5px;[^}]*padding:\s*0;[^}]*border:\s*1px solid [^;]+;[^}]*border-radius:\s*9999px;[^}]*background:\s*transparent;[^}]*font-family:\s*inherit;[^}]*font-size:\s*9px;[^}]*line-height:\s*1;/s,
   )
   assert.doesNotMatch(css, /\.sidebar-pipeline-step-zap\s*\{/)
 })
