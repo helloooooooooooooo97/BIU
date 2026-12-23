@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BoltIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ArrowLeftIcon, BoltIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useT } from '@biu/public-i18n/react'
 import type { AutomationRuleView } from '@biu/type-file-system'
@@ -105,6 +105,7 @@ export function AutomationDrawer({
     ? rules.filter((r) => r.conditionMode === 'view_ref' && r.scopeViewId === activeView.id)
     : []
   const displayedRules = listFilter === 'view' ? viewBoundRules : rules
+  const selectedRuleId = view.kind === 'edit' || view.kind === 'runs' ? view.rule?.id ?? null : null
 
   const handleToggleRule = async (rule: AutomationRuleView) => {
     const nextStatus = rule.status === 'enabled' ? 'disabled' : 'enabled'
@@ -151,184 +152,201 @@ export function AutomationDrawer({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <aside
+      <div
         className="fsdb-auto-drawer"
         role="dialog"
+        aria-modal="true"
         aria-label={t('automation.drawer.title')}
         data-testid="fsdb-automation-drawer"
       >
-        <div className="fsdb-auto-head">
-          <div className="fsdb-auto-head-left">
-            {view.kind !== 'list' ? (
-              <button
-                type="button"
-                className="fsdb-auto-btn"
-                onClick={() => setView({ kind: 'list' })}
-                data-testid="fsdb-auto-back-btn"
-              >
-                ← {t('automation.drawer.back')}
-              </button>
-            ) : (
-              <BoltIcon aria-hidden className="size-4" />
-            )}
-            <span className="fsdb-auto-head-title">
-              {view.kind === 'list'
-                ? `${collectionPath} · ${t('automation.drawer.title')}`
-                : view.kind === 'runs'
-                  ? `${view.rule.name} · ${t('automation.runs.title')}`
-                  : view.rule?.name || t('automation.drawer.newRule')}
-            </span>
+        <aside className="fsdb-auto-sidebar">
+          <div className="fsdb-auto-sidebar-head">
+            <BoltIcon aria-hidden className="fsdb-auto-head-icon size-4" />
+            <span className="fsdb-auto-sidebar-title">{t('automation.drawer.title')}</span>
+            <span className="fsdb-auto-head-path" title={collectionPath}>{collectionPath}</span>
           </div>
-          <div className="fsdb-auto-head-actions">
-            {view.kind === 'list' ? (
-              <button
-                type="button"
-                className="fsdb-auto-btn is-primary"
-                data-testid="fsdb-auto-new-rule-btn"
-                onClick={() => setView({ kind: 'edit', rule: null })}
-              >
-                + {t('automation.drawer.newRule')}
-              </button>
-            ) : null}
-            {view.kind === 'edit' && view.rule ? (
-              <button
-                type="button"
-                className="fsdb-auto-btn"
-                data-testid="fsdb-auto-open-runs-btn"
-                onClick={() => setView({ kind: 'runs', rule: view.rule! })}
-              >
-                {t('automation.runs.title')}
-              </button>
-            ) : null}
+
+          <div className="fsdb-auto-tabs">
             <button
               type="button"
-              className="fsdb-auto-btn"
-              aria-label={t('automation.drawer.close')}
-              data-testid="fsdb-auto-close-btn"
-              onClick={onClose}
+              className={`fsdb-auto-pill${listFilter === 'all' ? ' is-active' : ''}`}
+              onClick={() => setListFilter('all')}
             >
-              <XMarkIcon aria-hidden className="size-4" />
+              {t('automation.drawer.filterAll', { count: rules.length })}
             </button>
+            {activeView ? (
+              <button
+                type="button"
+                className={`fsdb-auto-pill${listFilter === 'view' ? ' is-active' : ''}`}
+                onClick={() => setListFilter('view')}
+              >
+                {t('automation.drawer.filterView', { count: viewBoundRules.length })}
+              </button>
+            ) : null}
           </div>
-        </div>
 
-        <div className="fsdb-auto-body">
-          {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
-
-          {view.kind === 'list' ? (
-            <>
-              <div className="fsdb-auto-tabs">
-                <button
-                  type="button"
-                  className={`fsdb-auto-pill${listFilter === 'all' ? ' is-active' : ''}`}
-                  onClick={() => setListFilter('all')}
-                >
-                  {t('automation.drawer.filterAll', { count: rules.length })}
-                </button>
-                {activeView ? (
-                  <button
-                    type="button"
-                    className={`fsdb-auto-pill${listFilter === 'view' ? ' is-active' : ''}`}
-                    onClick={() => setListFilter('view')}
+          <div className="fsdb-auto-rule-list">
+            {loading && rules.length === 0 ? (
+              <div className="fsdb-auto-sidebar-empty">{t('automation.drawer.loading')}</div>
+            ) : displayedRules.length === 0 ? (
+              <div className="fsdb-auto-sidebar-empty">{t('automation.drawer.empty')}</div>
+            ) : (
+              displayedRules.map((rule) => {
+                const actionSummary = rule.actions
+                  .map((a) => t(`automation.action.${a.type}`))
+                  .join(' + ')
+                const isActive = selectedRuleId === rule.id
+                return (
+                  <div
+                    key={rule.id}
+                    className={`fsdb-auto-card is-clickable${isActive ? ' is-active' : ''}`}
+                    data-testid={`fsdb-auto-card-${rule.id}`}
+                    onClick={() => setView({ kind: 'edit', rule })}
                   >
-                    {t('automation.drawer.filterView', { count: viewBoundRules.length })}
-                  </button>
-                ) : null}
-              </div>
-
-              {loading && rules.length === 0 ? (
-                <div className="fsdb-auto-empty">{t('automation.drawer.loading')}</div>
-              ) : displayedRules.length === 0 ? (
-                <div className="fsdb-auto-empty" data-testid="fsdb-auto-empty">
-                  <BoltIcon aria-hidden className="size-6" />
-                  <strong>{t('automation.drawer.empty')}</strong>
-                  <span style={{ fontSize: 12 }}>{t('automation.drawer.emptyHint')}</span>
-                </div>
-              ) : (
-                displayedRules.map((rule) => {
-                  const actionSummary = rule.actions
-                    .map((a) => t(`automation.action.${a.type}`))
-                    .join(' + ')
-                  return (
-                    <div
-                      key={rule.id}
-                      className="fsdb-auto-card is-clickable"
-                      data-testid={`fsdb-auto-card-${rule.id}`}
-                      onClick={() => setView({ kind: 'edit', rule })}
-                    >
-                      <div className="fsdb-auto-card-top">
-                        <div className="fsdb-auto-card-title">
-                          <span>{rule.name}</span>
-                          <span className="fsdb-auto-badge">{t(`automation.scope.${rule.scope}`)}</span>
-                          {rule.conditionMode === 'view_ref' ? (
-                            <span className="fsdb-auto-badge is-warn">view_ref</span>
-                          ) : null}
-                        </div>
-                        {rule.canManage ? (
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={rule.status === 'enabled'}
-                            className={`fsdb-auto-switch${rule.status === 'enabled' ? ' is-on' : ''}`}
-                            data-testid={`fsdb-auto-toggle-${rule.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void handleToggleRule(rule)
-                            }}
-                          />
-                        ) : null}
+                    <div className="fsdb-auto-card-top">
+                      <div className="fsdb-auto-card-title">
+                        <span className="fsdb-auto-card-name">{rule.name}</span>
                       </div>
-
-                      <div className="fsdb-auto-card-summary">
-                        {t(`automation.trigger.${rule.triggerType}`)} → {actionSummary}
-                      </div>
-
-                      <div className="fsdb-auto-card-foot">
+                      {rule.canManage ? (
                         <button
                           type="button"
-                          className={`fsdb-auto-badge ${ruleStatusTone(rule)}`}
-                          style={{ border: 'none', cursor: 'pointer' }}
+                          role="switch"
+                          aria-checked={rule.status === 'enabled'}
+                          className={`fsdb-auto-switch${rule.status === 'enabled' ? ' is-on' : ''}`}
+                          data-testid={`fsdb-auto-toggle-${rule.id}`}
                           onClick={(e) => {
                             e.stopPropagation()
-                            setView({ kind: 'runs', rule })
+                            void handleToggleRule(rule)
                           }}
-                        >
-                          {t(`automation.status.${rule.status}`)}
-                          {rule.lastRunStatus ? ` · ${t(`automation.runs.status.${rule.lastRunStatus}`, { defaultValue: rule.lastRunStatus })}` : ''}
-                        </button>
-                        <span>
-                          {rule.lastRunAt ? new Date(rule.lastRunAt).toLocaleString() : ''}
-                        </span>
-                      </div>
+                        />
+                      ) : null}
                     </div>
-                  )
-                })
-              )}
-            </>
-          ) : null}
+                    <div className="fsdb-auto-card-summary">
+                      {t(`automation.trigger.${rule.triggerType}`)} → {actionSummary}
+                    </div>
+                    <div className="fsdb-auto-card-foot">
+                      <button
+                        type="button"
+                        className={`fsdb-auto-badge ${ruleStatusTone(rule)}`}
+                        style={{ border: 'none', cursor: 'pointer' }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setView({ kind: 'runs', rule })
+                        }}
+                      >
+                        {t(`automation.status.${rule.status}`)}
+                      </button>
+                      <span>{t(`automation.scope.${rule.scope}`)}</span>
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
 
-          {view.kind === 'edit' ? (
-            <RuleEditor
-              collectionPath={collectionPath}
-              initialRule={view.rule}
-              activeView={activeView}
-              currentViewFilterTree={currentViewFilterTree}
-              filterFields={filterFields}
-              filterValueOptions={filterValueOptions}
-              canCreateWorkspaceRule={canCreateWorkspaceRule}
-              localData={localData}
-              onSave={handleSaveRule}
-              onDelete={view.rule?.canManage ? handleDeleteRule : undefined}
-              onTest={view.rule?.canManage ? testAutomation : undefined}
-              onRotateWebhook={view.rule?.canManage ? rotateAutomationWebhook : undefined}
-            />
-          ) : null}
+          <div className="fsdb-auto-sidebar-foot">
+            <button
+              type="button"
+              className="fsdb-auto-btn fsdb-auto-sidebar-new"
+              data-testid="fsdb-auto-new-rule-btn"
+              onClick={() => setView({ kind: 'edit', rule: null })}
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+              <span>{t('automation.drawer.newRule')}</span>
+            </button>
+          </div>
+        </aside>
 
-          {view.kind === 'runs' ? (
-            <RunHistory rule={view.rule} onNavigatePath={navigatePath} />
-          ) : null}
-        </div>
-      </aside>
+        <section className="fsdb-auto-main">
+          <div className="fsdb-auto-head">
+            <div className="fsdb-auto-head-left">
+              {view.kind !== 'list' ? (
+                <button
+                  type="button"
+                  className="fsdb-auto-btn is-icon"
+                  aria-label={t('automation.drawer.back')}
+                  title={t('automation.drawer.back')}
+                  onClick={() => setView(view.kind === 'runs' ? { kind: 'edit', rule: view.rule } : { kind: 'list' })}
+                  data-testid="fsdb-auto-back-btn"
+                >
+                  <ArrowLeftIcon aria-hidden className="size-3.5" />
+                </button>
+              ) : null}
+              <span className="fsdb-auto-head-title">
+                {view.kind === 'list'
+                  ? t('automation.drawer.title')
+                  : view.kind === 'runs'
+                    ? `${view.rule.name} · ${t('automation.runs.title')}`
+                    : view.rule?.name || t('automation.drawer.newRule')}
+              </span>
+            </div>
+            <div className="fsdb-auto-head-actions">
+              {view.kind === 'edit' && view.rule ? (
+                <button
+                  type="button"
+                  className="fsdb-auto-btn"
+                  data-testid="fsdb-auto-open-runs-btn"
+                  onClick={() => setView({ kind: 'runs', rule: view.rule! })}
+                >
+                  {t('automation.runs.title')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="fsdb-auto-btn is-icon"
+                aria-label={t('automation.drawer.close')}
+                data-testid="fsdb-auto-close-btn"
+                onClick={onClose}
+              >
+                <XMarkIcon aria-hidden className="size-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="fsdb-auto-body">
+            {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
+
+            {view.kind === 'list' ? (
+              <div className="fsdb-auto-empty" data-testid="fsdb-auto-empty">
+                <span className="fsdb-auto-empty-icon" aria-hidden>
+                  <BoltIcon className="size-5" />
+                </span>
+                <strong className="fsdb-auto-empty-title">{t('automation.drawer.empty')}</strong>
+                <span className="fsdb-auto-empty-hint">{t('automation.drawer.emptyHint')}</span>
+                <button
+                  type="button"
+                  className="fsdb-auto-btn is-primary fsdb-auto-empty-cta"
+                  onClick={() => setView({ kind: 'edit', rule: null })}
+                >
+                  <PlusIcon aria-hidden className="size-3.5" />
+                  <span>{t('automation.drawer.newRule')}</span>
+                </button>
+              </div>
+            ) : null}
+
+            {view.kind === 'edit' ? (
+              <RuleEditor
+                collectionPath={collectionPath}
+                initialRule={view.rule}
+                activeView={activeView}
+                currentViewFilterTree={currentViewFilterTree}
+                filterFields={filterFields}
+                filterValueOptions={filterValueOptions}
+                canCreateWorkspaceRule={canCreateWorkspaceRule}
+                localData={localData}
+                onSave={handleSaveRule}
+                onDelete={view.rule?.canManage ? handleDeleteRule : undefined}
+                onTest={view.rule?.canManage ? testAutomation : undefined}
+                onRotateWebhook={view.rule?.canManage ? rotateAutomationWebhook : undefined}
+              />
+            ) : null}
+
+            {view.kind === 'runs' ? (
+              <RunHistory rule={view.rule} onNavigatePath={navigatePath} />
+            ) : null}
+          </div>
+        </section>
+      </div>
     </div>,
     portalRoot,
   )
