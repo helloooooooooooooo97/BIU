@@ -15,7 +15,7 @@ import { FS_NAMESPACE } from './locales/index.ts'
 import { PropertyRow } from './property-row.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
-import { normalizeCollectionPath } from '../paths.ts'
+import { COMMENTS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { DATA_COLLECTION_PATH, NOTICES_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import {
   DETAIL_TAB_EVENT,
@@ -811,7 +811,7 @@ export function RecordDetail({
                     </Properties>
                   )
                 })()}
-                {contentFieldKey(schema) && schema.fields[contentFieldKey(schema)!] && !contentHidden ? (() => {
+                {collectionPath !== COMMENTS_COLLECTION_PATH && contentFieldKey(schema) && schema.fields[contentFieldKey(schema)!] && !contentHidden ? (() => {
                   const key = contentFieldKey(schema)!
                   const spec = schema.fields[key]!
                   const contentPath =

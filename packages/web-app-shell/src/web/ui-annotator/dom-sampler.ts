@@ -6,7 +6,7 @@ import {
 } from '@biu/type-file-system'
 
 export const ANNOTATOR_IGNORE_ATTR = 'data-biu-annotator-ignore'
-const ANNOTATOR_IGNORE_SELECTOR = `[${ANNOTATOR_IGNORE_ATTR}]`
+const ANNOTATOR_IGNORE_SELECTOR = `[${ANNOTATOR_IGNORE_ATTR}], .biu-image-preview`
 const SKIP_TAGS = new Set(['HTML', 'BODY', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT'])
 
 const SEMANTIC_CLASS_REJECT_RE =

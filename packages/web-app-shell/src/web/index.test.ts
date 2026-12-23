@@ -211,8 +211,8 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head \.sidebar-chat-count \{[^}]*min-width: 24px;[^}]*padding: 0;[^}]*opacity: 1;/s)
   assert.match(css, /:is\(\.app-side-bar, \.chat-sidebar-popover\) \.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[\s\S]*?margin-right: 2px;/)
   const sessionRowSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar-session-row.tsx'), 'utf8')
-  assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-acp-badge"/)
-  assert.match(sessionRowSrc, /className="ml-0\.5 inline-flex size-6 shrink-0[^"]*"\s*data-testid="sidebar-session-native-badge"/)
+  assert.match(sessionRowSrc, /className="sidebar-runtime-badge inline-grid size-6 shrink-0 place-items-center m-0 p-0"\s*data-testid="sidebar-session-acp-badge"/)
+  assert.match(sessionRowSrc, /className="sidebar-runtime-badge inline-grid size-6 shrink-0 place-items-center m-0 p-0"\s*data-testid="sidebar-session-native-badge"/)
   const chatSidebarSrc = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
   assert.doesNotMatch(chatSidebarSrc, /<span className="grid size-6 shrink-0 place-items-center" aria-hidden>/)
   // Uniform 16px-step project tree indentation (16/32/48/64px, no extra .sidebar-pipeline-steps double-indent) with opt-in tree guides centered on parent 16px icons and hidden in narrow rail

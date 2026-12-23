@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import {
@@ -251,11 +251,6 @@ export interface SessionRowSpawnMeta {
   collapsedStatus?: AgentActivityState
   /** Toggle collapse/expand of spawned children. */
   onToggleChildren?: () => void
-}
-
-function buildBiuCliCommand(agentId?: string): string {
-  const id = agentId?.trim() || ''
-  return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
 }
 
 function acpRowBadgeLabel(item: SessionListItem): string {
@@ -538,6 +533,43 @@ export const SessionRow = memo(function SessionRow({
       </span>
     </button>
   ) : null
+  const canClickToRename =
+    active && canEdit && Boolean(onRename) && !autoNaming && !iconRail && !renaming
+
+  const isPlainPrimaryClick = (event: MouseEvent<HTMLElement>) =>
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.defaultPrevented
+
+  const handleMainLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (canClickToRename && event.button === 0 && !event.defaultPrevented) {
+      event.preventDefault()
+      event.stopPropagation()
+      startRename()
+      return
+    }
+    if (shouldKeepWorkbenchUrl(window.location.pathname)) {
+      event.preventDefault()
+      emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
+    } else {
+      emitAppEvent('biu:expand-chat')
+    }
+  }
+
+  const handleMainOpenClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (canClickToRename && isPlainPrimaryClick(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      startRename()
+      return
+    }
+    onOpen?.(item)
+  }
+
   const main = renaming ? (
     <div
       className={rowMainProps.className}
@@ -588,7 +620,7 @@ export const SessionRow = memo(function SessionRow({
         <button
           type="button"
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-          onClick={() => onOpen(item)}
+          onClick={handleMainOpenClick}
         >
           {label}
           {timeNode}
@@ -597,15 +629,7 @@ export const SessionRow = memo(function SessionRow({
         <Link
           to={sessionAppPath(item.id)}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
-          onClick={(event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-            if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-              event.preventDefault()
-              emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-            } else {
-              emitAppEvent('biu:expand-chat')
-            }
-          }}
+          onClick={handleMainLinkClick}
         >
           {label}
           {timeNode}
@@ -618,7 +642,7 @@ export const SessionRow = memo(function SessionRow({
       {...rowMainProps}
       onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
       data-dock-tip={displayTitle}
-      onClick={() => onOpen(item)}
+      onClick={handleMainOpenClick}
     >
       {leadingGlyph}
       {label}
@@ -629,15 +653,7 @@ export const SessionRow = memo(function SessionRow({
       to={sessionAppPath(item.id)}
       {...rowMainProps}
       onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-          event.preventDefault()
-          emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-        } else {
-          emitAppEvent('biu:expand-chat')
-        }
-      }}
+      onClick={handleMainLinkClick}
       data-dock-tip={displayTitle}
     >
       {leadingGlyph}
@@ -645,68 +661,36 @@ export const SessionRow = memo(function SessionRow({
       {timeNode}
     </Link>
   )
-  const handleOpenRuntimeTerminal = (event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault()
-    event.stopPropagation()
-    const cwd = item.project?.path?.trim() || undefined
-    const resolvedAgentId = item.id?.trim() || undefined
-    const agentTitle = displayTitle?.trim() || undefined
-    const activeAcp = item.runtime === 'acp' ? item.acp : undefined
-    const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
-    if (activeAcp && acpCliId) {
-      emitAppEvent('biu:open-terminal-tab', {
-        cliId: acpCliId,
-        mode: 'interactive',
-        cwd,
-        ...(agentTitle ? { title: agentTitle } : {}),
-        ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-      })
-      return
-    }
-    emitAppEvent('biu:open-terminal-tab', {
-      cliId: 'biu',
-      mode: 'interactive',
-      cwd,
-      title: agentTitle || 'BIU CLI',
-      initialCommand: buildBiuCliCommand(resolvedAgentId),
-      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-    })
-  }
   const runtimeLabel = acpBadge || 'BIU CLI'
-  const runtimeTooltip = t('sidebar.openCliTerminal', { name: runtimeLabel })
-  const runtimeButton = !iconRail ? (
+  const runtimeBadge = !iconRail ? (
     acpBadge ? (
-      <button
-        type="button"
-        className="sidebar-runtime-badge inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded border-0 bg-transparent m-0 p-0 transition-transform hover:scale-110"
+      <span
+        className="sidebar-runtime-badge inline-grid size-6 shrink-0 place-items-center m-0 p-0"
         data-testid="sidebar-session-acp-badge"
-        title={runtimeTooltip}
-        aria-label={runtimeTooltip}
-        onClick={handleOpenRuntimeTerminal}
+        title={runtimeLabel}
+        aria-label={runtimeLabel}
       >
         <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={14} />
-      </button>
+      </span>
     ) : (
-      <button
-        type="button"
-        className="sidebar-runtime-badge inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded border-0 bg-transparent m-0 p-0 transition-transform hover:scale-110"
+      <span
+        className="sidebar-runtime-badge inline-grid size-6 shrink-0 place-items-center m-0 p-0"
         data-testid="sidebar-session-native-badge"
-        title={runtimeTooltip}
-        aria-label={runtimeTooltip}
-        onClick={handleOpenRuntimeTerminal}
+        title={runtimeLabel}
+        aria-label={runtimeLabel}
       >
         <BiuOfficialAvatar size={14} className="shrink-0" />
-      </button>
+      </span>
     )
   ) : null
   const runtimeTrail = !iconRail ? (
     pipelineStepBadge ? (
       <>
         {pipelineStepBadge}
-        {runtimeButton}
+        {runtimeBadge}
       </>
     ) : (
-      runtimeButton
+      runtimeBadge
     )
   ) : null
   const creatorTrail = creator ? (

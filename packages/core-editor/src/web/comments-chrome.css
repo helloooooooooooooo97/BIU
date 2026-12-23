@@ -6,6 +6,16 @@
   max-width: 100%;
 }
 
+.comment-anchor-thumb-btn {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex-shrink: 0;
+  cursor: zoom-in;
+  border-radius: 4px;
+}
+
 .comment-anchor-thumb {
   width: 28px;
   height: 20px;
@@ -74,10 +84,12 @@
 .comment-detail-shot-link {
   display: block;
   max-width: 320px;
+  padding: 0;
   border: 1px solid var(--biu-color-border);
   border-radius: 8px;
   overflow: hidden;
   background: var(--biu-color-bg-subtle);
+  cursor: zoom-in;
 }
 
 .comment-detail-shot-img {

@@ -13,6 +13,7 @@ import {
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
+import { ImageLightbox } from '@biu/biu-ui'
 import { collectClipboardImages } from '@biu/biu-ui/clipboard-files'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import {
@@ -131,6 +132,7 @@ export function GlobalUiAnnotatorOverlay() {
   const [replyDraft, setReplyDraft] = useState('')
   const [replyBusy, setReplyBusy] = useState(false)
   const [layoutTick, setLayoutTick] = useState(0)
+  const [lightbox, setLightbox] = useState<{ src: string; items: string[]; alt: string } | null>(null)
 
   const captureSeqRef = useRef(0)
   const draftShotsRef = useRef<PendingShot[]>([])
@@ -183,6 +185,12 @@ export function GlobalUiAnnotatorOverlay() {
         return
       }
       if (!active || event.key !== 'Escape') return
+      if (lightbox) {
+        event.preventDefault()
+        event.stopPropagation()
+        setLightbox(null)
+        return
+      }
       if (draft) {
         event.preventDefault()
         clearDraft()
@@ -198,10 +206,11 @@ export function GlobalUiAnnotatorOverlay() {
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [active, activePinId, clearDraft, draft])
+  }, [active, activePinId, clearDraft, draft, lightbox])
 
   // Clear local transient UI when deactivated or route changes.
   useEffect(() => {
+    setLightbox(null)
     if (!active) {
       clearDraft()
       setHoverTarget(null)
@@ -689,19 +698,37 @@ export function GlobalUiAnnotatorOverlay() {
 
               {draftShots.length ? (
                 <div className="ui-ann-shots" data-testid="ui-annotator-draft-shots">
-                  {draftShots.map((shot) => (
-                    <div key={shot.localId} className="ui-ann-shot-thumb">
-                      {shot.previewUrl ? <img src={shot.previewUrl} alt={shot.filename} /> : null}
-                      <button
-                        type="button"
-                        className="ui-ann-shot-remove"
-                        aria-label={t('annotator.removeImage')}
-                        onClick={() => removeShot(shot.localId)}
-                      >
-                        <XMarkIcon className="size-3" aria-hidden />
-                      </button>
-                    </div>
-                  ))}
+                  {(() => {
+                    const previewItems = draftShots.map((item) => item.previewUrl).filter(Boolean)
+                    return draftShots.map((shot) => (
+                      <div key={shot.localId} className="ui-ann-shot-thumb">
+                        {shot.previewUrl ? (
+                          <button
+                            type="button"
+                            className="ui-ann-shot-preview-btn"
+                            aria-label={t('annotator.screenshotAlt')}
+                            onClick={() =>
+                              setLightbox({
+                                src: shot.previewUrl,
+                                items: previewItems,
+                                alt: shot.filename || t('annotator.screenshotAlt'),
+                              })
+                            }
+                          >
+                            <img src={shot.previewUrl} alt={shot.filename} />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="ui-ann-shot-remove"
+                          aria-label={t('annotator.removeImage')}
+                          onClick={() => removeShot(shot.localId)}
+                        >
+                          <XMarkIcon className="size-3" aria-hidden />
+                        </button>
+                      </div>
+                    ))
+                  })()}
                 </div>
               ) : null}
 
@@ -764,15 +791,21 @@ export function GlobalUiAnnotatorOverlay() {
               return (
                 <div className="ui-ann-shots" data-testid="ui-annotator-pin-shots">
                   {shots.map((url) => (
-                    <a
+                    <button
                       key={url}
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="ui-ann-shot-thumb"
+                      type="button"
+                      className="ui-ann-shot-thumb ui-ann-shot-preview-btn"
+                      aria-label={t('annotator.screenshotAlt')}
+                      onClick={() =>
+                        setLightbox({
+                          src: url,
+                          items: shots,
+                          alt: t('annotator.screenshotAlt'),
+                        })
+                      }
                     >
                       <img src={url} alt={t('annotator.screenshotAlt')} />
-                    </a>
+                    </button>
                   ))}
                 </div>
               )
@@ -850,6 +883,17 @@ export function GlobalUiAnnotatorOverlay() {
             </button>
           </div>
         </div>
+      ) : null}
+      {lightbox ? (
+        <ImageLightbox
+          src={lightbox.src}
+          alt={lightbox.alt}
+          items={lightbox.items}
+          zIndex={1300}
+          testId="ui-annotator-lightbox"
+          onActive={(nextSrc) => setLightbox((prev) => (prev ? { ...prev, src: nextSrc } : prev))}
+          onClose={() => setLightbox(null)}
+        />
       ) : null}
     </>,
     document.body,

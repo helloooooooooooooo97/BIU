@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { serializeUiElementCommentAnchor } from '@biu/type-file-system'
 import { commentsChrome } from './comments-chrome.tsx'
 
@@ -54,5 +54,25 @@ describe('commentsChrome UI annotation rendering', () => {
     assert.ok(detailView.getByTestId('comment-detail-screenshots').querySelector('img[src="/api/db/file/shot-preview.png"]'))
     assert.match(detailView.getByTestId('comment-detail-ui-meta').textContent ?? '', /\/agents\/s-1\?tab=chat/)
     assert.match(detailView.getByTestId('comment-detail-ui-styles').textContent ?? '', /fontSize: 14px/)
+
+    const shotBtn = detailView.getByTestId('comment-detail-screenshots').querySelector('button')
+    assert.ok(shotBtn, 'expected detail screenshot button to open zoom lightbox')
+    fireEvent.click(shotBtn)
+    assert.ok(document.body.querySelector('[data-testid="comment-image-lightbox"][role="dialog"]'))
+    cleanup()
+
+    const cellView2 = render(
+      <AnchorCell
+        field="anchor"
+        spec={{ type: 'string', label: '锚点' }}
+        value={anchorJson}
+        record={record}
+        fallback={anchorJson}
+      />,
+    )
+    const thumbBtn = cellView2.getByTestId('comment-ui-anchor-thumb').closest('button')
+    assert.ok(thumbBtn, 'expected anchor thumbnail button to open zoom lightbox')
+    fireEvent.click(thumbBtn)
+    assert.ok(document.body.querySelector('[data-testid="comment-image-lightbox"][role="dialog"]'))
   })
 })

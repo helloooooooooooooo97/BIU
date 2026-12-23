@@ -2695,6 +2695,12 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   // Right-column alignment: section head / group head / runtime badge share 0 gap, 8px right padding, and 24px icon slots with 0 margin
   assert.match(css, /\.sidebar-section-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
   assert.match(css, /\.sidebar-non-idle-btn\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
+  // Non-idle active state highlights only the icon with emphasis color, matching .sidebar-filter-menu-trigger.is-active
+  const nonIdleActiveMatch = css.match(/\.sidebar-non-idle-btn\.is-active[^{]*\{([^}]*)\}/s)
+  assert.ok(nonIdleActiveMatch)
+  assert.match(nonIdleActiveMatch[1], /color:\s*var\(--biu-color-emphasis\);/)
+  assert.doesNotMatch(nonIdleActiveMatch[1], /(?:^|\s)(?:background|border-color):/)
+  assert.match(css, /\.sidebar-non-idle-btn\.is-active:hover[^{]*\{[^}]*color:\s*var\(--biu-color-emphasis\);/s)
   assert.match(css, /\.sidebar-group-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
   assert.match(css, /\.sidebar-runtime-badge\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
