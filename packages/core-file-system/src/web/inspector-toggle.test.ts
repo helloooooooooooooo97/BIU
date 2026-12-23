@@ -52,6 +52,8 @@ function stubMatchMedia() {
 
 test('collection and field glyphs map each domain to distinct icons and data attributes', () => {
   assert.equal(idleTableIconKind('cursor'), 'cursor')
+  assert.equal(idleTableIconKind('chat'), 'comment')
+  assert.equal(idleTableIconKind('chat-bubble-bottom-center-text'), 'comment')
   assert.equal(idleTableIconKind('chat-bubble-left-right'), 'chat')
   assert.equal(idleTableIconKind('chat-bubble'), 'chat')
   assert.equal(idleTableIconKind('rectangle-group'), 'table')
@@ -71,6 +73,8 @@ test('collection and field glyphs map each domain to distinct icons and data att
     return html
   }
   const cursorSvg = renderGlyphSvg('cursor')
+  const commentSvg = renderGlyphSvg('chat')
+  const commentCatalogSvg = renderGlyphSvg('chat-bubble-bottom-center-text')
   const chatSvg = renderGlyphSvg('chat-bubble-left-right')
   const widgetSvg = renderGlyphSvg('rectangle-group')
   const pageSvg = renderGlyphSvg('document')
@@ -79,6 +83,8 @@ test('collection and field glyphs map each domain to distinct icons and data att
   const skillSvg = renderGlyphSvg('academic-cap')
   const tagSvg = renderGlyphSvg('tag')
   assert.notEqual(cursorSvg, chatSvg)
+  assert.equal(commentCatalogSvg, commentSvg)
+  assert.notEqual(commentSvg, chatSvg)
   assert.notEqual(widgetSvg, pageSvg)
   assert.notEqual(skillSvg, pageSvg)
   assert.notEqual(mcpSvg, usersSvg)
@@ -519,6 +525,8 @@ test('filesystem, sidebar, and shell CSS invariants stay intact', () => {
   assert.match(fsdbCss, /\.fsdb-field-glyph\{[^}]*width:14px/)
   assert.doesNotMatch(fsdbCss, /\.fsdb-page \.fsdb-field-glyph\{/)
   assert.match(fsdbCss, /\.fsdb-record-mark\[data-icon="chat"\]\{--fsdb-glyph:var\(--fsdb-glyph-chat\)\}/)
+  assert.match(fsdbCss, /--fsdb-glyph-comment:url\("data:image\/svg\+xml,/)
+  assert.match(fsdbCss, /\.fsdb-page \.fsdb-record-mark\[data-icon="comment"\]\{--fsdb-glyph:var\(--fsdb-glyph-comment\)\}/)
   assert.match(fsdbCss, /\.fsdb-record-mark\[data-icon="cursor"\]\{--fsdb-glyph:var\(--fsdb-glyph-cursor\)\}/)
   assert.match(fsdbCss, /fsdb-field-glyph\[data-kind="ref"\]/)
   assert.match(fsdbCss, /--fsdb-field:var\(--fsdb-ui-share\)/)
