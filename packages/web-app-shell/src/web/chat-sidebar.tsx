@@ -1427,7 +1427,6 @@ export const ChatSidebar = memo(function ChatSidebar({
               </span>
               <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
             </div>
-            {wtStatusNode}
             {pipelineStatus !== 'idle' ? (
               <span
                 className={`sidebar-race-status-dot is-${pipelineStatus}`}
@@ -1438,6 +1437,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               />
             ) : null}
             <ChatCount count={wtTotalCount} />
+            {wtStatusNode}
             {wtMoreButton}
             {dagRootId ? (
               <button
@@ -1673,8 +1673,8 @@ export const ChatSidebar = memo(function ChatSidebar({
             </span>
             <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
           </div>
-          {wtStatusNode}
           <ChatCount count={wtTotalCount} />
+          {wtStatusNode}
           {wtMoreButton}
           <button
             type="button"

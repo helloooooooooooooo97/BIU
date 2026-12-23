@@ -2337,6 +2337,13 @@ test('ChatSidebar renders restrained inline worktree delivery indicator, rich ho
     )
     const unmergedBadge = unmergedWt.querySelector('[data-testid="sidebar-worktree-status"]') as HTMLButtonElement
     assert.ok(unmergedBadge)
+    const unmergedCount = unmergedWt.querySelector(':scope > .sidebar-worktree-head .sidebar-chat-count')!
+    assert.ok(unmergedCount)
+    assert.ok(
+      Boolean(unmergedCount.compareDocumentPosition(unmergedBadge) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'chat count must appear before the worktree status indicator',
+    )
+    assert.equal(unmergedBadge.querySelector('svg')?.getAttribute('viewBox'), '0 0 16 16')
     assert.equal(unmergedBadge.textContent?.trim(), '', 'inline indicator must stay icon-only without verbose text')
     assert.equal(unmergedBadge.getAttribute('data-ahead-count'), '2')
     assert.equal(unmergedBadge.getAttribute('aria-label'), '相对 origin/main · 待合并 (+2)')
@@ -2638,7 +2645,13 @@ test('ChatSidebar project mode indents complete worktree, pipeline, and race gro
     assert.ok(featWt)
     assert.equal(featWt.getAttribute('data-tree-depth'), '3')
     assert.equal(featWt.getAttribute('data-worktree-status'), 'unmerged')
-    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-status"]'))
+    const featCount = featWt.querySelector(':scope > .sidebar-worktree-head .sidebar-chat-count')!
+    const featStatus = featWt.querySelector(':scope > .sidebar-worktree-head [data-testid="sidebar-worktree-status"]')!
+    assert.ok(featCount && featStatus)
+    assert.ok(
+      Boolean(featCount.compareDocumentPosition(featStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'regular worktree group must render count before status indicator',
+    )
     assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-add"]'))
     assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-more"]'))
     assert.equal(featWt.querySelectorAll('[data-biu-kind="agent"][data-biu-id="child-wt"]').length, 1)
@@ -2648,6 +2661,20 @@ test('ChatSidebar project mode indents complete worktree, pipeline, and race gro
     assert.ok(pipeWt)
     assert.equal(pipeWt.getAttribute('data-pipeline-branch'), 'true')
     assert.equal(pipeWt.getAttribute('data-worktree-status'), 'merged')
+    const pipeCount = pipeWt.querySelector(':scope > .sidebar-pipeline-head .sidebar-chat-count')!
+    const pipeStatus = pipeWt.querySelector(':scope > .sidebar-pipeline-head [data-testid="sidebar-worktree-status"]')!
+    assert.ok(pipeCount && pipeStatus)
+    assert.ok(
+      Boolean(pipeCount.compareDocumentPosition(pipeStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'pipeline worktree group must render count before status indicator',
+    )
+    const pipeDot = pipeWt.querySelector(':scope > .sidebar-pipeline-head [data-testid="sidebar-pipeline-status"]')
+    if (pipeDot) {
+      assert.ok(
+        Boolean(pipeDot.compareDocumentPosition(pipeCount) & Node.DOCUMENT_POSITION_FOLLOWING),
+        'pipeline live status dot must stay before chat count',
+      )
+    }
     assert.ok(pipeWt.querySelector('[data-testid="sidebar-pipeline-open-dag"]'))
     assert.ok(pipeWt.querySelector('[data-biu-id="pipe-1"]'))
     assert.ok(pipeWt.querySelector('[data-biu-id="pipe-2"]'))
@@ -2703,5 +2730,14 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   assert.match(css, /\.sidebar-non-idle-btn\.is-active:hover[^{]*\{[^}]*color:\s*var\(--biu-color-emphasis\);/s)
   assert.match(css, /\.sidebar-group-head\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0 8px;/s)
   assert.match(css, /\.sidebar-runtime-badge\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;/s)
+  assert.match(
+    css,
+    /\.sidebar-worktree-status-indicator\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;[^}]*border-radius:\s*6px;/s,
+  )
+  assert.match(css, /\.sidebar-worktree-status-svg\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s)
+  assert.match(
+    css,
+    /\.sidebar-worktree-status-popover-ico \.sidebar-worktree-status-svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/s,
+  )
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
 })
