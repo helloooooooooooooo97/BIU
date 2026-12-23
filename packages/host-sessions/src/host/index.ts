@@ -63,11 +63,19 @@ export {
   applyGitWorktreeInfo,
   clearGitWorktreeCache,
   enrichSessionProject,
+  invalidateGitWorktreeCache,
+  listGitWorktreeTargetCandidates,
   parseGitHeadBranch,
   parseGitdirPointer,
+  refreshGitWorktreeStatus,
   resolveGitWorktreeInfo,
   resolveGitWorktreeInfoBatch,
+  setGitWorktreeTargetBranch,
   type GitWorktreeInfo,
+  type GitWorktreeStatus,
+  type GitWorktreeStatusSnapshot,
+  type GitWorktreeTargetCandidates,
+  type InvalidateGitWorktreeCacheFilter,
 } from './git-worktree.ts'
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 export { buildAcpCompactSummary, resolveAcpContextWindowTokens } from './loop/auto-compact.ts'

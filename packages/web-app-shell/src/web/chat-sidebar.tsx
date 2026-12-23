@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
@@ -72,6 +72,13 @@ import {
   WorktreeFoldGlyph,
   type SessionRowPipelineStepMeta,
 } from './chat-sidebar-session-row.tsx'
+import {
+  WorktreeActionMenu,
+  WorktreeMoreDotsGlyph,
+  WorktreeStatusBadge,
+  type WorktreeMenuAnchor,
+  type WorktreeStatusOverride,
+} from './worktree-status-controls.tsx'
 
 export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 
@@ -777,6 +784,32 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [handoffModeOverrides, setHandoffModeOverrides] = useState<Record<string, PipelineHandoffMode>>({})
   const [togglingModeIds, setTogglingModeIds] = useState<Record<string, boolean>>({})
   const togglingModeIdsRef = useRef(new Set<string>())
+  const [worktreeStatusOverrides, setWorktreeStatusOverrides] = useState<Record<string, WorktreeStatusOverride>>({})
+  const [worktreeMenu, setWorktreeMenu] = useState<{
+    wt: SessionWorktreeGroup
+    effectiveTargetBranch?: string
+    anchor: WorktreeMenuAnchor
+  } | null>(null)
+
+  const handleWorktreeStatusUpdated = useCallback(
+    async (worktreePath: string, next: WorktreeStatusOverride) => {
+      setWorktreeStatusOverrides((prev) => ({ ...prev, [worktreePath]: next }))
+      if (typeof sessionView.refreshSessions === 'function') {
+        try {
+          await sessionView.refreshSessions({ refresh: true })
+          setWorktreeStatusOverrides((prev) => {
+            if (!(worktreePath in prev)) return prev
+            const copy = { ...prev }
+            delete copy[worktreePath]
+            return copy
+          })
+        } catch {
+          /* keep optimistic override */
+        }
+      }
+    },
+    [sessionView],
+  )
 
   const togglePipelineHandoffMode = useCallback(
     (nodeId: string, nextMode: PipelineHandoffMode) => {
@@ -858,6 +891,58 @@ export const ChatSidebar = memo(function ChatSidebar({
     const wtCollapsed = Boolean(collapsedProjects[wt.key])
     const wtTotalCount = countWorktreeGroupSessions(wt)
     const isPipelineWt = Boolean(wt.isPipeline || wt.pipeline || wt.pipelineLoop)
+    const wtOverride = worktreeStatusOverrides[wt.path]
+    const effectiveWtStatus = wtOverride ? wtOverride.worktreeStatus : wt.worktreeStatus
+    const effectiveWtTarget = wtOverride ? wtOverride.targetBranch : wt.targetBranch
+    const effectiveWtAhead = wtOverride ? wtOverride.aheadCount : wt.aheadCount
+    const canConfigureWorktree = !isCloudSpace
+    const wtMenuOpen = worktreeMenu?.wt.key === wt.key
+    const wtMoreLabel = t('sidebar.worktree.moreActions', { name: wt.label })
+
+    const openWtMenu = (anchor: WorktreeMenuAnchor) => {
+      if (!canConfigureWorktree) return
+      setWorktreeMenu({ wt, effectiveTargetBranch: effectiveWtTarget, anchor })
+    }
+
+    const handleWtContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!canConfigureWorktree) return
+      event.preventDefault()
+      event.stopPropagation()
+      openWtMenu({ kind: 'point', x: event.clientX, y: event.clientY })
+    }
+
+    const wtStatusNode = effectiveWtStatus ? (
+      <WorktreeStatusBadge
+        status={effectiveWtStatus}
+        targetBranch={effectiveWtTarget}
+        aheadCount={effectiveWtAhead}
+        branch={wt.branch}
+        canConfigure={canConfigureWorktree}
+        onOpenMenu={(el) => openWtMenu({ kind: 'element', element: el })}
+      />
+    ) : null
+
+    const wtMoreButton = canConfigureWorktree ? (
+      <button
+        type="button"
+        className={`sidebar-add sidebar-worktree-more${wtMenuOpen ? ' is-open' : ''}`}
+        title={wtMoreLabel}
+        aria-label={wtMoreLabel}
+        aria-haspopup="menu"
+        aria-expanded={wtMenuOpen}
+        data-testid="sidebar-worktree-more"
+        onClick={(event) => {
+          event.stopPropagation()
+          if (wtMenuOpen) {
+            setWorktreeMenu(null)
+            return
+          }
+          openWtMenu({ kind: 'element', element: event.currentTarget })
+        }}
+      >
+        <WorktreeMoreDotsGlyph />
+      </button>
+    ) : null
 
     if (isPipelineWt) {
       const loop = wt.pipelineLoop
@@ -916,10 +1001,14 @@ export const ChatSidebar = memo(function ChatSidebar({
           data-worktree-key={wt.key}
           data-pipeline-branch="true"
           data-pipeline-status={pipelineStatus}
+          {...(effectiveWtStatus ? { 'data-worktree-status': effectiveWtStatus } : {})}
           {...(loop ? { 'data-loop-run-id': loop.loopRunId, 'data-loop-status': loop.status } : {})}
           data-tree-depth={depth}
         >
-          <div className={`sidebar-group-head sidebar-worktree-head sidebar-pipeline-head${loop ? ' sidebar-pipeline-loop-head' : ''}`}>
+          <div
+            className={`sidebar-group-head sidebar-worktree-head sidebar-pipeline-head${loop ? ' sidebar-pipeline-loop-head' : ''}${wtMenuOpen ? ' is-menu-open' : ''}`}
+            onContextMenu={handleWtContextMenu}
+          >
             <div
               role="button"
               tabIndex={0}
@@ -943,6 +1032,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               </span>
               <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
             </div>
+            {wtStatusNode}
             {pipelineStatus !== 'idle' ? (
               <span
                 className={`sidebar-race-status-dot is-${pipelineStatus}`}
@@ -953,6 +1043,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               />
             ) : null}
             <ChatCount count={wtTotalCount} />
+            {wtMoreButton}
             {dagRootId ? (
               <button
                 type="button"
@@ -1159,9 +1250,13 @@ export const ChatSidebar = memo(function ChatSidebar({
         className="min-w-0"
         data-testid="sidebar-worktree-group"
         data-worktree-key={wt.key}
+        {...(effectiveWtStatus ? { 'data-worktree-status': effectiveWtStatus } : {})}
         data-tree-depth={depth}
       >
-        <div className="sidebar-group-head sidebar-worktree-head">
+        <div
+          className={`sidebar-group-head sidebar-worktree-head${wtMenuOpen ? ' is-menu-open' : ''}`}
+          onContextMenu={handleWtContextMenu}
+        >
           <div
             role="button"
             tabIndex={0}
@@ -1181,7 +1276,9 @@ export const ChatSidebar = memo(function ChatSidebar({
             </span>
             <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
           </div>
+          {wtStatusNode}
           <ChatCount count={wtTotalCount} />
+          {wtMoreButton}
           <button
             type="button"
             className="sidebar-add"
@@ -1529,6 +1626,15 @@ export const ChatSidebar = memo(function ChatSidebar({
           </div>
         )}
       </div>
+      {worktreeMenu ? (
+        <WorktreeActionMenu
+          wt={worktreeMenu.wt}
+          effectiveTargetBranch={worktreeMenu.effectiveTargetBranch}
+          anchor={worktreeMenu.anchor}
+          onClose={() => setWorktreeMenu(null)}
+          onStatusUpdated={handleWorktreeStatusUpdated}
+        />
+      ) : null}
     </div>
   )
 

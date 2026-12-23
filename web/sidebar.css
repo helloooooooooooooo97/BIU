@@ -269,6 +269,7 @@ html.dark .fsdb-views {
 .app-side-bar.is-narrow .sidebar-group-head,
 .app-side-bar.is-narrow .sidebar-chat-count,
 .app-side-bar.is-narrow .sidebar-race-status-dot,
+.app-side-bar.is-narrow .sidebar-worktree-status-indicator,
 .app-side-bar.is-narrow .chat-session-row-delete,
 .app-side-bar.is-narrow .chat-session-row-star,
 .app-side-bar.is-narrow .sidebar-view-status,
@@ -774,6 +775,7 @@ html.dark .fsdb-views {
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) :is(.chat-session-row, .sidebar-section-head, .sidebar-group-head):hover .sidebar-add,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-group-head.is-menu-open .sidebar-add,
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-add:focus {
   width: 24px;
   min-width: 24px;
@@ -1171,6 +1173,254 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 
 .sidebar-race-status-dot.is-review {
   color: var(--biu-color-success, #22c55e);
+}
+
+/* Worktree 交付/合入状态极简指示器（固定 16×16，零行内长文案，不挤压分支名） */
+.sidebar-worktree-status-indicator {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin: 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  line-height: 0;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.sidebar-worktree-status-indicator:hover,
+.sidebar-worktree-status-indicator:focus-visible {
+  background: color-mix(in srgb, var(--biu-color-text) 8%, transparent);
+  outline: none;
+}
+
+.sidebar-worktree-status-indicator:focus-visible {
+  box-shadow: var(--biu-focus-ring);
+}
+
+.sidebar-worktree-status-indicator.is-dirty {
+  color: var(--biu-color-warning, #d9730d);
+}
+
+.sidebar-worktree-status-indicator.is-unmerged {
+  color: var(--biu-color-emphasis, #2563eb);
+}
+
+.sidebar-worktree-status-indicator.is-merged {
+  color: var(--biu-color-ok, #1f8a65);
+}
+
+.sidebar-worktree-status-indicator.is-clean {
+  color: var(--biu-color-icon-muted, #9b9a97);
+  opacity: 0.72;
+}
+
+.sidebar-worktree-status-indicator.is-removed {
+  color: var(--biu-color-danger, #dc2626);
+  opacity: 0.78;
+}
+
+.sidebar-worktree-status-svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-group-head .sidebar-worktree-status-indicator svg {
+  color: currentColor;
+}
+
+.sidebar-worktree-status-popover {
+  position: fixed;
+  max-width: 248px;
+  padding: 7px 9px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+  color: var(--biu-color-text);
+  font-size: var(--biu-font-size-2);
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sidebar-worktree-status-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+}
+
+.sidebar-worktree-status-popover-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.sidebar-worktree-status-popover-ico.is-dirty {
+  color: var(--biu-color-warning, #d9730d);
+}
+
+.sidebar-worktree-status-popover-ico.is-unmerged {
+  color: var(--biu-color-emphasis, #2563eb);
+}
+
+.sidebar-worktree-status-popover-ico.is-merged {
+  color: var(--biu-color-ok, #1f8a65);
+}
+
+.sidebar-worktree-status-popover-ico.is-clean {
+  color: var(--biu-color-icon-muted, #9b9a97);
+}
+
+.sidebar-worktree-status-popover-ico.is-removed {
+  color: var(--biu-color-danger, #dc2626);
+}
+
+.sidebar-worktree-status-popover-title {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.sidebar-worktree-status-popover-meta {
+  color: var(--biu-color-text-muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.sidebar-worktree-status-popover-hint {
+  color: var(--biu-color-text-subtle);
+  font-size: 11px;
+}
+
+.sidebar-worktree-menu.is-picker {
+  width: 236px;
+}
+
+.sidebar-worktree-base-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-worktree-base-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+}
+
+.sidebar-worktree-base-back {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.sidebar-worktree-base-back:hover {
+  background: var(--biu-color-bg-popover-hover);
+  color: var(--biu-color-text);
+}
+
+.sidebar-worktree-base-title {
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text);
+}
+
+.sidebar-worktree-base-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.sidebar-worktree-base-input {
+  min-width: 0;
+  flex: 1;
+  height: 26px;
+  padding: 0 7px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-strong, var(--biu-color-border));
+  border-radius: var(--biu-radius-sm, 4px);
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  font-size: var(--biu-font-size-2);
+  outline: none;
+}
+
+.sidebar-worktree-base-input:focus {
+  border-color: var(--biu-color-emphasis);
+}
+
+.sidebar-worktree-base-submit {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--biu-radius-sm, 4px);
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis, #fff);
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-worktree-base-submit:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.sidebar-worktree-base-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 176px;
+  overflow-y: auto;
+}
+
+.sidebar-worktree-base-option {
+  font-size: var(--biu-font-size-2);
+  justify-content: space-between;
+}
+
+.sidebar-worktree-base-option.is-active {
+  color: var(--biu-color-text);
+  background: var(--biu-color-bg-popover-hover);
+}
+
+.sidebar-worktree-base-hint {
+  padding: 4px 6px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+}
+
+.sidebar-worktree-base-reset {
+  font-size: var(--biu-font-size-2);
+  color: var(--biu-color-text-subtle);
+}
+
+.sidebar-worktree-menu-error {
+  padding: 4px 6px;
+  border-radius: var(--biu-radius-sm, 4px);
+  color: var(--biu-color-danger, #dc2626);
+  font-size: var(--biu-font-size-2);
+  word-break: break-word;
 }
 
 /* 顶部「收藏/项目」与数据页「分享/用户数据/系统数据」同一套：12px 粗体；行高与会话行一致 */

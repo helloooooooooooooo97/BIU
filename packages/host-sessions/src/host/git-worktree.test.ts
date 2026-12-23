@@ -1,15 +1,20 @@
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   clearGitWorktreeCache,
   enrichSessionProject,
+  invalidateGitWorktreeCache,
+  listGitWorktreeTargetCandidates,
   parseGitHeadBranch,
   parseGitdirPointer,
+  refreshGitWorktreeStatus,
   resolveGitWorktreeInfo,
   resolveGitWorktreeInfoBatch,
+  setGitWorktreeTargetBranch,
 } from './git-worktree.ts'
 import { resolveHostProject } from './service/record-helpers.ts'
 
@@ -195,11 +200,244 @@ test('resolveGitWorktreeInfo caches lookups and resolveHostProject preserves ori
   const fresh = await resolveGitWorktreeInfo(wtDir, { bypassCache: true })
   assert.equal(fresh?.branch, 'feat/v2')
 
-  // If directory is removed later, enrichSessionProject preserves persisted worktree metadata
+  // If directory is removed later, enrichSessionProject preserves persisted worktree metadata and marks removed
   await rm(wtDir, { recursive: true, force: true })
   clearGitWorktreeCache()
   const preserved = await enrichSessionProject(bound)
   assert.equal(preserved?.repoRoot, bound.repoRoot)
   assert.equal(preserved?.isWorktree, true)
   assert.equal(preserved?.worktreeName, 'feat-cache')
+  assert.equal(preserved?.worktreeStatus, 'removed')
 })
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'BIU Test',
+      GIT_AUTHOR_EMAIL: 'biu@test.local',
+      GIT_COMMITTER_NAME: 'BIU Test',
+      GIT_COMMITTER_EMAIL: 'biu@test.local',
+    },
+  }).trim()
+}
+
+async function countLooseObjects(gitObjectsDir: string): Promise<number> {
+  let total = 0
+  const entries = await readdir(gitObjectsDir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{2}$/.test(entry.name)) continue
+    const files = await readdir(join(gitObjectsDir, entry.name)).catch(() => [])
+    total += files.length
+  }
+  return total
+}
+
+test('real git repo probes clean, dirty, unmerged, and removed worktrees (skipping main worktree)', async () => {
+  const root = await makeTempDir('biu-real-wt-basic-')
+  const bareOrigin = join(root, 'origin.git')
+  const mainRepo = join(root, 'repo')
+
+  await mkdir(bareOrigin, { recursive: true })
+  git(bareOrigin, ['init', '--bare', '-b', 'main'])
+
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'chore: initial commit'])
+  git(mainRepo, ['remote', 'add', 'origin', bareOrigin])
+  git(mainRepo, ['push', '-u', 'origin', 'main'])
+  git(mainRepo, ['remote', 'set-head', 'origin', 'main'])
+
+  // Main worktree must NOT probe delivery status (performance protection)
+  const mainInfo = await resolveGitWorktreeInfo(mainRepo)
+  assert.equal(mainInfo?.isWorktree, false)
+  assert.equal(mainInfo?.worktreeStatus, undefined)
+
+  // 1. Clean worktree at exact origin/main tip
+  const wtClean = join(mainRepo, '.worktrees', 'wt-clean')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/clean', wtClean, 'origin/main'])
+  const cleanInfo = await resolveGitWorktreeInfo(wtClean)
+  assert.equal(cleanInfo?.worktreeStatus, 'clean')
+  assert.equal(cleanInfo?.targetBranch, 'origin/main')
+  assert.equal(cleanInfo?.aheadCount, undefined)
+
+  // 2. Dirty worktree (untracked file)
+  const wtDirty = join(mainRepo, '.worktrees', 'wt-dirty')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/dirty', wtDirty, 'origin/main'])
+  await writeFile(join(wtDirty, 'untracked.txt'), 'wip\n', 'utf8')
+  const dirtyInfo = await resolveGitWorktreeInfo(wtDirty)
+  assert.equal(dirtyInfo?.worktreeStatus, 'dirty')
+  assert.equal(dirtyInfo?.targetBranch, 'origin/main')
+
+  // 3. Unmerged worktree with 2 commits ahead
+  const wtUnmerged = join(mainRepo, '.worktrees', 'wt-unmerged')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/unmerged', wtUnmerged, 'origin/main'])
+  await writeFile(join(wtUnmerged, 'u1.txt'), 'one\n', 'utf8')
+  git(wtUnmerged, ['add', '.'])
+  git(wtUnmerged, ['commit', '-m', 'feat: u1'])
+  await writeFile(join(wtUnmerged, 'u2.txt'), 'two\n', 'utf8')
+  git(wtUnmerged, ['add', '.'])
+  git(wtUnmerged, ['commit', '-m', 'feat: u2'])
+  const unmergedInfo = await resolveGitWorktreeInfo(wtUnmerged)
+  assert.equal(unmergedInfo?.worktreeStatus, 'unmerged')
+  assert.equal(unmergedInfo?.targetBranch, 'origin/main')
+  assert.equal(unmergedInfo?.aheadCount, 2)
+
+  // 4. Removed worktree -> enrichSessionProject returns `removed`
+  const boundUnmerged = await resolveHostProject(wtUnmerged)
+  await rm(wtUnmerged, { recursive: true, force: true })
+  invalidateGitWorktreeCache({ path: wtUnmerged })
+  const removedProject = await enrichSessionProject(boundUnmerged)
+  assert.equal(removedProject?.worktreeStatus, 'removed')
+  assert.equal(removedProject?.branch, 'feat/unmerged')
+}, 60_000)
+
+test('real git repo detects ordinary merge, rebase/cherry-pick, squash merge (zero object pollution), and clean-behind', async () => {
+  const root = await makeTempDir('biu-real-wt-merge-')
+  const mainRepo = join(root, 'repo')
+
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'chore: initial commit'])
+
+  // Clean worktree parked at initial commit (will be behind main after merges, must stay `clean`)
+  const wtCleanBehind = join(mainRepo, '.worktrees', 'wt-clean-behind')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/clean-behind', wtCleanBehind, 'main'])
+
+  // 1. Ordinary merge (--no-ff) -> merged
+  const wtMerged = join(mainRepo, '.worktrees', 'wt-merged')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/ordinary-merge', wtMerged, 'main'])
+  await writeFile(join(wtMerged, 'm.txt'), 'merged\n', 'utf8')
+  git(wtMerged, ['add', '.'])
+  git(wtMerged, ['commit', '-m', 'feat: ordinary merge'])
+  git(mainRepo, ['merge', '--no-ff', 'feat/ordinary-merge', '-m', 'Merge feat/ordinary-merge'])
+  const mergedInfo = await resolveGitWorktreeInfo(wtMerged)
+  assert.equal(mergedInfo?.worktreeStatus, 'merged')
+  assert.equal(mergedInfo?.targetBranch, 'main')
+
+  // Verify clean worktree behind main (on first-parent line) is STILL `clean`, not `merged`
+  const cleanBehindInfo = await resolveGitWorktreeInfo(wtCleanBehind)
+  assert.equal(cleanBehindInfo?.worktreeStatus, 'clean')
+  assert.equal(cleanBehindInfo?.targetBranch, 'main')
+
+  // 2. Rebase / cherry-pick -> merged
+  const wtRebased = join(mainRepo, '.worktrees', 'wt-rebased')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/rebased', wtRebased, 'main'])
+  await writeFile(join(wtRebased, 'r.txt'), 'rebased-change\n', 'utf8')
+  git(wtRebased, ['add', '.'])
+  git(wtRebased, ['commit', '-m', 'feat: rebased'])
+  const rebasedCommit = git(wtRebased, ['rev-parse', 'HEAD'])
+  await writeFile(join(mainRepo, 'main-extra.txt'), 'extra\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'chore: main advance'])
+  git(mainRepo, ['cherry-pick', rebasedCommit])
+  const rebasedInfo = await resolveGitWorktreeInfo(wtRebased)
+  assert.equal(rebasedInfo?.worktreeStatus, 'merged')
+  assert.equal(rebasedInfo?.targetBranch, 'main')
+
+  // 3. Squash merge -> merged, and ZERO loose objects written into `.git/objects`
+  const wtSquash = join(mainRepo, '.worktrees', 'wt-squash')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/squash', wtSquash, 'main'])
+  await writeFile(join(wtSquash, 'sq.txt'), 'line 1\n', 'utf8')
+  git(wtSquash, ['add', '.'])
+  git(wtSquash, ['commit', '-m', 'feat: squash part 1'])
+  await writeFile(join(wtSquash, 'sq.txt'), 'line 1\nline 2\n', 'utf8')
+  git(wtSquash, ['add', '.'])
+  git(wtSquash, ['commit', '-m', 'feat: squash part 2'])
+  await writeFile(join(mainRepo, 'unrelated.txt'), 'unrelated\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'chore: unrelated'])
+  git(mainRepo, ['merge', '--squash', 'feat/squash'])
+  git(mainRepo, ['commit', '-m', 'feat: squash merged'])
+
+  const objectsBefore = await countLooseObjects(join(mainRepo, '.git', 'objects'))
+  const squashInfo = await resolveGitWorktreeInfo(wtSquash)
+  const objectsAfter = await countLooseObjects(join(mainRepo, '.git', 'objects'))
+  assert.equal(squashInfo?.worktreeStatus, 'merged')
+  assert.equal(squashInfo?.targetBranch, 'main')
+  assert.equal(objectsAfter, objectsBefore, 'squash detection must not pollute .git/objects')
+}, 60_000)
+
+test('target branch priority: branch.<branch>.biuBase > origin/HEAD > main/master > main repo HEAD, plus set/refresh/candidates', async () => {
+  const root = await makeTempDir('biu-wt-target-priority-')
+  const mainRepo = join(root, 'repo')
+  await mkdir(mainRepo, { recursive: true })
+  // Repo with custom default branch `develop` (no origin/HEAD, no main/master)
+  git(mainRepo, ['init', '-b', 'develop'])
+  await writeFile(join(mainRepo, 'base.txt'), 'v1\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init on develop'])
+
+  // Create release branch off develop
+  git(mainRepo, ['branch', 'release/v2', 'develop'])
+
+  const wt = join(mainRepo, '.worktrees', 'feat-custom-base')
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/custom-base', wt, 'release/v2'])
+  await writeFile(join(wt, 'feature.txt'), 'hello\n', 'utf8')
+  git(wt, ['add', '.'])
+  git(wt, ['commit', '-m', 'feat: work for release'])
+
+  // Priority 2c: falls back to main repo's checked-out branch (`develop`)
+  const autoDev = await resolveGitWorktreeInfo(wt)
+  assert.equal(autoDev?.targetBranch, 'develop')
+  assert.equal(autoDev?.worktreeStatus, 'unmerged')
+  assert.equal(autoDev?.aheadCount, 1)
+
+  // Priority 2b: creating local `main` takes precedence over checked-out `develop`
+  git(mainRepo, ['branch', 'main', 'develop'])
+  invalidateGitWorktreeCache({ branch: 'feat/custom-base' })
+  const autoMain = await resolveGitWorktreeInfo(wt)
+  assert.equal(autoMain?.targetBranch, 'main')
+  assert.equal(autoMain?.worktreeStatus, 'unmerged')
+
+  // Merge feat/custom-base into release/v2 (NOT into main!)
+  const realWt = await realpath(wt)
+  const mainCurrent = git(mainRepo, ['symbolic-ref', '--short', 'HEAD'])
+  assert.equal(mainCurrent, 'develop')
+  git(mainRepo, ['checkout', 'release/v2'])
+  git(mainRepo, ['merge', '--no-ff', 'feat/custom-base', '-m', 'Merge into release/v2'])
+  git(mainRepo, ['checkout', 'develop'])
+
+  // Still unmerged relative to `main`
+  const beforeOverride = await refreshGitWorktreeStatus({ worktreePath: realWt })
+  assert.equal(beforeOverride.targetBranch, 'main')
+  assert.equal(beforeOverride.worktreeStatus, 'unmerged')
+
+  // Priority 1: set `branch.feat/custom-base.biuBase` to `release/v2` -> immediately `merged`!
+  const updated = await setGitWorktreeTargetBranch({
+    worktreePath: realWt,
+    targetBranch: 'release/v2',
+  })
+  assert.equal(updated.targetBranch, 'release/v2')
+  assert.equal(updated.worktreeStatus, 'merged')
+  assert.equal(git(mainRepo, ['config', '--get', 'branch.feat/custom-base.biuBase']), 'release/v2')
+
+  // Candidate listing surfaces configuredBase, currentTarget, and repo branches
+  const candidates = await listGitWorktreeTargetCandidates({ worktreePath: realWt })
+  assert.equal(candidates.configuredBase, 'release/v2')
+  assert.equal(candidates.currentTarget, 'release/v2')
+  assert.ok(candidates.branches.includes('release/v2'))
+  assert.ok(candidates.branches.includes('main'))
+  assert.ok(candidates.branches.includes('develop'))
+
+  // Rejects non-existent target branch cleanly
+  await assert.rejects(
+    () => setGitWorktreeTargetBranch({ worktreePath: realWt, targetBranch: 'nonexistent/ref' }),
+    /target branch not found/,
+  )
+
+  // Clearing `biuBase` (null) restores auto-detection (`main` -> `unmerged`)
+  const cleared = await setGitWorktreeTargetBranch({
+    worktreePath: realWt,
+    targetBranch: null,
+  })
+  assert.equal(cleared.targetBranch, 'main')
+  assert.equal(cleared.worktreeStatus, 'unmerged')
+  assert.equal(cleared.aheadCount, 1)
+}, 60_000)

@@ -210,7 +210,10 @@ export function isSameProjectMeta(
       Boolean(a?.isWorktree) === Boolean(b?.isWorktree) &&
       a?.worktreeName === b?.worktreeName &&
       a?.branch === b?.branch &&
-      a?.raceId === b?.raceId)
+      a?.raceId === b?.raceId &&
+      a?.worktreeStatus === b?.worktreeStatus &&
+      a?.targetBranch === b?.targetBranch &&
+      a?.aheadCount === b?.aheadCount)
   )
 }
 
@@ -250,6 +253,9 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.project?.worktreeName !== right.project?.worktreeName ||
       left.project?.branch !== right.project?.branch ||
       left.project?.raceId !== right.project?.raceId ||
+      left.project?.worktreeStatus !== right.project?.worktreeStatus ||
+      left.project?.targetBranch !== right.project?.targetBranch ||
+      left.project?.aheadCount !== right.project?.aheadCount ||
       left.mascot?.shape !== right.mascot?.shape ||
       left.mascot?.color !== right.mascot?.color ||
       left.mascot?.eye !== right.mascot?.eye ||

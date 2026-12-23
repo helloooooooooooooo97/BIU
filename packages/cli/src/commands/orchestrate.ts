@@ -186,17 +186,27 @@ export async function resolveWorktree(
     }
   }
 
+  const persistBiuBase = async (base: string | undefined) => {
+    const cleanBase = base?.trim()
+    if (!cleanBase || cleanBase === 'HEAD') return
+    await runGit(['config', `branch.${targetBranch}.biuBase`, cleanBase], { cwd: repoRoot }).catch(() => undefined)
+  }
+
   const listRes = await runGit(['worktree', 'list', '--porcelain'], { cwd: repoRoot })
   if (listRes.code !== 0) {
     throw formatGitFailure('worktree list --porcelain', listRes)
   }
   const existing = parseWorktreeListPorcelain(listRes.stdout).find((entry) => entry.branch === targetBranch)
   if (existing) {
+    if (options.base?.trim()) {
+      await persistBiuBase(options.base)
+    }
     return {
       projectPath: existing.path,
       branch: targetBranch,
       repoRoot,
       reused: true,
+      ...(options.base?.trim() ? { base: options.base.trim() } : {}),
     }
   }
 
@@ -207,11 +217,15 @@ export async function resolveWorktree(
     if (addRes.code !== 0) {
       throw formatGitFailure(`worktree add ${targetDir} ${targetBranch}`, addRes)
     }
+    if (options.base?.trim()) {
+      await persistBiuBase(options.base)
+    }
     return {
       projectPath: targetDir,
       branch: targetBranch,
       repoRoot,
       reused: false,
+      ...(options.base?.trim() ? { base: options.base.trim() } : {}),
     }
   }
 
@@ -225,6 +239,7 @@ export async function resolveWorktree(
   if (addRes.code !== 0) {
     throw formatGitFailure(`worktree add -b ${targetBranch}`, addRes)
   }
+  await persistBiuBase(baseRef)
   return {
     projectPath: targetDir,
     branch: targetBranch,

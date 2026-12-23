@@ -7,6 +7,7 @@ import {
   pipelineGroupKey,
   pipelineLoopGroupKey,
   pipelineLoopIterKey,
+  type GitWorktreeStatus,
   type PipelineEdge,
   type PipelineLoopBrief,
   type PipelineLoopMode,
@@ -122,10 +123,18 @@ export interface SessionWorktreeGroup {
   label: string
   /** Full worktree directory path. */
   path: string
+  /** Main repository root path when known. */
+  repoRoot?: string
   /** Worktree directory/admin name when known. */
   worktreeName?: string
   /** Checked-out git branch when known. */
   branch?: string
+  /** Linked worktree delivery / merge status relative to `targetBranch`. */
+  worktreeStatus?: GitWorktreeStatus
+  /** Target/base branch compared against (e.g. `origin/main` / `main`). */
+  targetBranch?: string
+  /** Commits ahead of `targetBranch` when `worktreeStatus === 'unmerged'`. */
+  aheadCount?: number
   /** Resolved race topic when this worktree belongs to a Racing group (`race/<topic>/<variant>` or `raceId`). */
   raceTopic?: string
   /** True when this worktree runs a pipeline/Loop (via same-worktree `dependsOn`/`loopRunId`) or uses a `pipeline/` branch. */
@@ -657,6 +666,12 @@ export interface ResolvedSessionWorktreeMeta {
   worktreeLabel?: string
   /** Resolved race topic when this linked worktree opts into Racing (`raceId` or `race/<topic>/<variant>`). */
   raceTopic?: string
+  /** Linked worktree delivery / merge status relative to `targetBranch`. */
+  worktreeStatus?: GitWorktreeStatus
+  /** Target/base branch compared against (e.g. `origin/main` / `main`). */
+  targetBranch?: string
+  /** Commits ahead of `targetBranch` when `worktreeStatus === 'unmerged'`. */
+  aheadCount?: number
 }
 
 const NESTED_WORKTREE_PATH_RE = /^(.*)[\\/]\.(?:worktrees?|git-worktrees)[\\/]([^\\/]+)(?:[\\/].*)?$/
@@ -722,6 +737,17 @@ export function resolveSessionWorktreeMeta(
   const branch = project?.branch?.trim() || undefined
   const explicitRaceId = project?.raceId?.trim() || undefined
   const rawRepoRoot = project?.repoRoot?.trim()
+  const worktreeStatus = project?.worktreeStatus
+  const targetBranch = project?.targetBranch?.trim() || undefined
+  const aheadCount =
+    typeof project?.aheadCount === 'number' && Number.isFinite(project.aheadCount) && project.aheadCount >= 0
+      ? Math.floor(project.aheadCount)
+      : undefined
+  const deliveryMeta = {
+    ...(worktreeStatus ? { worktreeStatus } : {}),
+    ...(targetBranch ? { targetBranch } : {}),
+    ...(aheadCount !== undefined ? { aheadCount } : {}),
+  }
 
   if (rawRepoRoot) {
     const groupKey = normalizeGroupPath(rawRepoRoot) || normalizedPath
@@ -739,6 +765,7 @@ export function resolveSessionWorktreeMeta(
       ...(branch ? { branch } : {}),
       ...(worktreeLabel ? { worktreeLabel } : {}),
       ...(raceTopic ? { raceTopic } : {}),
+      ...(isWorktree ? deliveryMeta : {}),
     }
   }
 
@@ -757,6 +784,7 @@ export function resolveSessionWorktreeMeta(
         ...(branch ? { branch } : {}),
         ...(worktreeLabel ? { worktreeLabel } : {}),
         ...(raceTopic ? { raceTopic } : {}),
+        ...deliveryMeta,
       }
     }
   }
@@ -775,6 +803,7 @@ export function resolveSessionWorktreeMeta(
     ...(branch ? { branch } : {}),
     ...(worktreeLabel ? { worktreeLabel } : {}),
     ...(raceTopic ? { raceTopic } : {}),
+    ...(isWorktree ? deliveryMeta : {}),
   }
 }
 
@@ -829,8 +858,12 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
           key: worktreeGroupKey(key, wtPath),
           label: wtLabel,
           path: wtPath,
+          repoRoot: meta.groupKey,
           ...(meta.worktreeName ? { worktreeName: meta.worktreeName } : {}),
           ...(meta.branch ? { branch: meta.branch } : {}),
+          ...(meta.worktreeStatus ? { worktreeStatus: meta.worktreeStatus } : {}),
+          ...(meta.targetBranch ? { targetBranch: meta.targetBranch } : {}),
+          ...(meta.aheadCount !== undefined ? { aheadCount: meta.aheadCount } : {}),
           ...(meta.raceTopic ? { raceTopic: meta.raceTopic } : {}),
           sessions: [],
           updatedAt: 0,
@@ -850,6 +883,15 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
         }
         if (!wtGroup.raceTopic && meta.raceTopic) {
           wtGroup.raceTopic = meta.raceTopic
+        }
+        if (!wtGroup.worktreeStatus && meta.worktreeStatus) {
+          wtGroup.worktreeStatus = meta.worktreeStatus
+        }
+        if (!wtGroup.targetBranch && meta.targetBranch) {
+          wtGroup.targetBranch = meta.targetBranch
+        }
+        if (wtGroup.aheadCount === undefined && meta.aheadCount !== undefined) {
+          wtGroup.aheadCount = meta.aheadCount
         }
       }
       wtGroup.sessions.push(item)
