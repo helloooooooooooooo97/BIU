@@ -174,7 +174,7 @@ export class SavedViewsStore {
   ): Promise<T> {
     const ws = (explicitWorkspaceId !== undefined ? explicitWorkspaceId : (this.workspaceResolver?.() ?? '')).trim()
     await this.ensureWorkspaceHydratedAsync(ws)
-    if (!this.policyGuard?.withWarmedPolicy || !ws) {
+    if (!this.policyGuard?.withWarmedPolicy) {
       return await fn()
     }
     const prefix = `${ws}\t`

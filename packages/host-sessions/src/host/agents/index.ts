@@ -641,6 +641,7 @@ export class AgentsService extends Service {
                   chain: inheritedChain.chain.includes(id)
                     ? inheritedChain.chain
                     : [...inheritedChain.chain, id],
+                  ...(inheritedChain.automationCause ? { automationCause: inheritedChain.automationCause } : {}),
                 }
               : { chain: [id] }
             const claimedLocale =

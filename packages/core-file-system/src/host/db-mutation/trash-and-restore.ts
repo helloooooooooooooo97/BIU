@@ -1,3 +1,4 @@
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import {
   hasCollectionDeleteQuery,
   type CollectionListQuery,
@@ -73,6 +74,18 @@ export async function restoreRecords(
     for (const id of ids) await host.tags.restoreDeletedAsync(spec.path, id)
   }
   host.bump(spec.path)
+  if (ids.length > 0 && host.emitMutation) {
+    const workspaceId = resolveScopedWorkspaceId(host.ctx)
+    for (const row of matched) {
+      host.emitMutation({
+        op: 'restore',
+        collection: spec.path,
+        recordId: String(row.id ?? ''),
+        workspaceId,
+        after: row,
+      })
+    }
+  }
   return { kind: 'restored' as const, path: spec.path, ids }
 }
 

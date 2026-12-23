@@ -1,3 +1,4 @@
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { readEditorDocRecordAsync } from '@biu/host-storage/editor-content'
 import type { AuthorizationPort, SqlDriverPort } from '@biu/host-runtime/ports'
 import {
@@ -107,6 +108,20 @@ export async function updateOverlayOnlyRecord(
         { banners: true },
         () => host.withBanner(spec, next),
       )
+  const changedFields = Object.keys(raw)
+  if (bannerPatch.present) changedFields.push('banner')
+  if (changedFields.length > 0) {
+    host.emitMutation?.({
+      op: 'update',
+      collection: spec.path,
+      recordId: current.id,
+      workspaceId: resolveScopedWorkspaceId(host.ctx),
+      before: withoutContent(spec, beforeRow),
+      after: withoutContent(spec, finalVal),
+      changedFields,
+      patch: raw,
+    })
+  }
   return {
     kind: 'record' as const,
     path: `${spec.path}/${current.id}`,

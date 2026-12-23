@@ -19,6 +19,7 @@ import type { SharesStore } from '../shares-store.ts'
 import type { TagStore } from '../tags-store.ts'
 import { DatabaseAccessGuards } from './access-guards.ts'
 import { DatabaseBroadcastHub, broadcastDatabaseEvent } from './broadcast.ts'
+import { DatabaseMutationEventBus } from './mutation-events.ts'
 import { bindDatabaseRuntimePorts, type BoundAuthorizationController } from './plugin-lifecycle.ts'
 import {
   disposeSessionAgents,
@@ -73,6 +74,7 @@ export interface DatabaseEngineWiringDeps {
   listContentBlocks: DatabaseContentRevisions['listContentBlocks']
   mutateContentBlock: DatabaseContentRevisions['mutateContentBlock']
   contentTitle: DatabaseContentRevisions['contentTitle']
+  hasAutomationCandidates?: (workspaceId: string, collection: string) => boolean
 }
 
 export interface DatabaseEngines {
@@ -82,6 +84,7 @@ export interface DatabaseEngines {
   readonly queryEngine: DatabaseQueryEngine
   readonly contentService: DatabaseContentRevisions
   readonly mutationEngine: DatabaseMutationEngine
+  readonly mutationBus: DatabaseMutationEventBus
   readonly authController: BoundAuthorizationController
   actorHost(): ActorOverlayHost
   docAssetHost(): DocAssetEditHost
@@ -202,6 +205,8 @@ export function createDatabaseEngines(deps: DatabaseEngineWiringDeps): DatabaseE
     logMemberActivity: (input) => logMemberActivity(ctx, input),
   })
 
+  const mutationBus = new DatabaseMutationEventBus()
+
   const mutationEngine = new DatabaseMutationEngine({
     ctx,
     tags,
@@ -245,6 +250,16 @@ export function createDatabaseEngines(deps: DatabaseEngineWiringDeps): DatabaseE
     withBatchBump: (run) => broadcastHub.withBatchBump(run),
     list: deps.list,
     logMemberActivity: (input) => logMemberActivity(ctx, input),
+    emitMutation: (input) => {
+      mutationBus.emit(input)
+    },
+    hasMutationListeners: (workspaceId, collection) => {
+      if (!mutationBus.hasListeners()) return false
+      if (deps.hasAutomationCandidates && workspaceId !== undefined && collection) {
+        return deps.hasAutomationCandidates(workspaceId, collection)
+      }
+      return true
+    },
   })
 
   authController = bindDatabaseRuntimePorts(ctx, {
@@ -285,6 +300,7 @@ export function createDatabaseEngines(deps: DatabaseEngineWiringDeps): DatabaseE
     queryEngine,
     contentService,
     mutationEngine,
+    mutationBus,
     authController,
     actorHost,
     docAssetHost,

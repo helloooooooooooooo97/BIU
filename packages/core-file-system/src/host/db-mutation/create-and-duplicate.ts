@@ -1,4 +1,4 @@
-import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import {
   emptySchemaValue,
   extractUiAnchorAssetNames,
@@ -272,6 +272,7 @@ export async function createRecordsNow(
     }
   })
   host.bump(spec.path)
+  const workspaceId = resolveScopedWorkspaceId(host.ctx)
   for (const item of items) {
     const title = String(item.value.title ?? item.value.name ?? '').trim() || item.path
     await host.ctx.get('contentTurns')?.recordCreate(item.path, title, item.value)
@@ -280,6 +281,13 @@ export async function createRecordsNow(
       collection: spec.path,
       recordId: String(item.value.id ?? ''),
       recordTitle: title,
+    })
+    host.emitMutation?.({
+      op: 'create',
+      collection: spec.path,
+      recordId: String(item.value.id ?? ''),
+      workspaceId,
+      after: item.value,
     })
   }
   const uniqueWarnings = [...new Set(warnings)]

@@ -27,6 +27,12 @@ export type BrowserDialogState =
       grantCount: number
       resolve: (mode: 'freeze' | 'revoke' | null) => void
     }
+  | {
+      kind: 'detach-automation-view'
+      viewName: string
+      automations: Array<{ id: string; name: string }>
+      resolve: (mode: 'snapshot' | 'pause' | null) => void
+    }
   | null
 
 function BulkFieldSelect({
@@ -162,6 +168,56 @@ function ReleaseMemberViewDialog({
             >
               <strong>{t('dialog.releaseMemberViewRevokeTitle')}</strong>
               <span>{t('dialog.releaseMemberViewRevokeDesc', { count: grantCount, verb })}</span>
+            </button>
+          </div>
+        </>
+      }
+    />
+  )
+}
+
+function DetachAutomationViewDialog({
+  viewName,
+  automations,
+  onDone,
+}: {
+  viewName: string
+  automations: Array<{ id: string; name: string }>
+  onDone: (mode: 'snapshot' | 'pause' | null) => void
+}) {
+  const t = useT(FS_NAMESPACE)
+  const [mode, setMode] = useState<'snapshot' | 'pause'>('snapshot')
+  const names = automations.map((a) => a.name).join('、') || '-'
+  return (
+    <AppDialog
+      title={t('automation.viewRef.deleteTitle')}
+      confirm={
+        mode === 'snapshot' ? t('automation.viewRef.deleteSnapshot') : t('automation.viewRef.deletePause')
+      }
+      danger={mode === 'pause'}
+      onCancel={() => onDone(null)}
+      onConfirm={() => onDone(mode)}
+      body={
+        <>
+          <p>{t('automation.viewRef.deleteBody', { viewName, count: automations.length || 1, names })}</p>
+          <div className="fsdb-release-choices" role="radiogroup">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === 'snapshot'}
+              className={`fsdb-release-choice${mode === 'snapshot' ? ' is-on' : ''}`}
+              onClick={() => setMode('snapshot')}
+            >
+              <strong>{t('automation.viewRef.deleteSnapshot')}</strong>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === 'pause'}
+              className={`fsdb-release-choice${mode === 'pause' ? ' is-on' : ''}`}
+              onClick={() => setMode('pause')}
+            >
+              <strong>{t('automation.viewRef.deletePause')}</strong>
             </button>
           </div>
         </>
@@ -353,6 +409,19 @@ export function BrowserDialogs({
         viewName={dlg.viewName}
         action={dlg.action}
         grantCount={dlg.grantCount}
+        onDone={(mode) => {
+          const done = dlg.resolve
+          setDlg(null)
+          done(mode)
+        }}
+      />
+    )
+  }
+  if (dlg.kind === 'detach-automation-view') {
+    return (
+      <DetachAutomationViewDialog
+        viewName={dlg.viewName}
+        automations={dlg.automations}
         onDone={(mode) => {
           const done = dlg.resolve
           setDlg(null)

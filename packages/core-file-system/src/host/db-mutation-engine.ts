@@ -1,3 +1,4 @@
+import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import {
   getRecordWarnings,
   normalizeSchemaValue,
@@ -147,6 +148,9 @@ export class DatabaseMutationEngine {
       spec.path === PAGES_COLLECTION_PATH
         ? this.host.contentService.snapshotPageFields(spec, current, await getDecoratedCurrentAsync())
         : null
+    const workspaceId = resolveScopedWorkspaceId(this.host.ctx)
+    const beforeForAutomation =
+      this.host.hasMutationListeners?.(workspaceId, spec.path) ? await getDecoratedCurrentAsync() : undefined
     const touchesBodyInPatch = Boolean(bodyKey && bodyKey in patch)
     const editorBacked = isEditorContentSpec(spec)
     const viewOnly =
@@ -218,6 +222,22 @@ export class DatabaseMutationEngine {
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else await broadcastStandardUpdateDelta(this.host, spec, record, patch, moving, personalEnableOnly)
     await recordStandardUpdateAudit(this.host, spec, current, record, patch, skipSharedMeta)
+    if (!skipSharedMeta && this.host.emitMutation) {
+      const changedFields = Object.keys(patch).filter((k) => k !== 'updatedAt')
+      if (bannerPatch.present) changedFields.push('banner')
+      if (changedFields.length > 0) {
+        this.host.emitMutation({
+          op: 'update',
+          collection: spec.path,
+          recordId: record.id,
+          workspaceId,
+          before: beforeForAutomation ? withoutContent(spec, beforeForAutomation) : withoutContent(spec, current),
+          after: withoutContent(spec, withBannerRecord),
+          changedFields,
+          patch,
+        })
+      }
+    }
     return {
       kind: 'record' as const,
       path: `${spec.path}/${record.id}`,

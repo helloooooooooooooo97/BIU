@@ -7,6 +7,7 @@ import {
   localizeSystemCollectionName,
 } from '../shared/locales/index.ts'
 import {
+  BoltIcon,
   CheckCircleIcon,
   Cog6ToothIcon,
   StarIcon,
@@ -16,7 +17,15 @@ import {
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { HEADLESS_DISMISS_IGNORE, HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { RecordIconView, isRecordImageIcon } from '@biu/biu-ui/record-icon'
-import { emitFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord, type FieldSpec } from '@biu/type-file-system'
+import {
+  emitFsdbChange,
+  isAutomationSupportedCollection,
+  type AutomationRuleView,
+  type CollectionInfo,
+  type CollectionSchema,
+  type DbRecord,
+  type FieldSpec,
+} from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import { INSPECTOR_CATALOG_COLLECTION_PATH, collectionNoun } from '../catalog-views.ts'
 import { normalizeCollectionPath, savedViewRecordPath } from '../paths.ts'
@@ -59,6 +68,10 @@ const TableCollaboratorsButton = lazy(() =>
 )
 const LazyShareButton = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.ShareButton })))
 const LazyBiuImportTrigger = lazy(() => import('./biu-import-trigger.tsx').then((m) => ({ default: m.BiuImportTrigger })))
+const LazyAutomationDrawer = lazy(() =>
+  import('./automations/automation-drawer.tsx').then((m) => ({ default: m.AutomationDrawer })),
+)
+import { FSDB_AUTOMATIONS_CHANGE_EVENT, fetchAutomations, updateAutomation } from './automations/api.ts'
 import type { ViewSettingsTab } from './view-settings-menu.tsx'
 
 const QUERY_NEST_IGNORE = `${HEADLESS_DISMISS_IGNORE}, .db-search-menu, .fsdb-cellselect-menu, .fsdb-query-drag-overlay, [data-fsdb-sort-overlay]`
@@ -324,9 +337,71 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
 
   const [settingsTab, setSettingsTab] = useState<ViewSettingsTab>('view')
   const [batchShareOpen, setBatchShareOpen] = useState(false)
+  const [automationOpen, setAutomationOpen] = useState(false)
+  const [automationRules, setAutomationRules] = useState<AutomationRuleView[]>([])
   const [savedBaselines, setSavedBaselines] = useState<Record<string, SavedView>>({})
   const starredViews = useStarredViews()
   const normalizedCollection = normalizeCollectionPath(collectionPath)
+  const canAutomations = Boolean(
+    !sheet && !hasExternalViews && isAutomationSupportedCollection(normalizedCollection),
+  )
+
+  useEffect(() => {
+    if (!canAutomations) {
+      setAutomationRules([])
+      return
+    }
+    let alive = true
+    const loadSummary = () => {
+      void fetchAutomations(normalizedCollection)
+        .then((res) => {
+          if (alive) setAutomationRules(res.automations ?? [])
+        })
+        .catch(() => {
+          /* ignore offline/mock test fetch errors */
+        })
+    }
+    loadSummary()
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ collectionPath?: string }>).detail
+      if (!detail?.collectionPath || normalizeCollectionPath(detail.collectionPath) === normalizedCollection) {
+        loadSummary()
+      }
+    }
+    window.addEventListener(FSDB_AUTOMATIONS_CHANGE_EVENT, onChanged)
+    return () => {
+      alive = false
+      window.removeEventListener(FSDB_AUTOMATIONS_CHANGE_EVENT, onChanged)
+    }
+  }, [canAutomations, normalizedCollection])
+
+  const enabledAutomationCount = automationRules.filter((r) => r.status === 'enabled').length
+  const hasAutomationAlert = automationRules.some(
+    (r) =>
+      r.status === 'paused_circuit_broken' ||
+      r.status === 'paused_view_missing' ||
+      r.status === 'paused_auth_revoked' ||
+      r.lastRunStatus === 'failed' ||
+      r.lastRunStatus === 'dead_letter',
+  )
+  const boundViewAutomations = activeView
+    ? automationRules.filter(
+        (r) => r.status === 'enabled' && r.conditionMode === 'view_ref' && r.scopeViewId === activeView.id,
+      )
+    : []
+  const handleDetachViewAutomations = async () => {
+    for (const rule of boundViewAutomations) {
+      await updateAutomation(
+        rule.id,
+        {
+          conditionMode: 'independent',
+          scopeViewId: '',
+          conditionTree: filterTree as unknown as Record<string, unknown>,
+        },
+        normalizedCollection,
+      )
+    }
+  }
   const canStarView = Boolean(
     !sheet &&
       !hasExternalViews &&
@@ -825,6 +900,31 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   />
                 </Suspense>
               ) : null}
+              {canAutomations ? (
+                <div className="tasks-filter-btn-wrap">
+                  <button
+                    type="button"
+                    className={`tasks-refresh tasks-rbar-btn${automationOpen ? ' is-active' : ''}`}
+                    aria-label={t('automation.toolbar.title')}
+                    title={
+                      hasAutomationAlert
+                        ? t('automation.toolbar.alertTip')
+                        : enabledAutomationCount > 0
+                          ? t('automation.toolbar.activeTip', { count: enabledAutomationCount })
+                          : t('automation.toolbar.title')
+                    }
+                    data-testid="fsdb-automations-btn"
+                    onClick={() => setAutomationOpen(true)}
+                  >
+                    <BoltIcon aria-hidden className="size-[15px]" />
+                    {hasAutomationAlert ? (
+                      <span className="fsdb-auto-dot-err" aria-hidden />
+                    ) : enabledAutomationCount > 0 ? (
+                      <span className="tasks-filter-dot" aria-hidden />
+                    ) : null}
+                  </button>
+                </div>
+              ) : null}
               <div className="tasks-filter-btn-wrap" ref={configRef}>
                 <button
                   type="button"
@@ -912,6 +1012,10 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                         groupFields={groupFields}
                         setGroupKey={setGroupKey}
                         setGroupSettings={setGroupSettings}
+                        automationCount={canAutomations ? automationRules.length : undefined}
+                        boundViewAutomationsCount={boundViewAutomations.length}
+                        onOpenAutomations={canAutomations ? () => setAutomationOpen(true) : undefined}
+                        onDetachViewAutomations={boundViewAutomations.length > 0 ? handleDetachViewAutomations : undefined}
                         onClose={() => setConfigOpen(false)}
                       />
                     </QueryFlyout>
@@ -1066,6 +1170,21 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
           ) : null}
         </div>
       </div>
+      {automationOpen && canAutomations ? (
+        <Suspense fallback={null}>
+          <LazyAutomationDrawer
+            open={automationOpen}
+            collectionPath={normalizedCollection}
+            activeView={activeView}
+            currentViewFilterTree={filterTree}
+            filterFields={filterFields}
+            filterValueOptions={filterValueOptions}
+            localData={localData}
+            onClose={() => setAutomationOpen(false)}
+            onRulesChanged={(next) => setAutomationRules(next)}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 })

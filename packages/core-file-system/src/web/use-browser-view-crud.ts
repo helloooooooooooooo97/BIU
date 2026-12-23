@@ -76,6 +76,10 @@ export type BrowserViewCrudOptions = {
     action: 'unlock' | 'delete'
     grantCount: number
   }) => Promise<'freeze' | 'revoke' | null>
+  confirmDetachAutomationView?: (info: {
+    viewName: string
+    automations: Array<{ id: string; name: string }>
+  }) => Promise<'snapshot' | 'pause' | null>
   externalViews?: {
     onChange?: (views: SavedView[], activeViewId: string) => void
   }
@@ -117,6 +121,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     selectView,
     onOpenTable,
     confirmReleaseMemberView,
+    confirmDetachAutomationView,
     externalViews,
   } = opts
 
@@ -140,6 +145,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     mutation: {
       upsert?: SavedViewFieldPatch[]
       remove?: string[]
+      detachAutomations?: 'snapshot' | 'pause'
       emitCrumb?: boolean
     },
   ): Promise<boolean> {
@@ -153,23 +159,50 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     if (mutation.emitCrumb) emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)
 
     const gen = ++viewsWriteGenRef.current
-    return viewWriteQueue.enqueue(path, async (queueGen) => {
-      const outcome = await pushSavedViewsMutation(path, { upsert, remove })
+    const result = await viewWriteQueue.enqueue(path, async (queueGen) => {
+      const outcome = await pushSavedViewsMutation(path, {
+        upsert,
+        remove,
+        ...(mutation.detachAutomations ? { detachAutomations: mutation.detachAutomations } : {}),
+      })
       if (outcome.status === 'failed') {
         rollbackPendingViewOp(path, opId)
         syncPaintedState(path)
+        if (
+          outcome.code === 'AUTOMATION_VIEW_REFERENCED' &&
+          !mutation.detachAutomations &&
+          remove.length > 0 &&
+          confirmDetachAutomationView
+        ) {
+          return { ok: false as const, retryAutomations: outcome.automations ?? [] }
+        }
         if (viewWriteQueue.isLatest(path, queueGen) && gen === viewsWriteGenRef.current) {
           setViewsSaveError(outcome.error || fsT('mutation.viewSaveFailed'))
         }
-        return false
+        return { ok: false as const }
       }
       if (remove.length) removeStarredViews(path, remove)
       commitPendingViewOp(path, opId, outcome.views)
       syncPaintedState(path)
       if (mutation.emitCrumb) emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)
       if (viewWriteQueue.isLatest(path, queueGen)) setViewsSaveError('')
-      return true
+      return { ok: true as const }
     })
+    if (!result.ok && result.retryAutomations && confirmDetachAutomationView) {
+      const targetView = viewsRef.current.find((v) => v.id === remove[0])
+      const mode = await confirmDetachAutomationView({
+        viewName: targetView?.name || remove[0] || '',
+        automations: result.retryAutomations,
+      })
+      if (!mode) return false
+      return commitViewMutation(path, {
+        upsert,
+        remove,
+        detachAutomations: mode,
+        emitCrumb: mutation.emitCrumb,
+      })
+    }
+    return result.ok
   }
 
   function persistViewOrder(ids: string[]) {

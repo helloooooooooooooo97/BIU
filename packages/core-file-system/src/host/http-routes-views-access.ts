@@ -99,34 +99,73 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           upsert?: StoredView[]
           remove?: string[]
           replace?: boolean
+          detachAutomations?: 'snapshot' | 'pause'
         }
         const path = normalizeCollectionPath(String(body?.path ?? ''))
         const accountId = currentAccountId()
         await requireSavedViewsPath(path)
         const removals = (body.remove ?? []).map(String).filter(Boolean)
-        const views = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
-          ensureSeedsForPath(path)
-          let out: StoredView[] = []
-          if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
-            const next = Array.isArray(body.views) ? body.views : []
-            savedViews.replace(path, next, accountId)
-            out = savedViews.clientViewsFor(path, accountId)
-          } else {
-            const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
-            out = result.views
+        const wsId = currentRequestWorkspaceId() || ''
+        try {
+          const views = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
+            ensureSeedsForPath(path)
+            if (
+              removals.length > 0 &&
+              (body.detachAutomations === 'snapshot' || body.detachAutomations === 'pause') &&
+              db.automations.hasSqlDriver()
+            ) {
+              const existingViews = savedViews.clientViewsFor(path, accountId, wsId)
+              for (const viewId of removals) {
+                const target = existingViews.find((v) => String(v.id) === viewId)
+                await db.automations.pauseRulesForMissingViewAsync(
+                  wsId,
+                  path,
+                  viewId,
+                  body.detachAutomations,
+                  target?.filterTree as Record<string, unknown> | undefined,
+                )
+              }
+              await db.automations.warmViewRefCountsAsync(wsId)
+            }
+            let out: StoredView[] = []
+            if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
+              const next = Array.isArray(body.views) ? body.views : []
+              savedViews.replace(path, next, accountId)
+              out = savedViews.clientViewsFor(path, accountId)
+            } else {
+              const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
+              out = result.views
+            }
+            await savedViews.flushAsync()
+            return out
+          })
+          db.notifyViewCatalog(path)
+          route.send(200, { ok: true, views })
+        } catch (innerError) {
+          const msg = innerError instanceof Error ? innerError.message : String(innerError)
+          if (msg.includes('AUTOMATION_VIEW_REFERENCED') && removals.length > 0 && db.automations.hasSqlDriver()) {
+            const bound: Array<{ id: string; name: string }> = []
+            for (const viewId of removals) {
+              const rules = await db.automations.listEnabledByViewRefAsync(wsId, path, viewId)
+              for (const r of rules) bound.push({ id: r.id, name: r.name })
+            }
+            route.send(409, {
+              error: msg,
+              code: 'AUTOMATION_VIEW_REFERENCED',
+              automations: bound,
+            })
+            return
           }
-          await savedViews.flushAsync()
-          return out
-        })
-        db.notifyViewCatalog(path)
-        route.send(200, { ok: true, views })
+          throw innerError
+        }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
-        const status = msg.includes('MEMBER_VIEW_REFERENCED')
-          ? 409
-          : msg.includes('permission denied')
-            ? 403
-            : 400
+        const status =
+          msg.includes('MEMBER_VIEW_REFERENCED') || msg.includes('AUTOMATION_VIEW_REFERENCED')
+            ? 409
+            : msg.includes('permission denied')
+              ? 403
+              : 400
         route.send(status, { error: msg })
       }
     })

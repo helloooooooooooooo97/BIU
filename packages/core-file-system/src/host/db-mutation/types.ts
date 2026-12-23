@@ -13,6 +13,7 @@ import type { DatabaseQueryEngine } from '../db-query-engine.ts'
 import type { PageRevisionStore } from '../page-revisions-store.ts'
 import type { SharesStore } from '../shares-store.ts'
 import type { TagStore } from '../tags-store.ts'
+import type { DatabaseMutationEventBus } from '../service/mutation-events.ts'
 
 export type DatabaseMutationHost = {
   ctx: Context
@@ -89,6 +90,8 @@ export type DatabaseMutationHost = {
     recordTitle?: string
     detail?: string
   }) => void
+  emitMutation?: (input: Parameters<DatabaseMutationEventBus['emit']>[0]) => void
+  hasMutationListeners?: (workspaceId?: string, collection?: string) => boolean
 }
 
 export type BatchUpdateOptions = {
