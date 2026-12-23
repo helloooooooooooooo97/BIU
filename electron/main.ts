@@ -8,12 +8,14 @@
  *  - 前端侧只需要一个普通页面块插件（按 .inspector-stage-pane 量尺寸即可）
  */
 
-import { app, BrowserWindow, BrowserView, ipcMain, shell, session } from 'electron'
+import { app, BrowserWindow, BrowserView, dialog, ipcMain, shell, session } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRollingFileLogger, installElectronCrashHandlers } from './crash-logger.js'
+import { resolveSafePrintUrl, sanitizePdfFilename } from './export-pdf-guard.js'
 import { availablePort, adoptPackedUserData, seedPluginSandboxes } from './runtime.js'
 
 app.setName('BIU')
@@ -386,6 +388,86 @@ ipcMain.handle('biu:set-locale', (_event, rawLocale: unknown) => {
     systemLocale,
   }
 })
+
+let pdfExportInFlight = false
+
+ipcMain.handle(
+  'biu:export:print-to-pdf',
+  async (
+    event,
+    opts?: { urlPath?: unknown; title?: unknown },
+  ): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) {
+      return { ok: false, error: 'unauthorized print sender' }
+    }
+    if (pdfExportInFlight) {
+      return { ok: false, error: 'another PDF export is already in progress' }
+    }
+
+    const currentUrl = win.webContents.getURL()
+    const targetUrl = resolveSafePrintUrl(opts?.urlPath, currentUrl)
+    if (!targetUrl) {
+      return { ok: false, error: 'invalid print route' }
+    }
+
+    pdfExportInFlight = true
+    let printWin: BrowserWindow | null = null
+    try {
+      printWin = new BrowserWindow({
+        show: false,
+        width: 794,
+        height: 1123,
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          webSecurity: true,
+        },
+      })
+
+      await printWin.loadURL(targetUrl)
+
+      // Wait for ExportPrintView to finish loading data, fonts, and images (max 15s)
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline) {
+        if (printWin.isDestroyed()) throw new Error('print window closed')
+        const state = (await printWin.webContents.executeJavaScript(
+          `(() => ({ ready: window.__BIU_PRINT_READY__ === true, error: typeof window.__BIU_PRINT_ERROR__ === 'string' ? window.__BIU_PRINT_ERROR__ : '' }))()`,
+          true,
+        )) as { ready?: boolean; error?: string }
+        if (state?.error) {
+          throw new Error(state.error)
+        }
+        if (state?.ready) break
+        await new Promise((resolve) => setTimeout(resolve, 120))
+      }
+
+      const pdfBuf = await printWin.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        pageSize: 'A4',
+      })
+
+      const saveRes = await dialog.showSaveDialog(win, {
+        defaultPath: sanitizePdfFilename(opts?.title, 'export'),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      })
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { ok: false, canceled: true }
+      }
+      await writeFile(saveRes.filePath, pdfBuf)
+      return { ok: true, filePath: saveRes.filePath }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      if (printWin && !printWin.isDestroyed()) {
+        printWin.destroy()
+      }
+      pdfExportInFlight = false
+    }
+  },
+)
 
 ipcMain.on('biu:browser:cmd', async (_event, cmd: Cmd) => {
   if (cmd.type === 'bounds') {

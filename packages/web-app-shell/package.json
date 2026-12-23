@@ -15,7 +15,8 @@
     "./home-widgets": "./src/web/home-widgets.ts",
     "./ui-hub": "./src/web/ui-hub/index.ts",
     "./snapshot": "./src/web/snapshot/index.ts",
-    "./snapshot-seed": "./src/web/snapshot/snapshot-seed.ts"
+    "./snapshot-seed": "./src/web/snapshot/snapshot-seed.ts",
+    "./export-print": "./src/web/export-print-view.tsx"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",

@@ -24,6 +24,7 @@ import { FSDB_OPEN_VIEW_SHARE_EVENT, FSDB_SHARES_CHANGE_EVENT, emitFsdbEvent } f
 import { FS_NAMESPACE } from './locales/index.ts'
 import { mintSharePin, shareClipboardText } from '../share-resources.ts'
 import { ShareToggle, notifyViewShareChanged } from './share-controls.tsx'
+import { ShareExportTab } from './share-export-tab.tsx'
 import { WorkspaceAccess } from './share-workspace-access.tsx'
 
 export { FSDB_OPEN_VIEW_SHARE_EVENT }
@@ -272,6 +273,16 @@ export function ShareButton({
   )
 }
 
+export type SharePanelTab = 'public' | 'collaboration' | 'export'
+
+function isExportableTarget(target: ShareTarget): boolean {
+  return (
+    target.kind === 'record' &&
+    Boolean(target.recordId) &&
+    (target.collection === '/pages' || target.collection === '/agents')
+  )
+}
+
 export function SharePanel({
   target,
   embedded = false,
@@ -281,14 +292,15 @@ export function SharePanel({
   target: ShareTarget
   embedded?: boolean
   localOnly?: boolean
-  defaultTab?: 'public' | 'collaboration'
+  defaultTab?: SharePanelTab
 }) {
   const t = useT(FS_NAMESPACE)
-  const [tab, setTab] = useState<'public' | 'collaboration'>(
-    localOnly
-      ? 'public'
-      : defaultTab ?? (target.collection === VIEWS_COLLECTION_PATH ? 'collaboration' : 'public'),
-  )
+  const canExport = isExportableTarget(target)
+  const [tab, setTab] = useState<SharePanelTab>(() => {
+    if (defaultTab === 'export' && canExport) return 'export'
+    if (localOnly) return 'public'
+    return defaultTab ?? (target.collection === VIEWS_COLLECTION_PATH ? 'collaboration' : 'public')
+  })
   const [share, setShare] = useState<ShareInfo | null>(null)
   const [inheritedShare, setInheritedShare] = useState<InheritedShareInfo | null>(null)
   const [publicInheritance, setPublicInheritance] = useState<ShareInheritanceMeta | null>(null)
@@ -302,8 +314,11 @@ export function SharePanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    if (localOnly && tab !== 'public') setTab('public')
+    if (localOnly && tab === 'collaboration') setTab('public')
   }, [localOnly, tab])
+  useEffect(() => {
+    if (!canExport && tab === 'export') setTab('public')
+  }, [canExport, tab])
 
   function applyPayload(data: SharePayload, nextPin?: string, flagsOnly = false) {
     if (data.share === undefined) return
@@ -508,10 +523,23 @@ export function SharePanel({
             {t('share.popover.tabCollaboration')}
           </button>
         ) : null}
+        {canExport ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'export'}
+            className={tab === 'export' ? 'is-on' : ''}
+            data-testid="fsdb-share-export-tab"
+            onClick={() => setTab('export')}
+          >
+            {t('share.popover.tabExport')}
+          </button>
+        ) : null}
       </div>
       {tab === 'collaboration' && target.recordId ? (
         <WorkspaceAccess collection={target.collection} recordId={target.recordId} />
       ) : null}
+      {tab === 'export' && canExport ? <ShareExportTab target={target} /> : null}
       {tab === 'public' ? (
         <>
           <section className="fsdb-share-link-section">

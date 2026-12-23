@@ -12,6 +12,7 @@
     "./host-context": "./src/host-context.ts",
     "./api-schema": "./src/api-schema.ts",
     "./api-contracts": "./src/api-contracts.ts",
+    "./archive": "./src/archive.ts",
     "./text-diff": "./src/text-diff.ts",
     "./workspace-permissions": "./src/workspace-permissions.ts",
     "./session": "./src/session/index.ts",

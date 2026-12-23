@@ -599,6 +599,7 @@ export const enUS: Record<string, string> = {
   'shell.pipeline': 'Pipeline topology',
   'shell.config': 'Configuration',
   'shell.share': 'Share',
+  'shell.importBiu': 'Import .biu',
   'shell.more': 'More',
   'shell.collapseChat': 'Close chat',
   'shell.searchPlaceholder': 'Search',

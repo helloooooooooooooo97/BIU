@@ -49,3 +49,8 @@ contextBridge.exposeInMainWorld('biuLocale', {
   getSystemLocale: () => ipcRenderer.invoke('biu:get-system-locale'),
   setLocale: (locale) => ipcRenderer.invoke('biu:set-locale', locale),
 })
+
+contextBridge.exposeInMainWorld('biuExport', {
+  available: true,
+  printToPdf: (opts) => ipcRenderer.invoke('biu:export:print-to-pdf', opts),
+})

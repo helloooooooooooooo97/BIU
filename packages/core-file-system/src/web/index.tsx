@@ -1,7 +1,8 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { createExternalStore } from '@biu/web-client/external-store'
-import { registerShellDataBridge, type ShellDatabaseUi, type ShellShareButtonProps } from '@biu/web-app-shell/data-bridge'
+import { registerShellDataBridge, type ShellBiuImportTriggerProps, type ShellDatabaseUi, type ShellShareButtonProps } from '@biu/web-app-shell/data-bridge'
+import { BiuImportTrigger } from './biu-import-trigger.tsx'
 import { ShareButton } from './share-popover.tsx'
 import { getPagePrefs, getWorkspaceProfile, hydratePagePrefs, resetWorkspaceProfileGet, subscribePageWidth } from './page-width.ts'
 import { overlayDataRoute } from './main-data-route.ts'
@@ -377,6 +378,7 @@ export function apply(ctx: Context) {
       loadTags,
       LayoutPrefsMenu: LayoutPrefsMenu as unknown as ComponentType<Record<string, unknown>>,
       ShareButton: ShareButton as unknown as ComponentType<ShellShareButtonProps>,
+      BiuImportTrigger: BiuImportTrigger as unknown as ComponentType<ShellBiuImportTriggerProps>,
       InspectorHomeCatalog: InspectorFileCatalog,
       getInspectorDbPath,
       isInspectorPaneAbandoned,

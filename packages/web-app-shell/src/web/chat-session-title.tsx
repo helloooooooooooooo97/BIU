@@ -11,6 +11,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   AdjustmentsHorizontalIcon,
   ArrowRightCircleIcon,
+  ArrowUpTrayIcon,
   ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
@@ -37,7 +38,7 @@ import {
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
-import { getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
+import { BiuImportTrigger, getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
 import {
   PinGlyph,
   PinOffGlyph,
@@ -702,6 +703,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   const [menuOpen, setMenuOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [naming, setNaming] = useState(false)
+  const importBiuRef = useRef<(() => void) | null>(null)
   const navPinnedIds = useNavPinnedAgentIds()
   const isNavPinned = Boolean(agentId && navPinnedIds.includes(agentId))
 
@@ -738,6 +740,21 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
 
   return (
     <div className="relative inline-flex items-center">
+      <BiuImportTrigger
+        hideTrigger
+        triggerRef={importBiuRef}
+        targetCollection="/agents"
+        testId="chat-more-import-biu-trigger"
+        onImported={(res) => {
+          if (res.collection === '/agents') {
+            void sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
+            void sessionView.load(res.recordId)
+          } else if (typeof window !== 'undefined') {
+            window.history.pushState(null, '', `/pages/${encodeURIComponent(res.recordId)}`)
+            window.dispatchEvent(new PopStateEvent('popstate'))
+          }
+        }}
+      />
       {agentId ? (
         <ShareButton
           hideTrigger
@@ -838,6 +855,14 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
                 >
                   <ShareIcon className="size-3.5" aria-hidden />
                   <span>{t('shell.share')}</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-import-biu"
+                  onSelect={() => importBiuRef.current?.()}
+                >
+                  <ArrowUpTrayIcon className="size-3.5" aria-hidden />
+                  <span>{t('shell.importBiu')}</span>
                 </DropdownMenu.Item>
               </>
             ) : null}

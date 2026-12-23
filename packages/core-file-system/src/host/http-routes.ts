@@ -15,6 +15,7 @@ import { registerDatabaseRecordRoutes } from './http-routes-records.ts'
 import { registerDatabaseShareAndAssetRoutes } from './http-routes-shares-assets.ts'
 import { databaseHttpFailure, type DatabaseHttpRouteContext } from './http-routes-shared.ts'
 import { registerDatabaseViewAndAccessRoutes } from './http-routes-views-access.ts'
+import { registerDatabaseExportImportRoutes } from './export-import/http-routes-export-import.ts'
 import { registerYjsWsGateway, revokeDocAccess } from './yjs-ws-gateway.ts'
 
 export { databaseHttpFailure, registerYjsWsGateway, revokeDocAccess }
@@ -71,6 +72,7 @@ export function registerDatabaseHttpRoutes(
   registerDatabaseRecordRoutes(routeCtx)
   registerDatabaseViewAndAccessRoutes(routeCtx)
   registerDatabaseShareAndAssetRoutes(routeCtx)
+  registerDatabaseExportImportRoutes(routeCtx)
   if (typeof (ctx.http as { ws?: unknown } | undefined)?.ws === 'function') {
     registerYjsWsGateway(routeCtx)
   }

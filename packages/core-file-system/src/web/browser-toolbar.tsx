@@ -58,6 +58,7 @@ const TableCollaboratorsButton = lazy(() =>
   import('./table-collaborators-button.tsx').then((m) => ({ default: m.TableCollaboratorsButton })),
 )
 const LazyShareButton = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.ShareButton })))
+const LazyBiuImportTrigger = lazy(() => import('./biu-import-trigger.tsx').then((m) => ({ default: m.BiuImportTrigger })))
 import type { ViewSettingsTab } from './view-settings-menu.tsx'
 
 const QUERY_NEST_IGNORE = `${HEADLESS_DISMISS_IGNORE}, .db-search-menu, .fsdb-cellselect-menu, .fsdb-query-drag-overlay, [data-fsdb-sort-overlay]`
@@ -174,6 +175,7 @@ export type BrowserListChromeProps = {
   canCreate: boolean
   canAskNewPlugin: boolean
   createRecord: () => Promise<void> | void
+  onOpenImportedRecord?: (collection: '/pages' | '/agents', recordId: string) => void
   isDataOverview: boolean
   createTypeOpen: boolean
   setCreateTypeOpen: (next: boolean | ((open: boolean) => boolean)) => void
@@ -304,6 +306,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     canCreate,
     canAskNewPlugin,
     createRecord,
+    onOpenImportedRecord,
     isDataOverview,
     createTypeOpen,
     setCreateTypeOpen,
@@ -933,6 +936,19 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   </span>
                 ) : null}
               </div>
+              {canCreate && normalizedCollection === PAGES_COLLECTION_PATH ? (
+                <Suspense fallback={null}>
+                  <LazyBiuImportTrigger
+                    targetCollection="/pages"
+                    variant="toolbar"
+                    testId="fsdb-pages-import-biu"
+                    onImported={(res) => {
+                      void refreshNow()
+                      onOpenImportedRecord?.(res.collection, res.recordId)
+                    }}
+                  />
+                </Suspense>
+              ) : null}
               {canCreate || canAskNewPlugin ? (
                 <div className="fsdb-create-group">
                   <button

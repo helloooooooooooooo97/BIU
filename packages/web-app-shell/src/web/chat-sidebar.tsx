@@ -62,6 +62,7 @@ import {
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
 import { requestModelSessionRename } from './chat-session-title.tsx'
+import { BiuImportTrigger } from './data-bridge.ts'
 import {
   AgentSectionActions,
   GroupFoldGlyph,
@@ -1374,12 +1375,28 @@ export const ChatSidebar = memo(function ChatSidebar({
                     ) : null}
                     <ChatCount count={count} />
                     {section.kind === 'project' ? (
-                      <AgentSectionActions
-                        agentPrefs={agentPrefs}
-                        onPatchPrefs={patchAgentPrefs}
-                        onResetPrefs={resetAgentPrefs}
-                        onCreateChat={() => createChat()}
-                      />
+                      <>
+                        <BiuImportTrigger
+                          targetCollection="/agents"
+                          variant="sidebar"
+                          testId="sidebar-import-biu"
+                          onImported={(res) => {
+                            if (res.collection === '/agents') {
+                              void sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
+                              void sessionView.load(res.recordId)
+                              navigate(sessionAppPath(res.recordId))
+                            } else {
+                              navigate(`/pages/${encodeURIComponent(res.recordId)}`)
+                            }
+                          }}
+                        />
+                        <AgentSectionActions
+                          agentPrefs={agentPrefs}
+                          onPatchPrefs={patchAgentPrefs}
+                          onResetPrefs={resetAgentPrefs}
+                          onCreateChat={() => createChat()}
+                        />
+                      </>
                     ) : null}
                   </div>
 
