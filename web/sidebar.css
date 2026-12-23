@@ -1150,7 +1150,7 @@ html.dark .fsdb-views {
   padding-left: 0;
 }
 
-/* 流水线节点拓扑层号：极淡小胶囊置于右侧引擎图标紧邻左侧，不挤占 240px 侧栏且保持右侧引擎列对齐 */
+/* 流水线节点拓扑层号：24×24 轨道紧邻右侧引擎图标，与上方 worktree 数量及收藏星标严格垂直居中对齐且字号一致 */
 .sidebar-pipeline-step-badge,
 button.sidebar-pipeline-step-badge {
   box-sizing: border-box;
@@ -1158,17 +1158,17 @@ button.sidebar-pipeline-step-badge {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 16px;
-  height: 16px;
+  min-width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  margin: 0 0 0 6px;
+  margin: 0;
   padding: 0 4px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
   color: var(--biu-color-text-subtle);
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--biu-font-size-2);
   font-weight: var(--biu-font-weight-medium);
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -1231,8 +1231,8 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
 }
 
 .sidebar-pipeline-step-zap {
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
 }
 

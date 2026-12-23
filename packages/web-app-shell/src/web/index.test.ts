@@ -237,7 +237,11 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   )
   assert.match(
     css,
-    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*height:\s*16px;[^}]*margin:\s*0 0 0 6px;[^}]*padding:\s*0 4px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*10px;[^}]*line-height:\s*1;/s,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;[^}]*padding:\s*0 4px;[^}]*border:\s*1px solid transparent;[^}]*border-radius:\s*6px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*var\(--biu-font-size-2\);[^}]*font-weight:\s*var\(--biu-font-weight-medium\);[^}]*line-height:\s*1;/s,
+  )
+  assert.match(
+    css,
+    /\.sidebar-pipeline-step-zap\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;/s,
   )
   const channelSidebarRowSrc = readFileSync(
     resolve(import.meta.dirname, '../../../core-channels/src/web/channel-sidebar-row.tsx'),
