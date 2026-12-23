@@ -4,7 +4,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
 import { assertSqliteAllowed } from './sqlite-open.ts'
-import { closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
+import { checkpointTruncatePooledSqlite, closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
 import {
   WORKSPACES_DIR_NAME,
   safeWorkspaceDirName,
@@ -12,79 +12,171 @@ import {
 
 export { WORKSPACES_DIR_NAME, safeWorkspaceDirName }
 
-const DEFAULT_MAX_WORKSPACE_SHARDS = 512
+export const DEFAULT_MAX_WORKSPACE_SHARDS_DESKTOP = 32
+export const DEFAULT_MAX_WORKSPACE_SHARDS_CLOUD = 128
+export const DEFAULT_WORKSPACE_SHARD_IDLE_TTL_MS = 10 * 60 * 1000
 
-/**
- * Maximum number of active workspace handles kept in a bounded LRU cache.
- */
-export function maxOpenWorkspaceShards(): number {
-  const raw = Number(process.env.BIU_SQLITE_POOL_MAX)
-  return Number.isInteger(raw) && raw >= 4 ? Math.min(raw, 4096) : DEFAULT_MAX_WORKSPACE_SHARDS
+function isCloudShardMode(): boolean {
+  const mode = String(process.env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  return process.env.BIU_ONLINE === '1' || mode === 'cloud' || mode === 'saas'
 }
 
 /**
- * Bounded LRU cache for per-workspace SQLite shard handles/drivers.
+ * Maximum number of active workspace handles kept in a bounded LRU cache.
+ * Defaults to 32 on desktop and 128 in cloud mode; overridable via `BIU_SQLITE_POOL_MAX`.
+ */
+export function maxOpenWorkspaceShards(): number {
+  const raw = Number(process.env.BIU_SQLITE_POOL_MAX)
+  if (Number.isInteger(raw) && raw >= 4) return Math.min(raw, 4096)
+  return isCloudShardMode() ? DEFAULT_MAX_WORKSPACE_SHARDS_CLOUD : DEFAULT_MAX_WORKSPACE_SHARDS_DESKTOP
+}
+
+/**
+ * Idle TTL for open workspace shard handles before `PRAGMA wal_checkpoint(TRUNCATE)` + close.
+ * Defaults to 10 minutes; set `BIU_SQLITE_SHARD_IDLE_TTL_MS=0` to disable idle TTL eviction.
+ */
+export function workspaceShardIdleTtlMs(): number {
+  const raw = process.env.BIU_SQLITE_SHARD_IDLE_TTL_MS
+  if (raw === undefined || raw === '') return DEFAULT_WORKSPACE_SHARD_IDLE_TTL_MS
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_WORKSPACE_SHARD_IDLE_TTL_MS
+}
+
+export interface WorkspaceShardLruOptions {
+  idleTtlMs?: number
+  sweepIntervalMs?: number
+  checkpointOnEvict?: boolean
+}
+
+function tryCheckpointTruncateBeforeEvict(key: string, value: unknown): void {
+  if (checkpointTruncatePooledSqlite(key)) return
+  if (value && typeof value === 'object') {
+    const maybeDb = value as { exec?: unknown; isTransaction?: unknown }
+    if (typeof maybeDb.exec === 'function' && !maybeDb.isTransaction) {
+      try {
+        ;(maybeDb.exec as (sql: string) => void)('PRAGMA wal_checkpoint(TRUNCATE)')
+      } catch {
+        /* ignore checkpoint errors on closing/non-WAL handles */
+      }
+    }
+  }
+}
+
+/**
+ * Bounded LRU cache with idle TTL eviction for per-workspace SQLite shard handles/drivers.
  */
 export class WorkspaceShardLruCache<T> {
-  private map = new Map<string, T>()
+  private map = new Map<string, { value: T; lastUsedAt: number }>()
+  private idleTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly onEvict?: (value: T, key: string) => void,
     private readonly maxSizeProvider: () => number = maxOpenWorkspaceShards,
+    private readonly options?: WorkspaceShardLruOptions,
   ) {}
 
   get size(): number {
     return this.map.size
   }
 
-  get(key: string): T | undefined {
-    const hit = this.map.get(key)
-    if (hit === undefined) return undefined
-    this.map.delete(key)
-    this.map.set(key, hit)
-    return hit
+  private resolveIdleTtlMs(): number {
+    return this.options?.idleTtlMs ?? workspaceShardIdleTtlMs()
   }
 
-  getOrCreate(key: string, factory: () => T): T {
-    const hit = this.get(key)
+  private ensureIdleTimer(): void {
+    if (this.idleTimer != null || this.map.size === 0) return
+    const ttlMs = this.resolveIdleTtlMs()
+    if (ttlMs <= 0) return
+    const sweepMs = this.options?.sweepIntervalMs ?? Math.min(60_000, Math.max(1_000, Math.floor(ttlMs / 4)))
+    this.idleTimer = setInterval(() => {
+      this.evictIdle()
+    }, sweepMs)
+    this.idleTimer.unref?.()
+  }
+
+  private stopIdleTimerIfEmpty(): void {
+    if (this.map.size > 0 || this.idleTimer == null) return
+    clearInterval(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private runEvict(value: T, key: string): void {
+    if (this.options?.checkpointOnEvict !== false) {
+      tryCheckpointTruncateBeforeEvict(key, value)
+    }
+    try {
+      this.onEvict?.(value, key)
+    } catch {
+      /* ignore eviction close error */
+    }
+  }
+
+  get(key: string, now = Date.now()): T | undefined {
+    const hit = this.map.get(key)
+    if (hit === undefined) return undefined
+    hit.lastUsedAt = now
+    this.map.delete(key)
+    this.map.set(key, hit)
+    return hit.value
+  }
+
+  getOrCreate(key: string, factory: () => T, now = Date.now()): T {
+    const hit = this.get(key, now)
     if (hit !== undefined) return hit
     const max = Math.max(1, this.maxSizeProvider())
     while (this.map.size >= max) {
       const oldestKey = this.map.keys().next().value
       if (oldestKey === undefined) break
-      const oldestVal = this.map.get(oldestKey)!
+      const oldest = this.map.get(oldestKey)!
       this.map.delete(oldestKey)
-      try {
-        this.onEvict?.(oldestVal, oldestKey)
-      } catch {
-        /* ignore eviction close error */
-      }
+      this.runEvict(oldest.value, oldestKey)
     }
     const created = factory()
-    this.map.set(key, created)
+    this.map.set(key, { value: created, lastUsedAt: now })
+    this.ensureIdleTimer()
     return created
+  }
+
+  /**
+   * Evicts all workspace shard entries idle for at least `idleTtlMs`, running
+   * `PRAGMA wal_checkpoint(TRUNCATE)` and `onEvict` (close) on each.
+   */
+  evictIdle(now = Date.now()): number {
+    const ttlMs = this.resolveIdleTtlMs()
+    if (ttlMs <= 0 || this.map.size === 0) return 0
+    let evicted = 0
+    for (const [key, entry] of [...this.map.entries()]) {
+      if (now - entry.lastUsedAt < ttlMs) break
+      this.map.delete(key)
+      this.runEvict(entry.value, key)
+      evicted += 1
+    }
+    this.stopIdleTimerIfEmpty()
+    return evicted
   }
 
   delete(key: string): boolean {
     const hit = this.map.get(key)
     if (hit === undefined) return false
     this.map.delete(key)
-    try {
-      this.onEvict?.(hit, key)
-    } catch {
-      /* ignore */
-    }
+    this.runEvict(hit.value, key)
+    this.stopIdleTimerIfEmpty()
     return true
   }
 
   clear(): void {
-    for (const [key, value] of [...this.map.entries()]) {
+    for (const [key, entry] of [...this.map.entries()]) {
       this.map.delete(key)
-      try {
-        this.onEvict?.(value, key)
-      } catch {
-        /* ignore */
-      }
+      this.runEvict(entry.value, key)
+    }
+    this.stopIdleTimerIfEmpty()
+  }
+
+  dispose(): void {
+    this.clear()
+    if (this.idleTimer != null) {
+      clearInterval(this.idleTimer)
+      this.idleTimer = null
     }
   }
 }

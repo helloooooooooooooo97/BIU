@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
@@ -33,6 +34,15 @@ import {
   type SessionLastTurnEnd,
   type SqlSessionSummaryRow as SessionRow,
 } from '../session-summary.ts'
+import {
+  SESSION_WINDOW_STATE,
+  SESSION_WORKSPACE_ID,
+  WINDOW_MAX_EVENTS,
+  isTruncatedToolDetail,
+  type SessionMeta,
+  type SessionTailResult,
+  type SessionWindowState,
+} from '../service/record-helpers.ts'
 /**
  * 原地修改历史事件（例如工具流式 `partial: true` 最终写回）但未改变事件总数/末条 seq 时，
  * 可在 record 上标记待重写的 seq 集合，由 `AsyncSqlSessionStore.save()` 精准 upsert 后清除。
@@ -57,6 +67,8 @@ function cloneSessionSummary(summary: SessionSummary): SessionSummary {
 type RecordWithDirtySeqs = SessionRecord & {
   [SESSION_DIRTY_SEQS]?: Set<number>
   [SESSION_FORCE_REPLACE]?: boolean
+  [SESSION_WORKSPACE_ID]?: string
+  [SESSION_WINDOW_STATE]?: SessionWindowState
 }
 
 type EventsWithForceReplace = SessionEvent[] & {
@@ -69,6 +81,34 @@ const SUMMARY_SELECT_COLS =
 const EVENTS_TABLE_COLUMNS = ['agent_id', 'seq', 'ts', 'type', 'event_json'] as const
 const MAX_SINGLE_CHUNK_EVENT_ROWS = Math.max(1, Math.floor(BATCH_INSERT_MAX_PARAMS / EVENTS_TABLE_COLUMNS.length))
 const MAX_PERSISTED_STATE_ENTRIES = 4096
+const DEFAULT_AGENTS_STATS_THROTTLE_MS = 2_000
+const DEFAULT_PROMPT_BLOB_MIN_BYTES = 1024
+const MAX_PROMPT_BLOB_CACHE_ENTRIES = 256
+const MAX_KNOWN_BLOBS_PER_DRIVER = 1024
+const MAX_REVIEWED_CURSOR_SCOPES = 256
+
+function agentsStatsThrottleMs(): number {
+  const raw = process.env.BIU_AGENTS_STATS_THROTTLE_MS
+  if (raw === undefined || raw === '') return DEFAULT_AGENTS_STATS_THROTTLE_MS
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_AGENTS_STATS_THROTTLE_MS
+}
+
+function isPromptBlobDedupEnabled(): boolean {
+  return process.env.BIU_PROMPT_BLOB_DEDUP !== '0'
+}
+
+function promptBlobMinBytes(): number {
+  const raw = process.env.BIU_PROMPT_BLOB_MIN_BYTES
+  if (raw === undefined || raw === '') return DEFAULT_PROMPT_BLOB_MIN_BYTES
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_PROMPT_BLOB_MIN_BYTES
+}
+
+function isMissingPromptBlobsTableError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message ?? err ?? '')
+  return /prompt_blobs/i.test(msg) && /no such table|does not exist|unknown table/i.test(msg)
+}
 
 type EventRowTuple = [string, number, number, string, string]
 
@@ -78,7 +118,14 @@ interface PersistedSessionState {
   mascotJson: string | null
   configJson: string | null
   title: string
+  /** Actual event row count stored in the `events` table. */
   eventCount: number
+  /** Latest stats written to the `agents` metadata row (may lag when statsDirty=true). */
+  agentsEventCount: number
+  agentsUpdatedAt: number
+  agentsLastMessageAt: number
+  lastStatsWriteAt: number
+  statsDirty: boolean
   createdAt: number
   updatedAt: number
   lastMessageAt: number
@@ -101,7 +148,13 @@ export class AsyncSqlSessionStore implements SessionStore {
     string,
     { eventCount: number; updatedAt: number; value: SessionLastTurnEnd | null }
   >()
-  private reviewedCursorMemo = new Map<string, number>()
+  /** Write-through cache for `agent_read_cursors`: Map<`${wsId}:${accountId}`, Map<agentId, reviewedAt>>. */
+  private reviewedCursorCache = new Map<string, Map<string, number>>()
+  private reviewedCursorHydratedScopes = new Set<string>()
+  /** Per-driver availability and known-hash set for `prompt_blobs` content-addressed dedup. */
+  private promptBlobsAvailable = new WeakMap<SqlDriverPort, boolean>()
+  private knownPromptBlobs = new WeakMap<SqlDriverPort, Set<string>>()
+  private promptBlobContentCache = new Map<string, string>()
   /**
    * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, agentId)` for
    * local single-writer SQLite drivers. Avoids redundant `SELECT ... FROM agents` and
@@ -194,25 +247,61 @@ export class AsyncSqlSessionStore implements SessionStore {
     return String(raw ?? '').trim() || 'local'
   }
 
-  private reviewedCursorKey(wsId: string, accountId: string, agentId: string): string {
-    return `${wsId}\0${accountId}\0${agentId}`
+  private reviewedCursorScopeKey(wsId: string, accountId: string): string {
+    return `${wsId}:${accountId}`
+  }
+
+  private getOrCreateReviewedScopeMap(scopeKey: string): Map<string, number> {
+    let map = this.reviewedCursorCache.get(scopeKey)
+    if (!map) {
+      if (this.reviewedCursorCache.size >= MAX_REVIEWED_CURSOR_SCOPES) {
+        const oldest = this.reviewedCursorCache.keys().next().value
+        if (oldest !== undefined) {
+          this.reviewedCursorCache.delete(oldest)
+          this.reviewedCursorHydratedScopes.delete(oldest)
+        }
+      }
+      map = new Map<string, number>()
+      this.reviewedCursorCache.set(scopeKey, map)
+    }
+    return map
   }
 
   private rememberReviewedCursor(wsId: string, accountId: string, agentId: string, reviewedAt: number): void {
     if (!agentId || !Number.isFinite(reviewedAt) || reviewedAt <= 0) return
-    if (this.reviewedCursorMemo.size > 8192) {
-      this.reviewedCursorMemo.clear()
-    }
-    const key = this.reviewedCursorKey(wsId, accountId, agentId)
-    const prev = this.reviewedCursorMemo.get(key) ?? 0
-    this.reviewedCursorMemo.set(key, Math.max(prev, reviewedAt))
+    const scopeKey = this.reviewedCursorScopeKey(wsId, accountId)
+    const map = this.getOrCreateReviewedScopeMap(scopeKey)
+    const prev = map.get(agentId) ?? 0
+    map.set(agentId, Math.max(prev, reviewedAt))
   }
 
   private forgetReviewedCursorsForAgent(wsId: string, agentId: string): void {
-    const suffix = `\0${agentId}`
-    for (const key of [...this.reviewedCursorMemo.keys()]) {
-      if ((key.startsWith(`${wsId}\0`) || key.startsWith('\0')) && key.endsWith(suffix)) {
-        this.reviewedCursorMemo.delete(key)
+    const wsPrefix = `${wsId}:`
+    for (const [scopeKey, map] of this.reviewedCursorCache.entries()) {
+      if (scopeKey.startsWith(wsPrefix) || scopeKey.startsWith(':')) {
+        map.delete(agentId)
+      }
+    }
+  }
+
+  /** Invalidates write-through `agent_read_cursors` cache for a scope, workspace, or globally. */
+  invalidateReviewedCursors(wsId?: string, accountId?: string): void {
+    if (wsId === undefined && accountId === undefined) {
+      this.reviewedCursorCache.clear()
+      this.reviewedCursorHydratedScopes.clear()
+      return
+    }
+    if (wsId !== undefined && accountId !== undefined) {
+      const scopeKey = this.reviewedCursorScopeKey(wsId, accountId)
+      this.reviewedCursorCache.delete(scopeKey)
+      this.reviewedCursorHydratedScopes.delete(scopeKey)
+      return
+    }
+    const prefix = `${wsId ?? ''}:`
+    for (const scopeKey of [...this.reviewedCursorCache.keys()]) {
+      if (scopeKey.startsWith(prefix)) {
+        this.reviewedCursorCache.delete(scopeKey)
+        this.reviewedCursorHydratedScopes.delete(scopeKey)
       }
     }
   }
@@ -223,7 +312,8 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const accountId = this.resolveAccountId(explicitAccountId)
-    const hit = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
+    const scopeKey = this.reviewedCursorScopeKey(wsId, accountId)
+    const hit = this.reviewedCursorCache.get(scopeKey)?.get(id)
     return typeof hit === 'number' && Number.isFinite(hit) && hit > 0 ? hit : undefined
   }
 
@@ -244,7 +334,54 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const accountId = this.resolveAccountId(explicitAccountId)
+    const scopeKey = this.reviewedCursorScopeKey(wsId, accountId)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+
+    // Fast path for single-writer local SQLite: warm the entire (wsId:accountId) cursor map once,
+    // then serve all subsequent hydrateReviewedAts calls directly from memory with 0 SQL queries.
+    if (!wsDriver.isDistributed) {
+      if (this.reviewedCursorHydratedScopes.has(scopeKey)) {
+        const cachedScope = this.reviewedCursorCache.get(scopeKey)
+        if (cachedScope) {
+          for (const id of uniqueIds) {
+            const ts = cachedScope.get(id)
+            if (typeof ts === 'number' && ts > 0) out.set(id, ts)
+          }
+        }
+        return out
+      }
+      try {
+        const p = createSqlParams(wsDriver.dialect)
+        const rows = await queryNativeOrFallback<{ agent_id: string; reviewed_at: number | string }>(
+          wsDriver,
+          `SELECT agent_id, reviewed_at FROM agent_read_cursors WHERE account_id = ${p.add(accountId)}`,
+          p.params,
+        )
+        const scopeMap = this.getOrCreateReviewedScopeMap(scopeKey)
+        for (const row of rows) {
+          const id = String(row.agent_id ?? '').trim()
+          const ts = Number(row.reviewed_at)
+          if (!id || !Number.isFinite(ts) || ts <= 0) continue
+          scopeMap.set(id, Math.max(scopeMap.get(id) ?? 0, ts))
+        }
+        this.reviewedCursorHydratedScopes.add(scopeKey)
+        for (const id of uniqueIds) {
+          const ts = scopeMap.get(id)
+          if (typeof ts === 'number' && ts > 0) out.set(id, ts)
+        }
+        return out
+      } catch {
+        const cachedScope = this.reviewedCursorCache.get(scopeKey)
+        if (cachedScope) {
+          for (const id of uniqueIds) {
+            const ts = cachedScope.get(id)
+            if (typeof ts === 'number' && ts > 0) out.set(id, ts)
+          }
+        }
+        return out
+      }
+    }
+
     const CHUNK = sqlBatchChunkSize(wsDriver, { pg: 500, sqlite: 200 })
     try {
       for (let offset = 0; offset < uniqueIds.length; offset += CHUNK) {
@@ -265,20 +402,24 @@ export class AsyncSqlSessionStore implements SessionStore {
           if (!id || !Number.isFinite(ts) || ts <= 0) continue
           seen.add(id)
           this.rememberReviewedCursor(wsId, accountId, id, ts)
-          out.set(id, this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id)) ?? ts)
+          const effective = this.reviewedCursorCache.get(scopeKey)?.get(id) ?? ts
+          out.set(id, effective)
         }
         for (const id of chunkIds) {
           if (!seen.has(id)) {
-            const cached = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
+            const cached = this.reviewedCursorCache.get(scopeKey)?.get(id)
             if (typeof cached === 'number' && cached > 0) out.set(id, cached)
           }
         }
       }
     } catch {
       // Minimal/legacy SQLite fixtures without agent_read_cursors fall back cleanly to memory cache
-      for (const id of uniqueIds) {
-        const cached = this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id))
-        if (typeof cached === 'number' && cached > 0) out.set(id, cached)
+      const cachedScope = this.reviewedCursorCache.get(scopeKey)
+      if (cachedScope) {
+        for (const id of uniqueIds) {
+          const cached = cachedScope.get(id)
+          if (typeof cached === 'number' && cached > 0) out.set(id, cached)
+        }
       }
     }
     return out
@@ -292,7 +433,14 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const accountId = this.resolveAccountId(explicitAccountId)
+    const scopeKey = this.reviewedCursorScopeKey(wsId, accountId)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+
+    const cachedPrev = this.reviewedCursorCache.get(scopeKey)?.get(id) ?? 0
+    if (!wsDriver.isDistributed && cachedPrev >= ts) {
+      return cachedPrev
+    }
+
     const p = createSqlParams(wsDriver.dialect)
     const acctPh = p.add(accountId)
     const agPh = p.add(id)
@@ -309,16 +457,22 @@ export class AsyncSqlSessionStore implements SessionStore {
          updated_at = ${maxUpdatedSql}`,
       p.params,
     )
-    const readP = createSqlParams(wsDriver.dialect)
-    const row = await queryOneNativeOrFallback<{ reviewed_at: number | string }>(
-      wsDriver,
-      `SELECT reviewed_at FROM agent_read_cursors WHERE account_id = ${readP.add(accountId)} AND agent_id = ${readP.add(id)}`,
-      readP.params,
-    )
-    const stored = Number(row?.reviewed_at)
-    const effective = Number.isFinite(stored) && stored > 0 ? Math.max(stored, ts) : ts
+
+    let effective = Math.max(cachedPrev, ts)
+    if (wsDriver.isDistributed || !this.reviewedCursorHydratedScopes.has(scopeKey)) {
+      const readP = createSqlParams(wsDriver.dialect)
+      const row = await queryOneNativeOrFallback<{ reviewed_at: number | string }>(
+        wsDriver,
+        `SELECT reviewed_at FROM agent_read_cursors WHERE account_id = ${readP.add(accountId)} AND agent_id = ${readP.add(id)}`,
+        readP.params,
+      )
+      const stored = Number(row?.reviewed_at)
+      if (Number.isFinite(stored) && stored > 0) {
+        effective = Math.max(effective, stored)
+      }
+    }
     this.rememberReviewedCursor(wsId, accountId, id, effective)
-    return this.reviewedCursorMemo.get(this.reviewedCursorKey(wsId, accountId, id)) ?? effective
+    return this.reviewedCursorCache.get(scopeKey)?.get(id) ?? effective
   }
 
   private rememberSummary(wsId: string, summary: SessionSummary) {
@@ -577,10 +731,252 @@ export class AsyncSqlSessionStore implements SessionStore {
     return claimed?.ok !== 1
   }
 
+  private rememberPromptBlobContent(sha256: string, content: string): void {
+    if (this.promptBlobContentCache.has(sha256)) {
+      this.promptBlobContentCache.delete(sha256)
+    } else if (this.promptBlobContentCache.size >= MAX_PROMPT_BLOB_CACHE_ENTRIES) {
+      const oldest = this.promptBlobContentCache.keys().next().value
+      if (oldest !== undefined) this.promptBlobContentCache.delete(oldest)
+    }
+    this.promptBlobContentCache.set(sha256, content)
+  }
+
+  private getKnownPromptBlobs(driver: SqlDriverPort): Set<string> {
+    let set = this.knownPromptBlobs.get(driver)
+    if (!set) {
+      set = new Set<string>()
+      this.knownPromptBlobs.set(driver, set)
+    }
+    return set
+  }
+
+  private encodeEventForStorage(
+    ev: SessionEvent,
+    evDriver: SqlDriverPort,
+    pendingBlobs: Map<string, string>,
+  ): string {
+    if (
+      ev.type === 'system/prompt' &&
+      isPromptBlobDedupEnabled() &&
+      this.promptBlobsAvailable.get(evDriver) !== false &&
+      typeof ev.text === 'string' &&
+      ev.text.length >= promptBlobMinBytes()
+    ) {
+      const sha256 = createHash('sha256').update(ev.text).digest('hex')
+      pendingBlobs.set(sha256, ev.text)
+      return JSON.stringify({ ...ev, text: '', promptBlobSha256: sha256 })
+    }
+    return JSON.stringify(ev)
+  }
+
+  private async persistPendingPromptBlobs(
+    exec: PortableSqlExecutor,
+    evDriver: SqlDriverPort,
+    pendingBlobs: Map<string, string>,
+  ): Promise<boolean> {
+    if (pendingBlobs.size === 0) return true
+    if (this.promptBlobsAvailable.get(evDriver) === false) return false
+    const known = this.getKnownPromptBlobs(evDriver)
+    const missing: Array<[string, string]> = []
+    for (const [sha, content] of pendingBlobs.entries()) {
+      this.rememberPromptBlobContent(sha, content)
+      if (!known.has(sha)) missing.push([sha, content])
+    }
+    if (missing.length === 0) return true
+    try {
+      for (const [sha, content] of missing) {
+        const p = createSqlParams(exec.dialect)
+        await executeNativeOrFallback(
+          exec,
+          `INSERT INTO prompt_blobs (sha256, content) VALUES (${p.add(sha)}, ${p.add(content)}) ON CONFLICT(sha256) DO NOTHING`,
+          p.params,
+        )
+        if (known.size >= MAX_KNOWN_BLOBS_PER_DRIVER) {
+          known.clear()
+        }
+        known.add(sha)
+      }
+      this.promptBlobsAvailable.set(evDriver, true)
+      return true
+    } catch (err) {
+      if (isMissingPromptBlobsTableError(err)) {
+        this.promptBlobsAvailable.set(evDriver, false)
+        return false
+      }
+      throw err
+    }
+  }
+
+  private async hydratePromptBlobs(evDriver: SqlDriverPort, events: SessionEvent[]): Promise<void> {
+    const refs: Array<{ event: SessionEvent & { text: string; promptBlobSha256?: string }; sha: string }> = []
+    const missingHashes = new Set<string>()
+    for (const ev of events) {
+      if (ev.type !== 'system/prompt') continue
+      const carrier = ev as SessionEvent & { text: string; promptBlobSha256?: unknown }
+      if (typeof carrier.promptBlobSha256 !== 'string' || !carrier.promptBlobSha256) continue
+      const sha = carrier.promptBlobSha256
+      if (carrier.text) {
+        delete carrier.promptBlobSha256
+        continue
+      }
+      const cached = this.promptBlobContentCache.get(sha)
+      if (cached !== undefined) {
+        carrier.text = cached
+        delete carrier.promptBlobSha256
+        continue
+      }
+      refs.push({ event: carrier as SessionEvent & { text: string; promptBlobSha256?: string }, sha })
+      missingHashes.add(sha)
+    }
+    if (refs.length === 0) return
+    const hashes = [...missingHashes]
+    const fetched = new Map<string, string>()
+    const CHUNK = sqlBatchChunkSize(evDriver, { pg: 500, sqlite: 200 })
+    try {
+      for (let offset = 0; offset < hashes.length; offset += CHUNK) {
+        const slice = hashes.slice(offset, offset + CHUNK)
+        const p = createSqlParams(evDriver.dialect)
+        const rows = await queryNativeOrFallback<{ sha256: string; content: string }>(
+          evDriver,
+          `SELECT sha256, content FROM prompt_blobs WHERE sha256 ${p.inList(slice, 'text')}`,
+          p.params,
+        )
+        for (const row of rows) {
+          if (typeof row.sha256 === 'string' && typeof row.content === 'string') {
+            fetched.set(row.sha256, row.content)
+            this.rememberPromptBlobContent(row.sha256, row.content)
+          }
+        }
+      }
+    } catch (err) {
+      if (!isMissingPromptBlobsTableError(err)) throw err
+    }
+    for (const { event, sha } of refs) {
+      const content = fetched.get(sha)
+      if (content !== undefined) {
+        event.text = content
+        delete event.promptBlobSha256
+      }
+    }
+  }
+
+  private overlayPendingStatsOnRow<
+    T extends { id: string; event_count: number; updated_at?: number | null; last_message_at?: number | null },
+  >(wsId: string, row: T): T {
+    const cached = this.persistedState.get(this.memoKey(wsId, row.id))
+    if (!cached?.statsDirty) return row
+    return {
+      ...row,
+      event_count: Math.max(Number(row.event_count) || 0, cached.eventCount),
+      ...(row.updated_at !== undefined
+        ? { updated_at: Math.max(Number(row.updated_at ?? 0) || 0, cached.updatedAt) }
+        : {}),
+      ...(row.last_message_at !== undefined
+        ? { last_message_at: Math.max(Number(row.last_message_at ?? 0) || 0, cached.lastMessageAt) }
+        : {}),
+    }
+  }
+
+  private rowToSessionMeta(row: SessionRow, wsId = ''): SessionMeta {
+    const effective = this.overlayPendingStatsOnRow(wsId, row)
+    const project = parseProject(effective.project_json)
+    const mascot = parseMascot(effective.mascot_json)
+    const config = parseConfig(effective.config_json)
+    const lastMessageAt = Number(effective.last_message_at) || 0
+    return {
+      id: effective.id,
+      version: Number(effective.version),
+      eventCount: Number(effective.event_count) || 0,
+      updatedAt: Number(effective.updated_at) || 0,
+      ...(lastMessageAt > 0 ? { lastMessageAt } : {}),
+      ...(effective.title ? { title: effective.title } : {}),
+      ...(project ? { project } : {}),
+      ...(mascot ? { mascot } : {}),
+      ...(config ? { config } : {}),
+    }
+  }
+
+  /** Lightweight metadata-only read from `agents` table (zero `events` queries). */
+  async loadMeta(id: string): Promise<SessionMeta | undefined> {
+    const filter = this.resolveFilter()
+    const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
+    const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    const p1 = createSqlParams(wsDriver.dialect)
+    let row = await queryOneNativeOrFallback<SessionRow>(
+      wsDriver,
+      `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p1.add(id)}`,
+      p1.params,
+    )
+    if (!row && this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
+      const p2 = createSqlParams(this.rootDriver.dialect)
+      row = await queryOneNativeOrFallback<SessionRow>(
+        this.rootDriver,
+        `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p2.add(id)}`,
+        p2.params,
+      )
+    }
+    if (!row) return undefined
+    if (Number(row.version) !== SESSION_FORMAT_VERSION) {
+      throw new Error(`unsupported session version ${row.version}`)
+    }
+    return this.rowToSessionMeta(row, wsId)
+  }
+
+  /** Tail-only event read using `(agent_id, seq DESC)` index with `LIMIT`, hydrating `prompt_blobs`. */
+  async loadTail(id: string, limit = WINDOW_MAX_EVENTS): Promise<SessionTailResult | undefined> {
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || WINDOW_MAX_EVENTS)))
+    const filter = this.resolveFilter()
+    const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
+    const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    let evDriver = this.eventsDriverForWorkspace(wsId, false)
+    const p1 = createSqlParams(wsDriver.dialect)
+    let row = await queryOneNativeOrFallback<SessionRow>(
+      wsDriver,
+      `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p1.add(id)}`,
+      p1.params,
+    )
+    if (!row && this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
+      const p2 = createSqlParams(this.rootDriver.dialect)
+      row = await queryOneNativeOrFallback<SessionRow>(
+        this.rootDriver,
+        `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p2.add(id)}`,
+        p2.params,
+      )
+      if (row) {
+        evDriver = this.eventsDriverForWorkspace('', false)
+      }
+    }
+    if (!row) return undefined
+    if (Number(row.version) !== SESSION_FORMAT_VERSION) {
+      throw new Error(`unsupported session version ${row.version}`)
+    }
+    const pEv = createSqlParams(evDriver.dialect)
+    const eventRows = await queryNativeOrFallback<{ event_json: string }>(
+      evDriver,
+      `SELECT event_json FROM events WHERE agent_id = ${pEv.add(id)} ORDER BY seq DESC LIMIT ${pEv.add(safeLimit + 1)}`,
+      pEv.params,
+    )
+    const hasMore = eventRows.length > safeLimit
+    const sliced = hasMore ? eventRows.slice(0, safeLimit) : eventRows
+    sliced.reverse()
+    const events = sliced.map((item) => JSON.parse(item.event_json) as SessionEvent)
+    await this.hydratePromptBlobs(evDriver, events)
+    const latestSeq = events.length > 0 ? events[events.length - 1]!.seq : -1
+    const meta = this.rowToSessionMeta(row, wsId)
+    const totalEvents = Math.max(meta.eventCount, events.length)
+    return {
+      meta,
+      events,
+      totalEvents,
+      latestSeq,
+      hasMore,
+    }
+  }
+
   async loadEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
-    const evDriver = this.eventsDriverForWorkspace(wsId, false)
+    let evDriver = this.eventsDriverForWorkspace(wsId, false)
     const p1 = createSqlParams(evDriver.dialect)
     let row = await queryOneNativeOrFallback<{ event_json?: string }>(
       evDriver,
@@ -595,10 +991,13 @@ export class AsyncSqlSessionStore implements SessionStore {
         `SELECT event_json FROM events WHERE agent_id = ${p2.add(id)} AND seq = ${p2.add(seq)} LIMIT 1`,
         p2.params,
       )
+      if (row?.event_json) evDriver = baseEv
     }
     if (!row?.event_json) return undefined
     try {
-      return JSON.parse(row.event_json) as SessionEvent
+      const ev = JSON.parse(row.event_json) as SessionEvent
+      await this.hydratePromptBlobs(evDriver, [ev])
+      return ev
     } catch {
       return undefined
     }
@@ -653,6 +1052,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       pEv.params,
     )
     const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
+    await this.hydratePromptBlobs(evDriver, events)
     let latestSeq = afterSeq
     if (events.length > 0) {
       latestSeq = events[events.length - 1]!.seq
@@ -668,6 +1068,10 @@ export class AsyncSqlSessionStore implements SessionStore {
     const project = parseProject(row.project_json)
     const mascot = parseMascot(row.mascot_json)
     const config = parseConfig(row.config_json)
+    const pendingState = this.persistedState.get(this.memoKey(wsId, row.id))
+    const totalEvents = pendingState?.statsDirty
+      ? Math.max(Number(row.event_count) || 0, pendingState.eventCount)
+      : Number(row.event_count) || 0
     return {
       meta: {
         id: row.id,
@@ -677,7 +1081,7 @@ export class AsyncSqlSessionStore implements SessionStore {
         ...(config ? { config } : {}),
       },
       events,
-      totalEvents: Number(row.event_count) || 0,
+      totalEvents,
       latestSeq,
     }
   }
@@ -717,6 +1121,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       pEv.params,
     )
     const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
+    await this.hydratePromptBlobs(evDriver, events)
     const project = parseProject(row.project_json)
     const mascot = parseMascot(row.mascot_json)
     const config = parseConfig(row.config_json)
@@ -729,6 +1134,8 @@ export class AsyncSqlSessionStore implements SessionStore {
       const lastEvent = events.at(-1)
       const lastEventJson = eventRows.at(-1)?.event_json ?? null
       const parsedCreatedAt = Number(config?.createdAt)
+      const rowUpdatedAt = Number(row.updated_at) || 0
+      const rowLastMsgAt = Number(row.last_message_at) || 0
       this.rememberPersistedState(wsId, row.id, {
         version: Number(row.version),
         projectJson: row.project_json ?? null,
@@ -736,9 +1143,14 @@ export class AsyncSqlSessionStore implements SessionStore {
         configJson: row.config_json ?? null,
         title: row.title ?? '',
         eventCount: events.length,
+        agentsEventCount: Number(row.event_count) || events.length,
+        agentsUpdatedAt: rowUpdatedAt,
+        agentsLastMessageAt: rowLastMsgAt,
+        lastStatsWriteAt: Date.now(),
+        statsDirty: false,
         createdAt: Number.isFinite(parsedCreatedAt) && parsedCreatedAt > 0 ? parsedCreatedAt : 0,
-        updatedAt: Number(row.updated_at) || 0,
-        lastMessageAt: Number(row.last_message_at) || 0,
+        updatedAt: rowUpdatedAt,
+        lastMessageAt: rowLastMsgAt,
         firstEventAt: Number(row.first_event_at) || 0,
         lastSeq: lastEvent ? lastEvent.seq : null,
         lastEventJson: lastEvent ? lastEventJson : null,
@@ -799,14 +1211,18 @@ export class AsyncSqlSessionStore implements SessionStore {
           pe.params,
         )
         const eventsBySession = new Map<string, SessionEvent[]>()
+        const allParsedEvents: SessionEvent[] = []
         for (const item of eventRows) {
           let list = eventsBySession.get(item.agent_id)
           if (!list) {
             list = []
             eventsBySession.set(item.agent_id, list)
           }
-          list.push(JSON.parse(item.event_json) as SessionEvent)
+          const parsed = JSON.parse(item.event_json) as SessionEvent
+          list.push(parsed)
+          allParsedEvents.push(parsed)
         }
+        await this.hydratePromptBlobs(targetEv, allParsedEvents)
         for (const row of agentRows) {
           const project = parseProject(row.project_json)
           const mascot = parseMascot(row.mascot_json)
@@ -885,22 +1301,28 @@ export class AsyncSqlSessionStore implements SessionStore {
     if (record.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${record.version}`)
     }
-    const wsId = this.resolveWorkspaceId()
-    const wsDriver = this.sqlDriverForWorkspace(wsId)
-    const evDriver = this.eventsDriverForWorkspace(wsId)
+    const recordWithMarkers = record as RecordWithDirtySeqs
+    const cachedRecordWs = recordWithMarkers[SESSION_WORKSPACE_ID]
+    const reqWs = currentRequestWorkspaceId().trim()
+    const wsId = reqWs ? reqWs : cachedRecordWs !== undefined ? cachedRecordWs : this.resolveWorkspaceId()
+    const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    const evDriver = this.eventsDriverForWorkspace(wsId, false)
+    const windowState = recordWithMarkers[SESSION_WINDOW_STATE]
+    const trimmedHead = windowState?.trimmedHeadCount ?? 0
     const title = sessionDisplayTitle(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
     const projectJson = record.project ? JSON.stringify(record.project) : null
     const mascotJson = record.mascot ? JSON.stringify(record.mascot) : null
-    const eventCount = record.events.length
-    const lastMessageAt = lastSpokenAt(record.events)
-    const firstEventAt = record.events[0]?.ts ?? 0
+    const eventCount = trimmedHead + record.events.length
+    const lastMessageAt = Math.max(windowState?.lastMessageAt ?? 0, lastSpokenAt(record.events))
+    const firstEventAt = windowState?.firstEventAt || record.events[0]?.ts || 0
 
-    const recordWithMarkers = record as RecordWithDirtySeqs
     const eventsWithMarker = record.events as EventsWithForceReplace
     const dirtySeqs = recordWithMarkers[SESSION_DIRTY_SEQS]
-    const forceReplace = Boolean(recordWithMarkers[SESSION_FORCE_REPLACE] || eventsWithMarker[SESSION_FORCE_REPLACE])
+    const forceReplace = Boolean(
+      (recordWithMarkers[SESSION_FORCE_REPLACE] || eventsWithMarker[SESSION_FORCE_REPLACE]) && trimmedHead === 0,
+    )
 
     const stateKey = this.memoKey(wsId, record.id)
     const myToken = ++this.writeSeq
@@ -963,27 +1385,33 @@ export class AsyncSqlSessionStore implements SessionStore {
           : undefined
       const configJson = persistedConfig ? JSON.stringify(persistedConfig) : null
 
-      const agentRowUnchanged =
-        cached !== undefined &&
-        cached.version === record.version &&
-        cached.projectJson === projectJson &&
-        cached.mascotJson === mascotJson &&
-        cached.configJson === configJson &&
-        cached.eventCount === eventCount &&
-        cached.title === title &&
-        cached.updatedAt === updatedAt &&
-        cached.lastMessageAt === lastMessageAt &&
-        cached.firstEventAt === firstEventAt
+      const pendingBlobs = new Map<string, string>()
+      const rawEventsBySeq = new Map<number, SessionEvent>()
 
-      const collectDirtyRows = (beforeIndex: number): EventRowTuple[] => {
+      const encodeRow = (ev: SessionEvent): EventRowTuple | null => {
+        if (ev.type === 'tool/result' && isTruncatedToolDetail(ev.detail)) {
+          return null
+        }
+        const json = this.encodeEventForStorage(ev, evDriver, pendingBlobs)
+        if (ev.type === 'system/prompt') {
+          rawEventsBySeq.set(ev.seq, ev)
+        }
+        return [record.id, ev.seq, ev.ts, ev.type, json]
+      }
+
+      const collectDirtyRows = (beforeLocalIndex: number): EventRowTuple[] => {
         const out: EventRowTuple[] = []
         if (!dirtySeqs?.size) return out
         for (const seq of dirtySeqs) {
+          const hintedIndex = seq - trimmedHead
           const targetIndex =
-            record.events[seq]?.seq === seq ? seq : record.events.findIndex((item) => item.seq === seq)
-          if (targetIndex < 0 || targetIndex >= beforeIndex) continue
+            hintedIndex >= 0 && record.events[hintedIndex]?.seq === seq
+              ? hintedIndex
+              : record.events.findIndex((item) => item.seq === seq)
+          if (targetIndex < 0 || targetIndex >= beforeLocalIndex) continue
           const target = record.events[targetIndex]!
-          out.push([record.id, target.seq, target.ts, target.type, JSON.stringify(target)])
+          const encoded = encodeRow(target)
+          if (encoded) out.push(encoded)
         }
         return out
       }
@@ -997,52 +1425,117 @@ export class AsyncSqlSessionStore implements SessionStore {
       let plan: EventsPlan
       if (forceReplace) {
         plan = { kind: 'replaceAll' }
-      } else if (storedCount === 0) {
+      } else if (storedCount === 0 && trimmedHead === 0) {
         plan = eventCount > 0 ? { kind: 'replaceAll' } : { kind: 'noop' }
-      } else if (eventCount < storedCount) {
+      } else if (eventCount < storedCount && trimmedHead === 0) {
         plan = { kind: 'replaceAll' }
       } else if (cached) {
+        const localStoredCount = storedCount - trimmedHead
         if (eventCount === storedCount) {
           const expected = record.events.at(-1)
-          if (cached.lastSeq === null || cached.lastEventJson === null || !expected || cached.lastSeq !== expected.seq) {
-            plan = { kind: 'replaceAll' }
+          if (
+            cached.lastSeq === null ||
+            cached.lastEventJson === null ||
+            !expected ||
+            cached.lastSeq !== expected.seq
+          ) {
+            plan = trimmedHead === 0 ? { kind: 'replaceAll' } : { kind: 'queryAndSync' }
           } else {
             const toWrite: EventRowTuple[] = []
-            const expectedJson = JSON.stringify(expected)
-            const pushedExpected = cached.lastEventJson !== expectedJson
-            if (pushedExpected) {
-              toWrite.push([record.id, expected.seq, expected.ts, expected.type, expectedJson])
+            const expectedRow = encodeRow(expected)
+            const pushedExpected = expectedRow !== null && cached.lastEventJson !== expectedRow[4]
+            if (pushedExpected && expectedRow) {
+              toWrite.push(expectedRow)
             }
-            for (const row of collectDirtyRows(eventCount)) {
+            for (const row of collectDirtyRows(record.events.length)) {
               if (pushedExpected && row[1] === expected.seq) continue
               toWrite.push(row)
             }
             plan = toWrite.length > 0 ? { kind: 'upsert', rows: toWrite } : { kind: 'noop' }
           }
         } else {
-          const prev = record.events[storedCount - 1]
-          if (cached.lastSeq === null || cached.lastEventJson === null || !prev || cached.lastSeq !== prev.seq) {
-            plan = { kind: 'replaceAll' }
+          const prev = localStoredCount > 0 ? record.events[localStoredCount - 1] : undefined
+          if (
+            cached.lastSeq === null ||
+            cached.lastEventJson === null ||
+            !prev ||
+            cached.lastSeq !== prev.seq
+          ) {
+            if (trimmedHead > 0 && localStoredCount <= 0) {
+              // All current in-memory events are newer than or start at the boundary; upsert them without deleting history.
+              const toWrite: EventRowTuple[] = []
+              for (const ev of record.events) {
+                const encoded = encodeRow(ev)
+                if (encoded) toWrite.push(encoded)
+              }
+              plan = toWrite.length > 0 ? { kind: 'upsert', rows: toWrite } : { kind: 'noop' }
+            } else {
+              plan = trimmedHead === 0 ? { kind: 'replaceAll' } : { kind: 'queryAndSync' }
+            }
           } else {
             const toWrite: EventRowTuple[] = []
-            const prevJson = JSON.stringify(prev)
-            const pushedPrev = cached.lastEventJson !== prevJson
-            if (pushedPrev) {
-              toWrite.push([record.id, prev.seq, prev.ts, prev.type, prevJson])
+            const prevRow = encodeRow(prev)
+            const pushedPrev = prevRow !== null && cached.lastEventJson !== prevRow[4]
+            if (pushedPrev && prevRow) {
+              toWrite.push(prevRow)
             }
-            for (const row of collectDirtyRows(storedCount)) {
+            for (const row of collectDirtyRows(localStoredCount)) {
               if (pushedPrev && row[1] === prev.seq) continue
               toWrite.push(row)
             }
-            for (let i = storedCount; i < record.events.length; i += 1) {
+            for (let i = Math.max(0, localStoredCount); i < record.events.length; i += 1) {
               const ev = record.events[i]!
-              toWrite.push([record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)])
+              const encoded = encodeRow(ev)
+              if (encoded) toWrite.push(encoded)
             }
             plan = toWrite.length > 0 ? { kind: 'upsert', rows: toWrite } : { kind: 'noop' }
           }
         }
       } else {
         plan = { kind: 'queryAndSync' }
+      }
+
+      const metaDirty =
+        cached === undefined ||
+        forceReplace ||
+        cached.version !== record.version ||
+        cached.projectJson !== projectJson ||
+        cached.mascotJson !== mascotJson ||
+        cached.configJson !== configJson ||
+        cached.title !== title ||
+        cached.firstEventAt !== firstEventAt
+
+      const statsChanged =
+        cached === undefined ||
+        cached.agentsEventCount !== eventCount ||
+        cached.agentsUpdatedAt !== updatedAt ||
+        cached.agentsLastMessageAt !== lastMessageAt
+
+      const hasTurnBoundary =
+        plan.kind === 'upsert'
+          ? plan.rows.some((r) => r[3] === 'turn/start' || r[3] === 'turn/end')
+          : plan.kind !== 'noop' &&
+            (record.events.at(-1)?.type === 'turn/start' || record.events.at(-1)?.type === 'turn/end')
+
+      const lastMessageChanged = cached === undefined || cached.agentsLastMessageAt !== lastMessageAt
+      const now = Date.now()
+      const throttleMs = agentsStatsThrottleMs()
+
+      type AgentWriteAction = 'skip' | 'throttled' | 'statsUpdate' | 'upsert'
+      let agentWriteAction: AgentWriteAction
+      if (metaDirty) {
+        agentWriteAction = 'upsert'
+      } else if (!statsChanged && !cached.statsDirty) {
+        agentWriteAction = 'skip'
+      } else if (
+        hasTurnBoundary ||
+        lastMessageChanged ||
+        throttleMs === 0 ||
+        now - cached.lastStatsWriteAt >= throttleMs
+      ) {
+        agentWriteAction = 'statsUpdate'
+      } else {
+        agentWriteAction = 'throttled'
       }
 
       let nextLastSeq: number | null = eventCount === 0 ? null : (cached?.lastSeq ?? null)
@@ -1057,8 +1550,17 @@ export class AsyncSqlSessionStore implements SessionStore {
         }
       }
 
-      const upsertAgent = async (exec: PortableSqlExecutor) => {
-        if (agentRowUnchanged) return
+      const writeAgent = async (exec: PortableSqlExecutor) => {
+        if (agentWriteAction === 'skip' || agentWriteAction === 'throttled') return
+        if (agentWriteAction === 'statsUpdate') {
+          const pUp = createSqlParams(exec.dialect)
+          await executeNativeOrFallback(
+            exec,
+            `UPDATE agents SET event_count = ${pUp.add(eventCount)}, updated_at = ${pUp.add(updatedAt)}, last_message_at = ${pUp.add(lastMessageAt)} WHERE id = ${pUp.add(record.id)}`,
+            pUp.params,
+          )
+          return
+        }
         const pUp = createSqlParams(exec.dialect)
         await executeNativeOrFallback(
           exec,
@@ -1080,13 +1582,21 @@ export class AsyncSqlSessionStore implements SessionStore {
 
       const upsertBatch = async (exec: PortableSqlExecutor, rowsToWrite: EventRowTuple[]) => {
         if (rowsToWrite.length === 0) return
+        const blobsPersisted = await this.persistPendingPromptBlobs(exec, evDriver, pendingBlobs)
+        let finalRows = rowsToWrite
+        if (!blobsPersisted && rawEventsBySeq.size > 0) {
+          finalRows = rowsToWrite.map((row) => {
+            const orig = rawEventsBySeq.get(row[1])
+            return orig ? [row[0], row[1], row[2], row[3], JSON.stringify(orig)] : row
+          })
+        }
         await executeBatchInsert(exec, {
           table: 'events',
           columns: EVENTS_TABLE_COLUMNS,
-          rows: rowsToWrite,
+          rows: finalRows,
           conflictColumns: ['agent_id', 'seq'],
         })
-        noteUpsertedRows(rowsToWrite)
+        noteUpsertedRows(finalRows)
       }
 
       const replaceAll = async (tx: SqlTx) => {
@@ -1099,20 +1609,12 @@ export class AsyncSqlSessionStore implements SessionStore {
           pDel.params,
         )
         if (record.events.length > 0) {
-          await executeBatchInsert(tx, {
-            table: 'events',
-            columns: EVENTS_TABLE_COLUMNS,
-            rows: record.events,
-            mapRow: (ev) => {
-              const json = JSON.stringify(ev)
-              if (nextLastSeq === null || ev.seq >= nextLastSeq) {
-                nextLastSeq = ev.seq
-                nextLastEventJson = json
-              }
-              return [record.id, ev.seq, ev.ts, ev.type, json]
-            },
-            conflictColumns: ['agent_id', 'seq'],
-          })
+          const rows: EventRowTuple[] = []
+          for (const ev of record.events) {
+            const encoded = encodeRow(ev)
+            if (encoded) rows.push(encoded)
+          }
+          await upsertBatch(tx, rows)
         }
       }
 
@@ -1133,45 +1635,65 @@ export class AsyncSqlSessionStore implements SessionStore {
           `SELECT seq, event_json FROM events WHERE agent_id = ${pLast.add(record.id)} ORDER BY seq DESC LIMIT 1`,
           pLast.params,
         )
+        const localStoredCount = storedCount - trimmedHead
         if (eventCount === storedCount) {
           const expected = record.events.at(-1)
           if (!last || !expected || Number(last.seq) !== expected.seq) {
-            await replaceAll(tx)
+            if (trimmedHead === 0) await replaceAll(tx)
+            else {
+              const rows: EventRowTuple[] = []
+              for (const ev of record.events) {
+                const encoded = encodeRow(ev)
+                if (encoded) rows.push(encoded)
+              }
+              await upsertBatch(tx, rows)
+            }
           } else {
             nextLastSeq = Number(last.seq)
             nextLastEventJson = last.event_json
             const toWrite: EventRowTuple[] = []
-            const expectedJson = JSON.stringify(expected)
-            const pushedExpected = last.event_json !== expectedJson
-            if (pushedExpected) {
-              toWrite.push([record.id, expected.seq, expected.ts, expected.type, expectedJson])
+            const expectedRow = encodeRow(expected)
+            const pushedExpected = expectedRow !== null && last.event_json !== expectedRow[4]
+            if (pushedExpected && expectedRow) {
+              toWrite.push(expectedRow)
             }
-            for (const row of collectDirtyRows(eventCount)) {
+            for (const row of collectDirtyRows(record.events.length)) {
               if (pushedExpected && row[1] === expected.seq) continue
               toWrite.push(row)
             }
             await upsertBatch(tx, toWrite)
           }
         } else {
-          const prev = record.events[storedCount - 1]
+          const prev = localStoredCount > 0 ? record.events[localStoredCount - 1] : undefined
           if (!last || !prev || Number(last.seq) !== prev.seq) {
-            await replaceAll(tx)
+            if (trimmedHead === 0) await replaceAll(tx)
+            else {
+              const rows: EventRowTuple[] = []
+              const lastDbSeq = last ? Number(last.seq) : -1
+              for (const ev of record.events) {
+                if (ev.seq <= lastDbSeq && !dirtySeqs?.has(ev.seq)) continue
+                const encoded = encodeRow(ev)
+                if (encoded) rows.push(encoded)
+              }
+              await upsertBatch(tx, rows)
+            }
           } else {
             nextLastSeq = Number(last.seq)
             nextLastEventJson = last.event_json
             const toWrite: EventRowTuple[] = []
-            const prevJson = JSON.stringify(prev)
-            const pushedPrev = last.event_json !== prevJson
-            if (pushedPrev) {
-              toWrite.push([record.id, prev.seq, prev.ts, prev.type, prevJson])
+            const prevRow = encodeRow(prev)
+            const pushedPrev = prevRow !== null && last.event_json !== prevRow[4]
+            if (pushedPrev && prevRow) {
+              toWrite.push(prevRow)
             }
-            for (const row of collectDirtyRows(storedCount)) {
+            for (const row of collectDirtyRows(localStoredCount)) {
               if (pushedPrev && row[1] === prev.seq) continue
               toWrite.push(row)
             }
-            for (let i = storedCount; i < record.events.length; i += 1) {
+            for (let i = Math.max(0, localStoredCount); i < record.events.length; i += 1) {
               const ev = record.events[i]!
-              toWrite.push([record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)])
+              const encoded = encodeRow(ev)
+              if (encoded) toWrite.push(encoded)
             }
             await upsertBatch(tx, toWrite)
           }
@@ -1180,16 +1702,16 @@ export class AsyncSqlSessionStore implements SessionStore {
 
       if (wsDriver === evDriver) {
         if (plan.kind === 'noop') {
-          await upsertAgent(wsDriver)
+          await writeAgent(wsDriver)
         } else {
           await wsDriver.transaction(async (tx) => {
-            await upsertAgent(tx)
+            await writeAgent(tx)
             await runEventsPlan(tx)
           })
         }
       } else {
-        await upsertAgent(wsDriver)
-        if (plan.kind === 'upsert' && plan.rows.length <= MAX_SINGLE_CHUNK_EVENT_ROWS) {
+        await writeAgent(wsDriver)
+        if (plan.kind === 'upsert' && plan.rows.length <= MAX_SINGLE_CHUNK_EVENT_ROWS && pendingBlobs.size === 0) {
           // Single multi-row INSERT ... ON CONFLICT is already atomic in SQLite without BEGIN/COMMIT overhead.
           await upsertBatch(evDriver, plan.rows)
         } else if (plan.kind !== 'noop') {
@@ -1205,6 +1727,7 @@ export class AsyncSqlSessionStore implements SessionStore {
 
       if (localCacheEligible) {
         if (this.activeSaves.get(stateKey) === myToken) {
+          const wroteAgents = agentWriteAction === 'upsert' || agentWriteAction === 'statsUpdate'
           this.rememberPersistedState(wsId, record.id, {
             version: record.version,
             projectJson,
@@ -1212,6 +1735,11 @@ export class AsyncSqlSessionStore implements SessionStore {
             configJson,
             title,
             eventCount,
+            agentsEventCount: wroteAgents ? eventCount : (cached?.agentsEventCount ?? eventCount),
+            agentsUpdatedAt: wroteAgents ? updatedAt : (cached?.agentsUpdatedAt ?? updatedAt),
+            agentsLastMessageAt: wroteAgents ? lastMessageAt : (cached?.agentsLastMessageAt ?? lastMessageAt),
+            lastStatsWriteAt: wroteAgents ? now : (cached?.lastStatsWriteAt ?? now),
+            statsDirty: agentWriteAction === 'throttled',
             createdAt: preservedCreatedAt,
             updatedAt,
             lastMessageAt,
@@ -1313,7 +1841,7 @@ export class AsyncSqlSessionStore implements SessionStore {
              ORDER BY a.updated_at DESC`,
             p.params,
           )
-      const rawSummaries = rows.map(sqlRowToSessionSummary)
+      const rawSummaries = rows.map((r) => sqlRowToSessionSummary(this.overlayPendingStatsOnRow(workspaceId, r)))
       // Keep listSummaries free of events-table queries (see diagnostics-fixes.test.ts);
       // reuse already-memoized turn-end metadata and let /agents list/listPage/peekSummaryAsync hydrate cold rows.
       const summaries = this.applyCachedLastTurnEnds(workspaceId, rawSummaries)
@@ -1345,7 +1873,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       }
       rows.sort((a, b) => Number(b.updated_at) - Number(a.updated_at))
     }
-    const rawSummaries = rows.map(sqlRowToSessionSummary)
+    const rawSummaries = rows.map((r) => sqlRowToSessionSummary(this.overlayPendingStatsOnRow(workspaceId, r)))
     const summaries = this.applyCachedLastTurnEnds(workspaceId, rawSummaries)
     for (const s of summaries) this.rememberSummary(workspaceId, s)
     return summaries
@@ -1410,7 +1938,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       fromBase = Boolean(row)
     }
     if (!row) return undefined
-    const raw = sqlRowToSessionSummary(row)
+    const raw = sqlRowToSessionSummary(this.overlayPendingStatsOnRow(wsId, row))
     const ends = await this.hydrateLastTurnEnds(
       [raw],
       wsId,
@@ -1475,7 +2003,9 @@ export class AsyncSqlSessionStore implements SessionStore {
   close() {
     this.summaryMemo.clear()
     this.lastTurnEndMemo.clear()
-    this.reviewedCursorMemo.clear()
+    this.reviewedCursorCache.clear()
+    this.reviewedCursorHydratedScopes.clear()
+    this.promptBlobContentCache.clear()
     this.persistedState.clear()
     this.activeSaves.clear()
     if (this.ownsDriver) {

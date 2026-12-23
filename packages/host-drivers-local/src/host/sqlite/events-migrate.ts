@@ -3,7 +3,7 @@ import { openPooledSqlite } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_EVENTS_SCHEMA = 3
+export const LATEST_EVENTS_SCHEMA = 4
 
 const CREATE_EVENTS_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_agent_seq ON events(agent_id, seq);
 CREATE INDEX IF NOT EXISTS events_agent_ts ON events(agent_id, ts);
 CREATE INDEX IF NOT EXISTS events_type_agent_ts ON events(type, agent_id, ts DESC);
+CREATE TABLE IF NOT EXISTS prompt_blobs (
+  sha256 TEXT PRIMARY KEY,
+  content TEXT NOT NULL
+);
 `
 
 export function migrateEvents(db: DatabaseSync, opts?: { schema?: string; target?: number }) {
@@ -98,6 +102,15 @@ export function migrateEvents(db: DatabaseSync, opts?: { schema?: string; target
       }
     }
     setSchemaVersion(db, 3, schema)
+  }
+  if (from < 4 && target >= 4) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ${prefix}prompt_blobs (
+        sha256 TEXT PRIMARY KEY,
+        content TEXT NOT NULL
+      );
+    `)
+    setSchemaVersion(db, 4, schema)
   }
 }
 

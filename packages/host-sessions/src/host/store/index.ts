@@ -4,6 +4,7 @@ import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
 import { recordToSessionSummary } from '../session-summary.ts'
+import { WINDOW_MAX_EVENTS, type SessionMeta, type SessionTailResult } from '../service/record-helpers.ts'
 import { AsyncSqlSessionStore, SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sql-session-store.ts'
 
 export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, AsyncSqlSessionStore, type SessionSummaryFilter }
@@ -81,6 +82,40 @@ export class MemorySessionStore implements SessionStore {
 
   async loadEvent(id: string, seq: number) {
     return this.records.get(id)?.events.find((e) => e.seq === seq)
+  }
+
+  async loadMeta(id: string): Promise<SessionMeta | undefined> {
+    const record = this.records.get(id)
+    if (!record) return undefined
+    const summary = recordToSessionSummary(record, this.touched.get(id))
+    return {
+      id: record.id,
+      version: record.version,
+      eventCount: record.events.length,
+      updatedAt: summary.updatedAt,
+      ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+      ...(summary.title ? { title: summary.title } : {}),
+      ...(record.project ? { project: { ...record.project } } : {}),
+      ...(record.mascot ? { mascot: { ...record.mascot } } : {}),
+      ...(record.config ? { config: { ...record.config } } : {}),
+    }
+  }
+
+  async loadTail(id: string, limit = WINDOW_MAX_EVENTS): Promise<SessionTailResult | undefined> {
+    const record = this.records.get(id)
+    if (!record) return undefined
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || WINDOW_MAX_EVENTS)))
+    const meta = (await this.loadMeta(id))!
+    const start = Math.max(0, record.events.length - safeLimit)
+    const events = record.events.slice(start)
+    const latestSeq = events.length > 0 ? events[events.length - 1]!.seq : -1
+    return {
+      meta,
+      events,
+      totalEvents: record.events.length,
+      latestSeq,
+      hasMore: start > 0,
+    }
   }
 
   async save(record: SessionRecord) {
@@ -281,6 +316,57 @@ export class SessionStoreService extends Service implements SessionStore {
     if (this.inner.loadEvent) return this.inner.loadEvent(id, seq)
     const record = await this.inner.load(id)
     return record?.events.find((e) => e.seq === seq)
+  }
+
+  async loadMeta(id: string): Promise<SessionMeta | undefined> {
+    const inner = this.inner as { loadMeta?: (id: string) => Promise<SessionMeta | undefined> }
+    if (typeof inner.loadMeta === 'function') {
+      return inner.loadMeta(id)
+    }
+    const summary = await this.peekSummaryAsync(id)
+    if (!summary) return undefined
+    return {
+      id: summary.id,
+      version: summary.version,
+      eventCount: summary.eventCount,
+      updatedAt: summary.updatedAt,
+      ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+      ...(summary.title ? { title: summary.title } : {}),
+      ...(summary.project ? { project: summary.project } : {}),
+      ...(summary.mascot ? { mascot: summary.mascot } : {}),
+      ...(summary.config ? { config: summary.config } : {}),
+    }
+  }
+
+  async loadTail(id: string, limit = WINDOW_MAX_EVENTS): Promise<SessionTailResult | undefined> {
+    const inner = this.inner as { loadTail?: (id: string, limit?: number) => Promise<SessionTailResult | undefined> }
+    if (typeof inner.loadTail === 'function') {
+      return inner.loadTail(id, limit)
+    }
+    const record = await this.inner.load(id)
+    if (!record) return undefined
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(Number(limit) || WINDOW_MAX_EVENTS)))
+    const summary = recordToSessionSummary(record)
+    const start = Math.max(0, record.events.length - safeLimit)
+    const events = record.events.slice(start)
+    const latestSeq = events.length > 0 ? events[events.length - 1]!.seq : -1
+    return {
+      meta: {
+        id: record.id,
+        version: record.version,
+        eventCount: record.events.length,
+        updatedAt: summary.updatedAt,
+        ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+        ...(summary.title ? { title: summary.title } : {}),
+        ...(record.project ? { project: record.project } : {}),
+        ...(record.mascot ? { mascot: record.mascot } : {}),
+        ...(record.config ? { config: record.config } : {}),
+      },
+      events,
+      totalEvents: record.events.length,
+      latestSeq,
+      hasMore: start > 0,
+    }
   }
 
   delete(id: string) {
