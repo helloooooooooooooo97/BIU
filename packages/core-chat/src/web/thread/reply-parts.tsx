@@ -1,7 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import {
-  ArrowRightCircleIcon,
   CheckIcon,
   ClockIcon,
   CircleStackIcon,
@@ -259,11 +258,9 @@ export const ReplyParts = memo(function ReplyParts({
 export function ReplyActions({
   text,
   onFork,
-  onHandoff,
 }: {
   text: string
   onFork: () => void | Promise<void>
-  onHandoff?: () => void
 }) {
   const t = useT(CHAT_I18N_NS)
   const [copied, setCopied] = useState(false)
@@ -310,18 +307,6 @@ export function ReplyActions({
             >
               <ForkGlyph className="size-3.5" />
             </button>
-            {onHandoff ? (
-              <button
-                type="button"
-                className="chat-assistant-action"
-                title={t('thread.handoffAgent')}
-                aria-label={t('thread.handoffAgent')}
-                data-testid="reply-action-handoff"
-                onClick={onHandoff}
-              >
-                <ArrowRightCircleIcon className="size-3.5" />
-              </button>
-            ) : null}
           </>
         ) : null}
       </div>

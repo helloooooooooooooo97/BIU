@@ -307,7 +307,6 @@ export const zhCN = {
   'thread.turnActions': '回合操作',
   'thread.copyReply': '复制本回合回复',
   'thread.forkAgent': 'Fork 代理',
-  'thread.handoffAgent': '接力给新代理',
   'thread.turnSummary': '回合摘要',
   'thread.details': '详情',
   'thread.collapsePrompt': '收起请求全文',

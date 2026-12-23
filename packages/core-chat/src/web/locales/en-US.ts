@@ -307,7 +307,6 @@ export const enUS = {
   'thread.turnActions': 'Turn actions',
   'thread.copyReply': 'Copy turn reply',
   'thread.forkAgent': 'Fork agent',
-  'thread.handoffAgent': 'Handoff to new agent',
   'thread.turnSummary': 'Turn summary',
   'thread.details': 'Details',
   'thread.collapsePrompt': 'Collapse full prompt',
