@@ -35,6 +35,12 @@ import {
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
+import {
+  PinGlyph,
+  PinOffGlyph,
+  isAgentNavPinned,
+  toggleAgentNavPinned,
+} from './sidebar-nav-pins.tsx'
 
 export type SessionRowMainProps = {
   readonly draggable: false
@@ -269,6 +275,8 @@ export const SessionRow = memo(function SessionRow({
   onRename,
   onAutoName,
   autoNaming = false,
+  navPinned,
+  onToggleNavPin,
   canEdit = true,
   canDelete = true,
 }: {
@@ -290,6 +298,8 @@ export const SessionRow = memo(function SessionRow({
   onRename?: (item: SessionListItem, nextTitle: string) => void
   onAutoName?: (item: SessionListItem) => void
   autoNaming?: boolean
+  navPinned?: boolean
+  onToggleNavPin?: (item: SessionListItem) => void
   canEdit?: boolean
   canDelete?: boolean
 }) {
@@ -651,8 +661,18 @@ export const SessionRow = memo(function SessionRow({
         onSelect: () => onAutoName(item),
       })
     }
+    const isNavPinned = navPinned ?? isAgentNavPinned(item.id)
+    items.push({
+      id: 'nav-pin',
+      label: isNavPinned ? t('sidebar.unpinFromNav') : t('sidebar.pinToNav'),
+      icon: isNavPinned ? <PinOffGlyph {...chromeIcon} /> : <PinGlyph {...chromeIcon} />,
+      onSelect: () => {
+        if (onToggleNavPin) onToggleNavPin(item)
+        else toggleAgentNavPinned(item.id)
+      },
+    })
     return items
-  }, [autoNaming, canEdit, iconRail, item, onAutoName, onConfig, onRename, startRename, t])
+  }, [autoNaming, canEdit, iconRail, item, navPinned, onAutoName, onConfig, onRename, onToggleNavPin, startRename, t])
   const rowActive = active
   return (
     <div className={`min-w-0${isBlockedStep ? ' is-pipeline-blocked' : ''}`}>

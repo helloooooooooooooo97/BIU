@@ -1751,6 +1751,158 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   bottom: -1px;
 }
 
+/* 顶部导航「设置」下方固定代理快捷入口 */
+.shell-nav-pinned {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 65%, transparent);
+}
+
+.shell-nav-pinned-row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  width: 100%;
+  height: var(--biu-sidebar-row-height, 32px);
+  box-sizing: border-box;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--biu-color-text-muted);
+  contain: layout style;
+  transition: none;
+  -webkit-user-drag: none;
+}
+
+.shell-nav-pinned-row::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: transparent;
+}
+
+.shell-nav-pinned-row > * {
+  position: relative;
+  z-index: 1;
+}
+
+.shell-nav-pinned-row:hover::before,
+.shell-nav-pinned-row.is-active::before,
+.shell-nav-pinned-row:focus-within::before {
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-nav-pinned-row:hover,
+.shell-nav-pinned-row.is-active,
+.shell-nav-pinned-row:focus-within {
+  color: var(--biu-color-text);
+}
+
+.shell-nav-pinned-main {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font-size: var(--biu-font-size-4);
+  line-height: 1.25;
+  text-decoration: none;
+  -webkit-user-drag: none;
+}
+
+.shell-nav-pinned-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--biu-color-text-subtle);
+}
+
+.shell-nav-pinned-dot.is-working {
+  background: var(--biu-color-accent, #38bdf8);
+}
+
+.shell-nav-pinned-dot.is-waiting {
+  background: var(--biu-color-warning, #f59e0b);
+}
+
+.shell-nav-pinned-dot.is-error {
+  background: var(--biu-color-danger, #ef4444);
+}
+
+.shell-nav-pinned-dot.is-review {
+  background: var(--biu-color-success, #22c55e);
+}
+
+.shell-nav-pinned-unpin {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 0;
+  height: 22px;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-icon-muted);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.shell-nav-pinned-row:hover .shell-nav-pinned-unpin,
+.shell-nav-pinned-row:focus-within .shell-nav-pinned-unpin {
+  width: 22px;
+  margin-left: 2px;
+  opacity: 1;
+}
+
+.shell-nav-pinned-row:hover .shell-nav-pinned-dot,
+.shell-nav-pinned-row:focus-within .shell-nav-pinned-dot {
+  display: none;
+}
+
+.shell-nav-pinned-unpin:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.app-side-bar.is-narrow .shell-nav-pinned {
+  align-items: center;
+}
+
+.app-side-bar.is-narrow .shell-nav-pinned-row {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-inline: auto;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.app-side-bar.is-narrow .shell-nav-pinned-main {
+  justify-content: center;
+  flex: none;
+  width: 100%;
+  height: 100%;
+  gap: 0;
+}
+
+.app-side-bar.is-narrow .shell-nav-pinned-dot,
+.app-side-bar.is-narrow .shell-nav-pinned-unpin {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-session-row::before,
   .chat-session-row.is-active,

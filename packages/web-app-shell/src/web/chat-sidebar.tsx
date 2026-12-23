@@ -50,6 +50,10 @@ import {
 } from '@heroicons/react/16/solid'
 import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 import {
+  toggleAgentNavPinned,
+  useNavPinnedAgentIds,
+} from './sidebar-nav-pins.tsx'
+import {
   filterSessionsByPrefs,
   flattenRailSessions,
   groupSessionsForSidebar,
@@ -111,6 +115,8 @@ type WindowedSessionListProps = {
   onRename?: (item: SessionListItem, nextTitle: string) => void
   onAutoName?: (item: SessionListItem) => void
   namingIds?: Record<string, boolean>
+  navPinnedIdSet?: ReadonlySet<string>
+  onToggleNavPin?: (item: SessionListItem) => void
   iconRail?: boolean
 }
 
@@ -130,6 +136,8 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   onRename,
   onAutoName,
   namingIds,
+  navPinnedIdSet,
+  onToggleNavPin,
   iconRail,
 }: WindowedSessionListProps) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -207,6 +215,8 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
               onRename={onRename}
               onAutoName={onAutoName}
               autoNaming={Boolean(namingIds?.[item.id])}
+              navPinned={navPinnedIdSet?.has(item.id) ?? false}
+              onToggleNavPin={onToggleNavPin}
             />
           </div>
         )
@@ -232,8 +242,11 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     onRename,
     onAutoName,
     namingIds,
+    navPinnedIdSet,
+    onToggleNavPin,
     iconRail,
   } = props
+
   const count = sessions.length
 
   if (count > SESSION_WINDOW_DIRECT_LIMIT) {
@@ -269,6 +282,8 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           onRename={onRename}
           onAutoName={onAutoName}
           autoNaming={Boolean(namingIds?.[item.id])}
+          navPinned={navPinnedIdSet?.has(item.id) ?? false}
+          onToggleNavPin={onToggleNavPin}
         />
       ))}
     </div>
@@ -300,6 +315,8 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onRename,
   onAutoName,
   autoNaming,
+  navPinned,
+  onToggleNavPin,
 }: {
   item: SessionListItem
   active: boolean
@@ -325,6 +342,8 @@ const PipelineStepRow = memo(function PipelineStepRow({
   onRename?: (item: SessionListItem, nextTitle: string) => void
   onAutoName?: (item: SessionListItem) => void
   autoNaming?: boolean
+  navPinned?: boolean
+  onToggleNavPin?: (item: SessionListItem) => void
 }) {
   const handleToggleHandoffMode = useCallback(() => {
     if (!onToggleHandoffMode) return
@@ -367,6 +386,8 @@ const PipelineStepRow = memo(function PipelineStepRow({
       onRename={onRename}
       onAutoName={onAutoName}
       autoNaming={autoNaming}
+      navPinned={navPinned}
+      onToggleNavPin={onToggleNavPin}
     />
   )
 })
@@ -677,6 +698,12 @@ export const ChatSidebar = memo(function ChatSidebar({
     [sessionView],
   )
 
+  const navPinnedIds = useNavPinnedAgentIds()
+  const navPinnedIdSet = useMemo(() => new Set(navPinnedIds), [navPinnedIds])
+  const toggleNavPinChat = useCallback((item: SessionListItem) => {
+    toggleAgentNavPinned(item.id)
+  }, [])
+
   const [namingIds, setNamingIds] = useState<Record<string, boolean>>({})
   const namingIdsRef = useRef(new Set<string>())
 
@@ -754,6 +781,8 @@ export const ChatSidebar = memo(function ChatSidebar({
       onRename={renameChat}
       onAutoName={autoNameChat}
       namingIds={namingIds}
+      navPinnedIdSet={navPinnedIdSet}
+      onToggleNavPin={toggleNavPinChat}
       iconRail={iconRail}
     />
   )
@@ -1081,6 +1110,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                                       onDelete={deleteChat}
                                       onPin={pinChat}
                                       onOpen={popover ? openSession : undefined}
+                                      onConfig={configChat}
+                                      onRename={renameChat}
+                                      onAutoName={autoNameChat}
+                                      autoNaming={Boolean(namingIds[step.session.id])}
+                                      navPinned={navPinnedIdSet.has(step.session.id)}
+                                      onToggleNavPin={toggleNavPinChat}
                                     />
                                   )
                                 })}
@@ -1119,6 +1154,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                           onDelete={deleteChat}
                           onPin={pinChat}
                           onOpen={popover ? openSession : undefined}
+                          onConfig={configChat}
+                          onRename={renameChat}
+                          onAutoName={autoNameChat}
+                          autoNaming={Boolean(namingIds[step.session.id])}
+                          navPinned={navPinnedIdSet.has(step.session.id)}
+                          onToggleNavPin={toggleNavPinChat}
                         />
                       )
                     })}
@@ -1234,6 +1275,8 @@ export const ChatSidebar = memo(function ChatSidebar({
               onRename={renameChat}
               onAutoName={autoNameChat}
               namingIds={namingIds}
+              navPinnedIdSet={navPinnedIdSet}
+              onToggleNavPin={toggleNavPinChat}
               iconRail
             />
           </div>
