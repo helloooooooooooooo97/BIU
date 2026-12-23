@@ -1,6 +1,7 @@
 export {
   ACP_PRESETS,
   ACP_SCRUBBED_BIU_ENV_KEYS,
+  PRESET_AVAILABILITY_CACHE_TTL_MS,
   buildAcpConfigFromPreset,
   buildAcpProcessEnv,
   detectAcpPresetAuth,
@@ -21,6 +22,7 @@ export {
 export {
   ACP_PROTOCOL_VERSION,
   AcpStdioClient,
+  DEFAULT_LOAD_SESSION_TIMEOUT_MS,
   pickAcpPermissionOption,
   probeAcpAgent,
   type AcpClientHandlers,
@@ -32,6 +34,8 @@ export {
   type AcpPermissionOutcome,
   type AcpPermissionRequestParams,
   type AcpProbeResult,
+  type AcpProcessExitInfo,
+  type AcpProcessExitListener,
   type AcpPromptContentBlock,
   type AcpPromptResult,
   type AcpSessionNewResult,
@@ -67,12 +71,21 @@ export {
   ACP_CLI_TOKEN_TTL_MS,
   AcpAgentRunner,
   AcpSessionPool,
+  DEFAULT_ACP_IDLE_TTL_EPHEMERAL_MS,
+  DEFAULT_ACP_IDLE_TTL_LOADABLE_MS,
+  DEFAULT_ACP_SWEEP_INTERVAL_MS,
+  MAX_IDLE_TOKEN_AGE_MS,
   extractAcpModelCatalog,
   resolveAcpBiuMcpMode,
+  resolveAcpIdleTtlEphemeralMs,
+  resolveAcpIdleTtlLoadableMs,
+  resolveAcpMaxLiveProcesses,
   type AcpBiuMcpMode,
   type AcpCliEnvResolution,
   type AcpModelCatalog,
   type AcpModelOption,
+  type AcpPoolStats,
+  type AcpSessionPoolOptions,
 } from './runner.ts'
 
 export { ACP_RUNTIME_CAPABILITIES, AcpRuntimeService } from './runtime.ts'

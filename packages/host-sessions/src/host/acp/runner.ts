@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { totalmem } from 'node:os'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
 import {
@@ -73,7 +74,63 @@ const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 2_500
 const DISK_CACHE_VERSION = 1
 /** Lifetime of ephemeral session tokens minted for ACP subprocesses (`biu` CLI). */
 export const ACP_CLI_TOKEN_TTL_MS = 4 * 60 * 60 * 1000
+/** Recycle idle ACP processes before their 4h ephemeral `BIU_TOKEN` expires. */
+export const MAX_IDLE_TOKEN_AGE_MS = 3.5 * 60 * 60 * 1000
+/** Default idle hibernation TTL for ACP processes that support `session/load` (3 minutes). */
+export const DEFAULT_ACP_IDLE_TTL_LOADABLE_MS = 180_000
+/** Default idle hibernation TTL for ACP processes that do NOT support `session/load` (15 minutes). */
+export const DEFAULT_ACP_IDLE_TTL_EPHEMERAL_MS = 900_000
+/** Periodic idle sweeper interval (30 seconds, unref'd). */
+export const DEFAULT_ACP_SWEEP_INTERVAL_MS = 30_000
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+export function resolveAcpMaxLiveProcesses(
+  env: NodeJS.ProcessEnv = process.env,
+  totalMemBytes: number = totalmem(),
+): number {
+  const raw = env.BIU_ACP_MAX_LIVE_PROCESSES?.trim()
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isInteger(parsed) && parsed > 0) return parsed
+  }
+  const totalMemGB = Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes / 1024 ** 3 : 16
+  return Math.max(8, Math.min(24, Math.floor((totalMemGB * 0.25) / 0.32)))
+}
+
+export function resolveAcpIdleTtlLoadableMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BIU_ACP_IDLE_TTL_LOADABLE_MS?.trim()
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isInteger(parsed) && parsed >= 0) return parsed
+  }
+  return DEFAULT_ACP_IDLE_TTL_LOADABLE_MS
+}
+
+export function resolveAcpIdleTtlEphemeralMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BIU_ACP_IDLE_TTL_EPHEMERAL_MS?.trim()
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isInteger(parsed) && parsed >= 0) return parsed
+  }
+  return DEFAULT_ACP_IDLE_TTL_EPHEMERAL_MS
+}
+
+const activeAcpPools = new Set<AcpSessionPool>()
+let acpPoolExitHookInstalled = false
+
+function ensureAcpPoolExitHook(): void {
+  if (acpPoolExitHookInstalled) return
+  acpPoolExitHookInstalled = true
+  process.on('exit', () => {
+    for (const pool of [...activeAcpPools]) {
+      try {
+        pool.disposeAll()
+      } catch {
+        /* best-effort cleanup during host exit */
+      }
+    }
+  })
+}
 
 export type AcpBiuMcpMode = 'attach' | 'off'
 
@@ -111,6 +168,25 @@ export interface AcpSessionPoolOptions {
   diskCacheTtlMs?: number
   /** cancel 后等待远端 session/prompt 结清的超时（毫秒），默认 2500ms；超时则 dispose 重建 */
   cancelSettleTimeoutMs?: number
+  /** 热进程池最大常驻进程数（默认按内存自适应 clamp(floor(totalMemGB * 0.25 / 0.32), 8, 24)） */
+  maxLiveProcesses?: number
+  /** 支持 session/load 的空闲进程休眠 TTL（默认 3 分钟） */
+  idleTtlLoadableMs?: number
+  /** 不支持 session/load 的空闲进程休眠 TTL（默认 15 分钟） */
+  idleTtlEphemeralMs?: number
+  /** 空闲进程最长存活时间（默认 3.5h，早于 4h BIU_TOKEN 过期） */
+  maxIdleTokenAgeMs?: number
+  /** 空闲扫描周期（毫秒，默认 30s；0 表示关闭自动定时器） */
+  sweepIntervalMs?: number
+}
+
+export interface AcpPoolStats {
+  size: number
+  maxLiveProcesses: number
+  loadableCount: number
+  ephemeralCount: number
+  pinnedCount: number
+  evictedCount: number
 }
 
 export interface AcpModelOption {
@@ -149,6 +225,7 @@ interface PooledAcpEntry {
   remoteSessionId: string
   cwd: string
   supportsImage: boolean
+  supportsLoadSession: boolean
   biuMcpAttached: boolean
   biuCliAttached: boolean
   revokeCliEnv?: () => Promise<void>
@@ -158,9 +235,12 @@ interface PooledAcpEntry {
   syncedEventSeq: number
   mcpMeta: AcpMcpKeyMeta
   models?: AcpModelCatalog
+  createdAt: number
   lastActiveAt: number
   /** 当前尚未收到远端 JSON-RPC 响应的 session/prompt 结清 Promise（永不 reject） */
   inFlightPrompt?: Promise<void>
+  /** 当前等待用户审批的权限请求数量（>0 时禁止淘汰） */
+  pendingPermissions: number
   /** 自增回合令牌，用于过滤取消/切换后晚到的 session/update 通知 */
   turnTokenSeq: number
   /** 当前活跃回合令牌；0 表示无活跃回合 */
@@ -493,6 +573,13 @@ export class AcpSessionPool {
   private readonly diskCacheTtlMs: number
   private readonly cancelSettleTimeoutMs: number
   private readonly cacheFilePath?: string
+  private readonly maxLiveProcessesOverride?: number
+  private readonly idleTtlLoadableMsOverride?: number
+  private readonly idleTtlEphemeralMsOverride?: number
+  private readonly maxIdleTokenAgeMs: number
+  private readonly sweepIntervalMs: number
+  private sweepTimer: ReturnType<typeof setInterval> | null = null
+  private evictedCount = 0
   private diskLoaded = false
   private diskWriteChain: Promise<void> = Promise.resolve()
   private writeSeq = 0
@@ -502,6 +589,166 @@ export class AcpSessionPool {
     this.diskCacheTtlMs = options.diskCacheTtlMs ?? DEFAULT_DISK_CACHE_TTL_MS
     this.cancelSettleTimeoutMs = options.cancelSettleTimeoutMs ?? DEFAULT_CANCEL_SETTLE_TIMEOUT_MS
     this.cacheFilePath = options.cacheFilePath?.trim() || undefined
+    this.maxLiveProcessesOverride = options.maxLiveProcesses
+    this.idleTtlLoadableMsOverride = options.idleTtlLoadableMs
+    this.idleTtlEphemeralMsOverride = options.idleTtlEphemeralMs
+    this.maxIdleTokenAgeMs = options.maxIdleTokenAgeMs ?? MAX_IDLE_TOKEN_AGE_MS
+    this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_ACP_SWEEP_INTERVAL_MS
+  }
+
+  getMaxLiveProcesses(): number {
+    return this.maxLiveProcessesOverride ?? resolveAcpMaxLiveProcesses()
+  }
+
+  private getIdleTtlLoadableMs(): number {
+    return this.idleTtlLoadableMsOverride ?? resolveAcpIdleTtlLoadableMs()
+  }
+
+  private getIdleTtlEphemeralMs(): number {
+    return this.idleTtlEphemeralMsOverride ?? resolveAcpIdleTtlEphemeralMs()
+  }
+
+  private isEntryEvictable(entry: PooledAcpEntry): boolean {
+    if (entry.activeTurnToken !== 0) return false
+    if (entry.inFlightPrompt) return false
+    if (entry.pendingPermissions > 0) return false
+    return true
+  }
+
+  private ensureSweeperStarted(): void {
+    ensureAcpPoolExitHook()
+    activeAcpPools.add(this)
+    if (this.sweepTimer || this.sweepIntervalMs <= 0) return
+    this.sweepTimer = setInterval(() => {
+      this.sweepIdle()
+    }, this.sweepIntervalMs)
+    this.sweepTimer.unref?.()
+  }
+
+  private stopSweeperIfEmpty(): void {
+    if (this.entries.size > 0) return
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer)
+      this.sweepTimer = null
+    }
+    activeAcpPools.delete(this)
+  }
+
+  private cleanupDeadEntry(agentId: string, entry: PooledAcpEntry): void {
+    const isCurrent = this.entries.get(agentId) === entry
+    if (isCurrent) {
+      this.entries.delete(agentId)
+      this.pendingConfigSyncs.delete(agentId)
+      unbindAgentTokenContextsByAgent(agentId)
+    }
+    if (entry.revokeCliEnv) {
+      const revoke = entry.revokeCliEnv
+      entry.revokeCliEnv = undefined
+      void revoke().catch(() => undefined)
+    }
+    this.stopSweeperIfEmpty()
+  }
+
+  /**
+   * Sweep dead entries, token-aged idle entries (>3.5h), differentiated idle TTL entries
+   * (3m for loadable, 15m for ephemeral), and trim excess idle entries above the LRU cap.
+   * Never evicts entries that are safety-pinned (active turn, in-flight prompt, or pending permissions).
+   */
+  sweepIdle(now = Date.now()): number {
+    let evicted = 0
+    const loadableTtl = this.getIdleTtlLoadableMs()
+    const ephemeralTtl = this.getIdleTtlEphemeralMs()
+
+    for (const [agentId, entry] of [...this.entries]) {
+      if (!entry.client.isAlive()) {
+        this.cleanupDeadEntry(agentId, entry)
+        evicted += 1
+        continue
+      }
+      if (!this.isEntryEvictable(entry)) continue
+      if (this.maxIdleTokenAgeMs > 0 && now - entry.createdAt >= this.maxIdleTokenAgeMs) {
+        if (this.dispose(agentId)) {
+          this.evictedCount += 1
+          evicted += 1
+        }
+        continue
+      }
+      const ttl = entry.supportsLoadSession ? loadableTtl : ephemeralTtl
+      if (ttl > 0 && now - entry.lastActiveAt >= ttl) {
+        if (this.dispose(agentId)) {
+          this.evictedCount += 1
+          evicted += 1
+        }
+      }
+    }
+
+    const cap = this.getMaxLiveProcesses()
+    if (this.entries.size > cap) {
+      evicted += this.evictForCapacity(cap)
+    }
+    return evicted
+  }
+
+  /**
+   * Evict idle LRU entries until `this.entries.size <= targetSize`.
+   * Prioritizes entries supporting `session/load` first so ephemeral sessions avoid lossy handoffs.
+   * Never evicts safety-pinned entries.
+   */
+  private evictForCapacity(targetSize: number, excludeAgentId?: string): number {
+    let evicted = 0
+    while (this.entries.size > targetSize) {
+      let loadableVictim: { agentId: string; lastActiveAt: number } | null = null
+      let ephemeralVictim: { agentId: string; lastActiveAt: number } | null = null
+
+      for (const [agentId, entry] of this.entries) {
+        if (agentId === excludeAgentId) continue
+        if (!entry.client.isAlive()) {
+          this.cleanupDeadEntry(agentId, entry)
+          evicted += 1
+          continue
+        }
+        if (!this.isEntryEvictable(entry)) continue
+        if (entry.supportsLoadSession) {
+          if (!loadableVictim || entry.lastActiveAt < loadableVictim.lastActiveAt) {
+            loadableVictim = { agentId, lastActiveAt: entry.lastActiveAt }
+          }
+        } else {
+          if (!ephemeralVictim || entry.lastActiveAt < ephemeralVictim.lastActiveAt) {
+            ephemeralVictim = { agentId, lastActiveAt: entry.lastActiveAt }
+          }
+        }
+      }
+
+      if (this.entries.size <= targetSize) break
+      const victim = loadableVictim ?? ephemeralVictim
+      if (!victim) break
+      if (this.dispose(victim.agentId)) {
+        this.evictedCount += 1
+        evicted += 1
+      } else {
+        break
+      }
+    }
+    return evicted
+  }
+
+  getPoolStats(): AcpPoolStats {
+    let loadableCount = 0
+    let ephemeralCount = 0
+    let pinnedCount = 0
+    for (const entry of this.entries.values()) {
+      if (entry.supportsLoadSession) loadableCount += 1
+      else ephemeralCount += 1
+      if (!this.isEntryEvictable(entry)) pinnedCount += 1
+    }
+    return {
+      size: this.entries.size,
+      maxLiveProcesses: this.getMaxLiveProcesses(),
+      loadableCount,
+      ephemeralCount,
+      pinnedCount,
+      evictedCount: this.evictedCount,
+    }
   }
 
   getCancelSettleTimeoutMs(): number {
@@ -614,7 +861,7 @@ export class AcpSessionPool {
     const entry = this.entries.get(agentId)
     if (!entry) return undefined
     if (!entry.client.isAlive()) {
-      this.entries.delete(agentId)
+      this.cleanupDeadEntry(agentId, entry)
       return undefined
     }
     return entry
@@ -670,6 +917,12 @@ export class AcpSessionPool {
     }
     if (existing) {
       this.dispose(agentId)
+    }
+
+    const maxLive = this.getMaxLiveProcesses()
+    if (this.entries.size >= maxLive) {
+      this.sweepIdle()
+      this.evictForCapacity(Math.max(0, maxLive - 1), agentId)
     }
 
     const cliEnvResult = options?.resolveCliEnv ? await options.resolveCliEnv().catch(() => null) : null
@@ -769,6 +1022,7 @@ export class AcpSessionPool {
       if (remoteSessionId !== savedId && onRemoteSessionId) {
         await onRemoteSessionId(remoteSessionId).catch(() => undefined)
       }
+      const now = Date.now()
       const entry: PooledAcpEntry = {
         key,
         acp: { ...acp, remoteSessionId },
@@ -776,6 +1030,7 @@ export class AcpSessionPool {
         remoteSessionId,
         cwd,
         supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+        supportsLoadSession: Boolean(init.agentCapabilities?.loadSession),
         biuMcpAttached,
         biuCliAttached,
         ...(cliEnvResult?.revoke ? { revokeCliEnv: cliEnvResult.revoke } : {}),
@@ -788,11 +1043,20 @@ export class AcpSessionPool {
             : Number.MAX_SAFE_INTEGER,
         mcpMeta,
         ...(models ? { models } : {}),
-        lastActiveAt: Date.now(),
+        createdAt: now,
+        lastActiveAt: now,
+        pendingPermissions: 0,
         turnTokenSeq: 0,
         activeTurnToken: 0,
       }
+      client.onProcessExit(() => {
+        this.cleanupDeadEntry(agentId, entry)
+      })
       this.entries.set(agentId, entry)
+      this.ensureSweeperStarted()
+      if (this.entries.size > this.getMaxLiveProcesses()) {
+        this.evictForCapacity(this.getMaxLiveProcesses(), agentId)
+      }
       return entry
     } catch (error) {
       client.close()
@@ -973,27 +1237,34 @@ export class AcpSessionPool {
     const entry = this.entries.get(agentId)
     if (!entry) return false
     this.entries.delete(agentId)
-    entry.client.close()
     if (entry.revokeCliEnv) {
       const revoke = entry.revokeCliEnv
       entry.revokeCliEnv = undefined
       void revoke().catch(() => undefined)
     }
+    entry.client.close()
+    this.stopSweeperIfEmpty()
     return true
   }
 
   disposeAll(): void {
     this.pendingConfigSyncs.clear()
-    for (const [agentId, entry] of this.entries) {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer)
+      this.sweepTimer = null
+    }
+    activeAcpPools.delete(this)
+    const entries = [...this.entries]
+    this.entries.clear()
+    for (const [agentId, entry] of entries) {
       unbindAgentTokenContextsByAgent(agentId)
-      entry.client.close()
       if (entry.revokeCliEnv) {
         const revoke = entry.revokeCliEnv
         entry.revokeCliEnv = undefined
         void revoke().catch(() => undefined)
       }
+      entry.client.close()
     }
-    this.entries.clear()
   }
 
   size(): number {
@@ -1459,22 +1730,20 @@ export class AcpAgentRunner implements AgentRunner {
         ...(params.toolCall?.kind ? { kind: params.toolCall.kind } : {}),
         ...(params.toolCall?.locations?.length ? { locations: params.toolCall.locations } : {}),
       }
+      entry.pendingPermissions += 1
       try {
         const allowed = await approvals.requestExternal({ name: toolName, args, agentId: this.agentId }, this.signal)
         return pickAcpPermissionOption(params.options, allowed)
       } catch {
         return { outcome: 'cancelled' as const }
+      } finally {
+        entry.pendingPermissions = Math.max(0, entry.pendingPermissions - 1)
       }
     }
 
     entry.client.setHandlers({
       onSessionUpdate: handleSessionUpdate,
       onPermissionRequest: handlePermissionRequest,
-      onExit: () => {
-        if (this.pool.get(this.agentId)?.client === entry.client) {
-          this.pool.dispose(this.agentId)
-        }
-      },
     })
 
     let cancelTimeout: ReturnType<typeof setTimeout> | null = null
@@ -1698,10 +1967,12 @@ export class AcpAgentRunner implements AgentRunner {
       clearCancelTimeout()
       clearChunkTimer()
       this.signal.removeEventListener('abort', onAbort)
+      entry.lastActiveAt = Date.now()
       if (entry.activeTurnToken === turnToken) {
         entry.activeTurnToken = 0
       }
       if (entry.activeTurnToken === 0) {
+        // Clears only per-turn handlers; persistent onProcessExit remains attached on the client.
         entry.client.setHandlers({})
       }
     }

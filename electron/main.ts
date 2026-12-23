@@ -783,6 +783,7 @@ async function startHost() {
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     env: {
       ...process.env,
+      UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(requestedPort),
       BIU_PORT_FALLBACK: '1',

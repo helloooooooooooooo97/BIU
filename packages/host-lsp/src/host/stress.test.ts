@@ -104,10 +104,10 @@ describe('host-lsp stress & stability', () => {
 
   test('times out hanging RPC and cleans pending map entry', async () => {
     const prev = process.env.BIU_LSP_RPC_TIMEOUT_MS
-    process.env.BIU_LSP_RPC_TIMEOUT_MS = '120'
     try {
       const { ctx } = await setupLspContext()
       await ctx.lsp.start(process.execPath, ['-e', fakeLspScript('hang-hover')])
+      process.env.BIU_LSP_RPC_TIMEOUT_MS = '120'
       await expect(ctx.lsp.hover('sample.ts', 0, 0)).rejects.toThrow(/timeout/i)
       expect(ctx.lsp.getGaugeStats().pendingRpc).toBe(0)
     } finally {

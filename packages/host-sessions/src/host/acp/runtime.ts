@@ -96,7 +96,17 @@ export class AcpRuntimeService extends Service {
     }
 
     bindObservability(ctx, 'acpRuntime.observability', (obs) =>
-      obs.registerGauge('acpRuntime', () => ({ acpProcesses: this.pool.size() })),
+      obs.registerGauge('acpRuntime', () => {
+        const stats = this.pool.getPoolStats()
+        return {
+          acpProcesses: stats.size,
+          maxLiveProcesses: stats.maxLiveProcesses,
+          loadableProcesses: stats.loadableCount,
+          ephemeralProcesses: stats.ephemeralCount,
+          pinnedProcesses: stats.pinnedCount,
+          evictedProcesses: stats.evictedCount,
+        }
+      }),
     )
   }
 

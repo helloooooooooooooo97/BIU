@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { buildAcpProcessEnv, resolveAcpBinaryPath } from './presets.ts'
+import { killProcessGroup, sanitizeAcpChildEnv, wrapAcpArgvWithOsPriority } from './process-priority.ts'
 
 export const ACP_PROTOCOL_VERSION = 1
 const DEFAULT_INIT_TIMEOUT_MS = 20_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+export const DEFAULT_LOAD_SESSION_TIMEOUT_MS = 60_000
 const MAX_STDERR_TAIL_CHARS = 4_000
 
 export interface AcpClientInfo {
@@ -133,10 +135,18 @@ export interface AcpSessionUpdateParams {
   update?: Record<string, unknown>
 }
 
+export interface AcpProcessExitInfo {
+  code: number | null
+  signal: NodeJS.Signals | null
+  stderr: string
+}
+
+export type AcpProcessExitListener = (info: AcpProcessExitInfo) => void
+
 export interface AcpClientHandlers {
   onSessionUpdate?: (params: AcpSessionUpdateParams) => void | Promise<void>
   onPermissionRequest?: (params: AcpPermissionRequestParams) => Promise<AcpPermissionOutcome>
-  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; stderr: string }) => void
+  onExit?: (info: AcpProcessExitInfo) => void
 }
 
 export interface AcpSpawnOptions {
@@ -188,6 +198,7 @@ export class AcpStdioClient {
   private stderrTail = ''
   private closed = false
   private handlers: AcpClientHandlers = {}
+  private processExitListeners = new Set<AcpProcessExitListener>()
   private resolvedCommand = ''
   initResult: AcpInitializeResult | null = null
 
@@ -195,6 +206,21 @@ export class AcpStdioClient {
 
   setHandlers(handlers: AcpClientHandlers) {
     this.handlers = handlers
+  }
+
+  /**
+   * Register a persistent process-exit listener that survives per-turn `setHandlers({})`
+   * resets (e.g. pool cleanup & CLI token revocation on unexpected idle crashes).
+   */
+  onProcessExit(listener: AcpProcessExitListener): () => void {
+    this.processExitListeners.add(listener)
+    return () => {
+      this.processExitListeners.delete(listener)
+    }
+  }
+
+  getPid(): number | undefined {
+    return this.child?.pid
   }
 
   isAlive(): boolean {
@@ -211,7 +237,7 @@ export class AcpStdioClient {
 
   async start(): Promise<void> {
     if (this.child) return
-    const env = buildAcpProcessEnv(this.opts.env)
+    const env = sanitizeAcpChildEnv(buildAcpProcessEnv(this.opts.env), 'acp')
     const command = this.opts.command.trim()
     if (!command) throw new Error('ACP command is required')
     const resolved = await resolveAcpBinaryPath(command, env)
@@ -236,11 +262,14 @@ export class AcpStdioClient {
     this.resolvedCommand = resolved
     const args = Array.isArray(this.opts.args) ? [...this.opts.args] : []
     const cwd = this.opts.cwd?.trim() || process.cwd()
+    const spawnArgv = wrapAcpArgvWithOsPriority([resolved, ...args], 'acp')
 
-    const child = spawn(resolved, args, {
+    const child = spawn(spawnArgv[0]!, spawnArgv.slice(1), {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
     })
     this.child = child
 
@@ -274,10 +303,18 @@ export class AcpStdioClient {
       this.failAllPending(
         new Error(`ACP 进程已退出（code=${code ?? 'null'}, signal=${signal ?? 'null'}）${suffix}`),
       )
+      const exitInfo: AcpProcessExitInfo = { code, signal, stderr: tail }
       try {
-        this.handlers.onExit?.({ code, signal, stderr: tail })
+        this.handlers.onExit?.(exitInfo)
       } catch {
         /* ignore */
+      }
+      for (const listener of [...this.processExitListeners]) {
+        try {
+          listener(exitInfo)
+        } catch {
+          /* ignore */
+        }
       }
     })
   }
@@ -520,7 +557,7 @@ export class AcpStdioClient {
         cwd: params.cwd,
         mcpServers: params.mcpServers ?? [],
       },
-      { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS, signal },
+      { timeoutMs: DEFAULT_LOAD_SESSION_TIMEOUT_MS, signal },
     )
   }
 
@@ -581,14 +618,12 @@ export class AcpStdioClient {
     } catch {
       /* ignore */
     }
-    try {
-      child.kill('SIGTERM')
-    } catch {
-      /* ignore */
-    }
+    killProcessGroup(child, 'SIGTERM')
     const forceKill = setTimeout(() => {
       try {
-        if (child.exitCode === null) child.kill('SIGKILL')
+        if (child.exitCode === null && child.signalCode === null) {
+          killProcessGroup(child, 'SIGKILL')
+        }
       } catch {
         /* ignore */
       }
