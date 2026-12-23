@@ -797,7 +797,6 @@ export const zhCN: Record<string, string> = {
   'workbench.switcher.aria': '切换工作台',
   'workbench.switcher.popoverAria': '工作台切换器',
   'workbench.switcher.followAgent': '跟随当前代理',
-  'workbench.switcher.followDesc': '每个代理各自保留独立布局',
   'workbench.switcher.customSection': '我的工作台',
   'workbench.switcher.newWorkbench': '新建工作台',
   'workbench.switcher.saveCurrent': '将当前布局另存为工作台',

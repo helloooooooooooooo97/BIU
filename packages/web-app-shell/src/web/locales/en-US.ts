@@ -797,7 +797,6 @@ export const enUS: Record<string, string> = {
   'workbench.switcher.aria': 'Switch workbench',
   'workbench.switcher.popoverAria': 'Workbench switcher',
   'workbench.switcher.followAgent': 'Follow active agent',
-  'workbench.switcher.followDesc': 'Each agent keeps its own layout',
   'workbench.switcher.customSection': 'Workbenches',
   'workbench.switcher.newWorkbench': 'New workbench',
   'workbench.switcher.saveCurrent': 'Save current layout as workbench',
