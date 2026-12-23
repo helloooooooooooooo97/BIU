@@ -14,8 +14,10 @@ import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.t
 import { chromeIcon } from './chrome-icon.ts'
 import {
   extractDragAgentId,
+  extractDragLeafId,
   hasAgentDragPayload,
   paintLiveChatSplitLayout,
+  setLeafDragPayload,
   type ChatSplitStore,
 } from './chat-split-store.ts'
 import {
@@ -35,6 +37,7 @@ import {
 const ChatLeafHeader = memo(function ChatLeafHeader({
   leafId,
   agentId,
+  store,
   session,
   sessionView,
   useSessionView,
@@ -49,6 +52,7 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
 }: {
   leafId: string
   agentId: string
+  store: ChatSplitStore
   session?: SessionListItem
   sessionView: SessionViewService
   useSessionView: ReturnType<typeof bindSessionView>
@@ -96,6 +100,19 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
           onCreateAgent={handleCreate}
           renaming={renaming}
           onRenameDone={() => setRenaming(false)}
+        />
+        <div
+          className="chat-header-drag-space"
+          draggable={splitActive}
+          data-testid={`chat-split-drag-${leafId}`}
+          onDragStart={(event) => {
+            if (!splitActive) return
+            store.getState().setDraggingLeaf(leafId, agentId)
+            setLeafDragPayload(event.dataTransfer, leafId, agentId)
+          }}
+          onDragEnd={() => {
+            store.getState().clearDrag()
+          }}
         />
       </div>
       <div className="chat-view-header-right">
@@ -236,14 +253,31 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
   }
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
-    const agentId = extractDragAgentId(store, event)
-    if (!agentId) return
-    event.preventDefault()
-    event.stopPropagation()
+    const sourceLeafId = extractDragLeafId(store, event)
     const rect = event.currentTarget.getBoundingClientRect()
     const target = store.getState().dropTarget
     const zone =
       target?.leafId === leaf.id ? target.zone : resolvePaneDropZone(event.clientX, event.clientY, rect)
+
+    if (sourceLeafId) {
+      event.preventDefault()
+      event.stopPropagation()
+      const outcome = store.getState().moveLeaf(sourceLeafId, leaf.id, zone)
+      if (outcome?.rootAgentChanged) {
+        onOpenInMain(outcome.rootAgentChanged)
+      }
+      if (outcome?.kind === 'moved') {
+        const nextFocusId = store.getState().focusedLeafId
+        const nextAgentId = store.getState().focusLeaf(nextFocusId)
+        if (nextAgentId) onFocusAgent?.(nextAgentId, nextFocusId)
+      }
+      return
+    }
+
+    const agentId = extractDragAgentId(store, event)
+    if (!agentId) return
+    event.preventDefault()
+    event.stopPropagation()
     const outcome = store.getState().dropAgentOnLeaf(agentId, leaf.id, zone)
     if (outcome?.kind === 'navigate') {
       onOpenInMain(outcome.agentId)
@@ -273,6 +307,7 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
           <ChatLeafHeader
             leafId={leaf.id}
             agentId={leafAgentId}
+            store={store}
             session={session}
             sessionView={sessionView}
             useSessionView={useSessionView}

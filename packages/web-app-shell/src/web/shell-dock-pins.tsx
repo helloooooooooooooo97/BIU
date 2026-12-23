@@ -20,6 +20,7 @@ import {
   subscribeMascotDance,
 } from '@biu/public-mascot'
 import { SessionConfigDialog } from '@biu/web-session-view/dialog'
+import { useStore } from 'zustand'
 import { AgentCapabilitiesPanel } from './agent-capabilities-popover.tsx'
 import {
   closeChatOverlay,
@@ -29,6 +30,8 @@ import {
   requestComposerFocus,
   subscribeChatOverlay,
 } from './chat-overlay.ts'
+import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
+import { isSplitTree } from './workbench-split-tree.ts'
 import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
 
 const ChatSidebar = lazy(() => import('./chat-sidebar.tsx').then((m) => ({ default: m.ChatSidebar })))
@@ -44,7 +47,11 @@ export function DockSessionMascot({
   const location = useLocation()
   const navigate = useNavigate()
   const agents = useSessionViewValue(useSessionView, (state) => state.sessions)
-  const activeId = useSessionViewValue(useSessionView, (state) => state.agentId)
+  const storeActiveId = useSessionViewValue(useSessionView, (state) => state.agentId)
+  const focusedSplitAgentId = useStore(chatSplitStore, (state) =>
+    isSplitTree(state.splitTree) ? getFocusedSplitAgentId(state) : null,
+  )
+  const activeId = focusedSplitAgentId || storeActiveId
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const onChatPage = isChatPagePath(location.pathname)
   const targetAgentId = activeId || agents[0]?.id || ''

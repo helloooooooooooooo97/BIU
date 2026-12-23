@@ -13,17 +13,13 @@
   overflow-x: auto;
   overflow-y: hidden;
   flex-wrap: nowrap;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
+  scrollbar-width: none;
 }
 
 .inspector-tabs::-webkit-scrollbar {
-  height: 6px;
-}
-
-.inspector-tabs::-webkit-scrollbar-thumb {
-  border-radius: var(--biu-radius-full);
-  background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent);
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .inspector-tab[data-dock-tip]::after {
@@ -584,15 +580,37 @@
 }
 
 .chat-split-stage .chat-crumb-trail {
-  width: 100%;
+  flex: 0 1 auto;
   max-width: 100%;
   overflow: hidden;
 }
 
-.chat-split-stage .chat-crumb-root,
+.chat-split-stage .chat-header-drag-space {
+  flex: 1 1 0%;
+  min-width: 12px;
+  height: 100%;
+  align-self: stretch;
+}
+
+.chat-split-stage .chat-header-drag-space[draggable='true'] {
+  cursor: grab;
+}
+
+.chat-split-stage .chat-header-drag-space[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.chat-split-stage .chat-crumb-root {
+  flex: none;
+}
+
 .chat-split-stage .chat-crumb-project {
   flex: 0 1 auto;
   min-width: 0;
+}
+
+.chat-split-stage .chat-crumb-project .chat-crumb-btn {
+  max-width: 160px;
 }
 
 .chat-split-stage .chat-crumb-leaf {
@@ -600,19 +618,19 @@
   min-width: 0;
 }
 
-@container chat-crumb-slot (max-width: 360px) {
+.chat-split-stage .chat-crumb-leaf .chat-crumb-btn {
+  max-width: 100%;
+}
+
+@container chat-crumb-slot (max-width: 460px) {
   .chat-crumb-root {
     display: none;
   }
 }
 
-@container chat-crumb-slot (max-width: 240px) {
+@container chat-crumb-slot (max-width: 300px) {
   .chat-crumb-project {
     display: none;
-  }
-
-  .chat-crumb-leaf .chat-crumb-btn {
-    max-width: 100%;
   }
 }
 

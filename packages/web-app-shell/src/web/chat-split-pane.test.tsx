@@ -95,6 +95,14 @@ describe('chat-split-store', () => {
     store.getState().closeLeaf(ROOT_LEAF_ID)
     expect(isSplitTree(store.getState().splitTree)).toBe(false)
     expect(listLeaves(store.getState().splitTree)[0]?.activeTab).toBe('agent-f')
+
+    // Moving a leaf to another leaf's center swaps their agents
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'agent-g')
+    const rightLeafId = listLeaves(store.getState().splitTree)[1]!.id
+    const swapOutcome = store.getState().moveLeaf(rightLeafId, ROOT_LEAF_ID, 'center')
+    expect(swapOutcome?.kind).toBe('moved')
+    expect(swapOutcome?.rootAgentChanged).toBe('agent-g')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['agent-g', 'agent-f'])
   })
 
   it('encodes and extracts sidebar agent drag payloads via MIME and text/plain fallback', () => {
@@ -206,6 +214,7 @@ describe('ChatSplitStage', () => {
     expect(secondScope.getByTestId('chat-crumb-project').textContent).toContain('sxkh')
     expect(secondScope.getByTestId('chat-crumb-agent').textContent).toContain('Split Agent Two')
     expect(secondScope.getByTestId('chat-header-more')).toBeTruthy()
+    expect(secondScope.getByTestId(`chat-split-drag-${secondLeafId}`).getAttribute('draggable')).toBe('true')
 
     // Focusing/clicking inside a leaf makes that leaf focused and reports its agent globally
     onFocusAgent.mockClear()
