@@ -1447,7 +1447,6 @@ export const ChatSidebar = memo(function ChatSidebar({
               />
             ) : null}
             <ChatCount count={wtTotalCount} />
-            {wtStatusNode}
             {wtMoreButton}
             {dagRootId ? (
               <button
@@ -1469,6 +1468,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <PipelineTopologyGlyph {...chromeIcon} />
               </button>
             ) : null}
+            {wtStatusNode}
           </div>
           <SidebarFold
             open={!wtCollapsed}
@@ -1684,7 +1684,6 @@ export const ChatSidebar = memo(function ChatSidebar({
             <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
           </div>
           <ChatCount count={wtTotalCount} />
-          {wtStatusNode}
           {wtMoreButton}
           <button
             type="button"
@@ -1703,6 +1702,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           >
             <PlusIcon {...chromeIcon} />
           </button>
+          {wtStatusNode}
         </div>
         <SidebarFold
           open={!wtCollapsed}
