@@ -1521,3 +1521,39 @@ test('groupSessionsByProject preserves full worktree, pipeline, and race groups 
   assert.equal(countSidebarGroupSessions(cyclicGroups[0]!), 2)
   assert.equal(cyclicGroups[0]!.worktrees?.length, 1, 'one worktree breaks the cycle and anchors at top level')
 })
+
+test('groupSessionsByProject keeps worktree delivery status across sibling sessions even if one lacks it', () => {
+  const groups = groupSessionsByProject([
+    item({
+      id: 'wt-selected',
+      updatedAt: 20,
+      project: {
+        name: 'feat-dot',
+        path: '/repo/biu/.worktrees/feat-dot',
+        repoRoot: '/repo/biu',
+        isWorktree: true,
+        worktreeName: 'feat-dot',
+        branch: 'feat/dot',
+        boundAt: 1,
+      },
+    }),
+    item({
+      id: 'wt-sibling',
+      updatedAt: 10,
+      project: {
+        name: 'feat-dot',
+        path: '/repo/biu/.worktrees/feat-dot',
+        repoRoot: '/repo/biu',
+        isWorktree: true,
+        worktreeName: 'feat-dot',
+        branch: 'feat/dot',
+        boundAt: 1,
+        worktreeStatus: 'dirty',
+        targetBranch: 'origin/main',
+      },
+    }),
+  ])
+  const wt = groups[0]?.worktrees?.[0]
+  assert.equal(wt?.worktreeStatus, 'dirty')
+  assert.equal(wt?.targetBranch, 'origin/main')
+})

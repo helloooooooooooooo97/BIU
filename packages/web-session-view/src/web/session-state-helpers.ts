@@ -230,6 +230,37 @@ export function isSameProjectMeta(
   )
 }
 
+/**
+ * When a partial `project` payload arrives for the same bound path without `worktreeStatus`
+ * (or `raceId`), keep the previously known values instead of clobbering them with `undefined`.
+ */
+export function preserveWorktreeStatus<T extends SessionProjectSummary>(
+  prev: SessionProjectSummary | undefined,
+  next: T | undefined,
+): (T & Pick<SessionProjectSummary, 'raceId' | 'worktreeStatus' | 'targetBranch' | 'aheadCount'>) | undefined {
+  if (!next) return undefined
+  if (!prev?.path || !next.path || prev.path !== next.path) return next
+  if (next.isWorktree === false) return next
+  const keepDelivery = next.worktreeStatus === undefined && prev.worktreeStatus !== undefined
+  const keepRaceId = next.raceId === undefined && prev.raceId !== undefined
+  if (!keepDelivery && !keepRaceId) return next
+  return {
+    ...next,
+    ...(keepRaceId ? { raceId: prev.raceId } : {}),
+    ...(keepDelivery
+      ? {
+          worktreeStatus: prev.worktreeStatus,
+          ...(next.targetBranch === undefined && prev.targetBranch !== undefined
+            ? { targetBranch: prev.targetBranch }
+            : {}),
+          ...(next.aheadCount === undefined && prev.aheadCount !== undefined
+            ? { aheadCount: prev.aheadCount }
+            : {}),
+        }
+      : {}),
+  }
+}
+
 function tagsEqual(a?: string[], b?: string[]): boolean {
   if (a === b) return true
   const lenA = a?.length ?? 0

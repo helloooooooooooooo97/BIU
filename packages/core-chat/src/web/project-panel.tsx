@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { SlotProps } from '@biu/web-slots'
-import type { ProjectViewService, ProjectViewState, SessionProjectMeta } from '@biu/web-slots/project-view'
+import {
+  normalizeSessionProjectMeta,
+  type ProjectViewService,
+  type ProjectViewState,
+  type SessionProjectMeta,
+} from '@biu/web-slots/project-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { apiFetch, translateApiError } from '@biu/web-client/api-client'
 import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
@@ -28,21 +33,6 @@ function useProjectViewState(projectView: ProjectViewService | undefined): Proje
   const subscribe = projectView?.subscribe ?? NOOP_SUBSCRIBE
   const getSnapshot = () => (projectView ? projectView.get() : EMPTY_PROJECT_VIEW_STATE)
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
-function normalizeProjectMeta(
-  project?: Omit<SessionProjectMeta, 'path'> & { path?: string },
-): SessionProjectMeta | undefined {
-  if (!project?.path) return undefined
-  return {
-    name: project.name,
-    path: project.path,
-    boundAt: project.boundAt,
-    ...(project.repoRoot ? { repoRoot: project.repoRoot } : {}),
-    ...(project.isWorktree !== undefined ? { isWorktree: project.isWorktree } : {}),
-    ...(project.worktreeName ? { worktreeName: project.worktreeName } : {}),
-    ...(project.branch ? { branch: project.branch } : {}),
-  }
 }
 
 function ProjectChipView({
@@ -121,14 +111,29 @@ function ScopedSessionProjectPanel({
   targetProject?: Omit<SessionProjectMeta, 'path'> & { path?: string }
   onTargetProjectChange?: (project: SessionProjectMeta | undefined) => void
 }) {
-  const [project, setProject] = useState<SessionProjectMeta | undefined>(() => normalizeProjectMeta(targetProject))
+  const [project, setProject] = useState<SessionProjectMeta | undefined>(() =>
+    normalizeSessionProjectMeta(targetProject),
+  )
   const [busy, setBusy] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
-    setProject(normalizeProjectMeta(targetProject))
-  }, [targetAgentId, targetProject?.name, targetProject?.path, targetProject?.boundAt, targetProject?.repoRoot, targetProject?.isWorktree, targetProject?.worktreeName, targetProject?.branch])
+    setProject(normalizeSessionProjectMeta(targetProject))
+  }, [
+    targetAgentId,
+    targetProject?.name,
+    targetProject?.path,
+    targetProject?.boundAt,
+    targetProject?.repoRoot,
+    targetProject?.isWorktree,
+    targetProject?.worktreeName,
+    targetProject?.branch,
+    targetProject?.raceId,
+    targetProject?.worktreeStatus,
+    targetProject?.targetBranch,
+    targetProject?.aheadCount,
+  ])
 
   useEffect(() => {
     setBusy(false)

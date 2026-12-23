@@ -6,9 +6,11 @@ import { getSessionTurns, invalidateSessionTurnsCache } from '../sessions-list.t
 import { invalidateSessionInboxCache } from '../session-http-api.ts'
 import {
   SESSION_TAIL_TURNS,
+  isSameProjectMeta,
   latestPersistedSessionSeq,
   mergeIncrementalSessionEvents,
   pendingInspectorPatch,
+  preserveWorktreeStatus,
   turnInProgress,
   type ConversationView,
   type SessionCacheEntry,
@@ -209,7 +211,13 @@ export class SessionThreadLoader {
         const nodes = eventsChanged ? this.host.buildNodes(events) : current.nodes
         const hasMoreOlder = typeof body.hasMore === 'boolean' ? body.hasMore : current.hasMoreOlder
         const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : current.totalTurns
-        const project = body.project !== undefined ? body.project : current.project
+        const listedProject = current.sessions.find((item) => item.id === agentId)?.project
+        const baselineProject =
+          current.project?.path === body.project?.path
+            ? preserveWorktreeStatus(listedProject, current.project)
+            : listedProject
+        const project =
+          body.project !== undefined ? preserveWorktreeStatus(baselineProject, body.project) : current.project
         this.putCache(agentId, {
           events,
           nodes,
@@ -219,7 +227,7 @@ export class SessionThreadLoader {
         })
         if (!eventsChanged) {
           this.host.replace({
-            ...(project !== current.project ? { project } : {}),
+            ...(!isSameProjectMeta(project, current.project) ? { project } : {}),
             ...(totalTurns !== current.totalTurns ? { totalTurns } : {}),
             ...(hasMoreOlder !== current.hasMoreOlder ? { hasMoreOlder } : {}),
             ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
@@ -249,6 +257,13 @@ export class SessionThreadLoader {
       const nodes = this.host.buildNodes(events)
       const hasMoreOlder = Boolean(body.hasMore)
       const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : 0
+      const listedProject = current.sessions.find((item) => item.id === agentId)?.project
+      const baselineProject =
+        current.project?.path === body.project?.path
+          ? preserveWorktreeStatus(listedProject, current.project)
+          : listedProject
+      const project =
+        body.project !== undefined ? preserveWorktreeStatus(baselineProject, body.project) : undefined
       const sameLen = events.length === current.events.length
       const sameTail =
         sameLen &&
@@ -257,7 +272,7 @@ export class SessionThreadLoader {
       this.putCache(agentId, {
         events,
         nodes,
-        project: body.project,
+        project,
         hasMoreOlder,
         totalTurns,
       })
@@ -266,7 +281,7 @@ export class SessionThreadLoader {
         !current.switchingSession &&
         (current.nodes.length > 0 || unchangedHydratedEmpty) &&
         sameTail &&
-        body.project?.path === current.project?.path &&
+        isSameProjectMeta(project, current.project) &&
         current.totalTurns === totalTurns
       ) {
         this.host.replace({
@@ -279,7 +294,7 @@ export class SessionThreadLoader {
         agentId: body.id || agentId,
         events,
         nodes,
-        project: body.project,
+        project,
         hasMoreOlder,
         totalTurns,
         trajectory: this.host.wantsTrajectory(view) ? current.trajectory : [],
@@ -297,6 +312,13 @@ export class SessionThreadLoader {
 
   private applyCached(agentId: string, cached: SessionCacheEntry, view: ConversationView) {
     const state = this.host.getState()
+    const listedProject = state.sessions.find((item) => item.id === agentId)?.project
+    const project =
+      listedProject && (!cached.project || listedProject.path === cached.project.path)
+        ? listedProject.worktreeStatus !== undefined
+          ? listedProject
+          : preserveWorktreeStatus(cached.project, listedProject)
+        : cached.project
     this.hydratedThreads.add(agentId)
     this.host.setHoldPreviousThread(false)
     this.host.replace({
@@ -304,7 +326,7 @@ export class SessionThreadLoader {
       events: cached.events,
       nodes: cached.nodes,
       trajectory: [],
-      project: cached.project,
+      project,
       view,
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
