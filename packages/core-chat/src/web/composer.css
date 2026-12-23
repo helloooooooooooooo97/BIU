@@ -38,6 +38,7 @@ html:not(.dark) .composer-plus {
 
 .composer-pill.is-expanded .composer-pill-row,
 .composer-pill.has-chips .composer-pill-row {
+  grid-template-rows: minmax(0, auto) auto;
   grid-template-areas:
     "editor editor editor"
     "plus . right";
@@ -80,9 +81,12 @@ html:not(.dark) .composer-plus {
   grid-area: editor;
   position: relative;
   min-width: 0;
-  max-height: calc(8 * 28px);
+  min-height: 0;
+  max-height: min(calc(8 * 28px), 35vh);
+  max-height: min(calc(8 * 28px), 35dvh);
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .chat-overlay-panel .composer-editor {
@@ -716,6 +720,7 @@ html:not(.dark) .composer-plus {
 
   .composer-pill-row {
     grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+    grid-template-rows: minmax(0, auto) auto;
     grid-template-areas:
       "editor editor editor"
       "plus . right";
@@ -883,6 +888,11 @@ html:not(.dark) .composer-plus {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: min(160px, 24vh);
+  max-height: min(160px, 24dvh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   padding: 0;
   list-style: none;

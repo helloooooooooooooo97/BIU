@@ -282,6 +282,7 @@ export function handleComposerEditorKeyDown(opts: {
   }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
+    event.stopPropagation()
     if (!event.repeat) {
       opts.requestSubmit()
     }

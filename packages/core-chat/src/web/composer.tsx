@@ -181,6 +181,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const pickKeysRef = useRef(new Set<string>())
   const activeDraftSessionRef = useRef<string | null>(null)
   const restoringDraftRef = useRef(false)
+  const submittingRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const [hasEditorPicks, setHasEditorPicks] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
@@ -536,14 +537,15 @@ const ChatComposerCore = memo(function ChatComposerCore({
     takeDroppedRef.current = takeDroppedFiles
   })
 
-  function clearInput() {
+  function clearInput(opts?: { revokeImages?: boolean }) {
+    const shouldRevoke = opts?.revokeImages ?? true
     resetCanSubmit()
     cancelDraftTimer()
     runComposerCommands(editor, (ed) => ed.commands.clearContent(true))
     closeSlash(editor)
     setPicked([])
     setHasEditorPicks(false)
-    setPendingImages(revokePendingImages)
+    setPendingImages((prev) => (shouldRevoke ? revokePendingImages(prev) : []))
     pickKeysRef.current = new Set()
     setExpanded(false)
   }
@@ -594,6 +596,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
       if (item) pickTool(item.name)
       return
     }
+    if (submittingRef.current) return
     cancelCanSubmitTimer()
     const packedEditor = serializeComposer(editor)
     const content = packedEditor.plain.trim()
@@ -603,28 +606,86 @@ const ChatComposerCore = memo(function ChatComposerCore({
         const shouldFlushNow =
           !pending || isAcp || inbox.every((item) => item.kind === 'steer') || !target.steerInbox
         const triggerSend = shouldFlushNow ? () => target.flushInbox() : () => target.steerInbox!()
-        await runBoolSafe(() => triggerSend().then(() => undefined))
+        submittingRef.current = true
+        try {
+          await runBoolSafe(() => triggerSend().then(() => undefined))
+        } finally {
+          submittingRef.current = false
+        }
       }
       return
     }
-    const result = await sendComposerPayload(
-      target,
-      packedEditor.text,
-      picked,
-      pendingImages,
-    )
-    if (result !== true) {
-      /* error 已写入 sessionView；输入与待发图片保留 */
-      return
-    }
-    clearInput()
-    pick?.clear()
-    const id = embed ? target.agentId : (sessionView?.get().agentId ?? target.agentId)
-    if (id) {
-      clearDraft(id)
+
+    const submitAgentId = embed ? target.agentId : (sessionView?.get().agentId ?? target.agentId)
+    const submittedText = packedEditor.text
+    const submittedRefs = packedEditor.refs.slice()
+    const submittedJson = composerEditorReady(editor) ? editor.getJSON() : null
+    const submittedPicked = picked.slice()
+    const submittedImages = pendingImages.slice()
+    const submittedPickRefs = pick?.refs.slice() ?? []
+
+    submittingRef.current = true
+    // 同步立即清空输入框与待发状态，防止异步入队/发送期间连按回车重复提交
+    runWithBoolFlag(restoringDraftRef, () => {
+      clearInput({ revokeImages: false })
+      pick?.clear()
+    })
+    if (submitAgentId) {
+      clearDraft(submitAgentId)
       cancelDraftTimer()
     }
-    if (!embed && id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
+
+    try {
+      const result = await sendComposerPayload(
+        target,
+        submittedText,
+        submittedPicked,
+        submittedImages,
+      )
+      if (result !== true) {
+        /* error 已写入 sessionView；若仍在原会话且用户未输入新内容，则回填草稿与待发附件 */
+        const currentId = embed
+          ? live.current.target.agentId
+          : (sessionView?.get().agentId ?? live.current.target.agentId)
+        const currentPacked = serializeComposer(editorRef.current)
+        const canRestore =
+          currentId === submitAgentId &&
+          !currentPacked.plain.trim() &&
+          currentPacked.refs.length === 0 &&
+          live.current.picked.length === 0 &&
+          live.current.pendingImages.length === 0
+        if (canRestore) {
+          runWithBoolFlag(restoringDraftRef, () => {
+            const ed = editorRef.current
+            if (composerEditorReady(ed)) {
+              if (submittedJson) runComposerCommands(ed, (cur) => cur.commands.setContent(submittedJson))
+              else if (submittedText) runComposerCommands(ed, (cur) => cur.commands.setContent(jsonFromDraft(submittedText)))
+              pickKeysRef.current = collectPickKeys(ed)
+            }
+            if (submittedPickRefs.length && pickLatestRef.current && !pickLatestRef.current.picking) {
+              pickLatestRef.current.addMany(submittedPickRefs)
+            }
+            setHasEditorPicks(submittedRefs.length > 0)
+            setPicked(submittedPicked)
+            setPendingImages(submittedImages)
+            scheduleCanSubmit(submittedText, submittedPicked, submittedRefs.length, submittedImages.length)
+          })
+          if (submitAgentId && submittedText.trim()) writeDraft(submitAgentId, submittedText)
+        } else {
+          revokePendingImages(submittedImages)
+          if (submitAgentId && submittedText.trim() && !readDraftMap()[submitAgentId]) {
+            writeDraft(submitAgentId, submittedText)
+          }
+        }
+        return
+      }
+      revokePendingImages(submittedImages)
+      if (!embed && submitAgentId && shouldNavigateToSession(location.pathname, submitAgentId)) {
+        navigate(`/agents/${submitAgentId}`)
+      }
+    } finally {
+      submittingRef.current = false
+    }
   }
 
   const modeValues = { thinking, speed, effort: reasoningEffort, context: contextWindow }

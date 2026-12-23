@@ -71,7 +71,8 @@ describe('useComposerTimers', () => {
       typeof handleComposerEditorKeyDown
     >[0]['view']
 
-    const first = new KeyboardEvent('keydown', { key: 'Enter', repeat: false, cancelable: true })
+    const first = new KeyboardEvent('keydown', { key: 'Enter', repeat: false, cancelable: true, bubbles: true })
+    const stopFirst = vi.spyOn(first, 'stopPropagation')
     const handledFirst = handleComposerEditorKeyDown({
       view: dummyView,
       event: first,
@@ -86,9 +87,11 @@ describe('useComposerTimers', () => {
     })
     assert.equal(handledFirst, true)
     assert.equal(first.defaultPrevented, true)
+    assert.equal(stopFirst.mock.calls.length, 1, 'Enter keydown must stop propagation')
     assert.equal(submits, 1)
 
-    const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true })
+    const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true })
+    const stopRepeat = vi.spyOn(repeated, 'stopPropagation')
     const handledRepeat = handleComposerEditorKeyDown({
       view: dummyView,
       event: repeated,
@@ -103,6 +106,7 @@ describe('useComposerTimers', () => {
     })
     assert.equal(handledRepeat, true)
     assert.equal(repeated.defaultPrevented, true)
+    assert.equal(stopRepeat.mock.calls.length, 1, 'repeated Enter keydown must stop propagation')
     assert.equal(submits, 1, 'repeated Enter keydown must not call requestSubmit a second time')
   })
 })
