@@ -86,6 +86,7 @@ const INSPECTOR_HOME_PATHS = [
   '/mcp',
   '/workspace-members',
   '/views',
+  '/automations',
   '/notices',
   '/comments',
   '/editor-blocks',
@@ -188,6 +189,13 @@ const INSPECTOR_COLLECTION_META_KEYS: Record<
     groupKey: 'workbench.inspector.group.system',
     groupTone: 'system',
     descKey: 'workbench.inspector.desc.views',
+  },
+  '/automations': {
+    labelKey: 'workbench.store.col.automations',
+    zhDefault: '自动化',
+    groupKey: 'workbench.inspector.group.system',
+    groupTone: 'system',
+    descKey: 'workbench.inspector.desc.automations',
   },
   '/notices': {
     labelKey: 'workbench.store.col.notices',

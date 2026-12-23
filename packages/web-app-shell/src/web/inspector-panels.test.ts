@@ -157,3 +157,12 @@ test('opened database tabs drop when the collection is gone', () => {
     ['database:/pages'],
   )
 })
+
+test('automations collection belongs to system group and is ranked with system tables', () => {
+  const meta = inspectorCollectionMeta('database:/automations', '自动化', '', 'zh-CN')
+  assert.equal(meta.path, '/automations')
+  assert.equal(meta.groupTone, 'system')
+  assert.equal(meta.label, '自动化')
+  assert.ok(inspectorHomeRank('database:/automations') > inspectorHomeRank('database:/views'))
+  assert.ok(inspectorHomeRank('database:/automations') < inspectorHomeRank('database:/notices'))
+})

@@ -13,6 +13,7 @@ export const automationsEnUS: Record<string, string> = {
   'automation.drawer.empty': 'No automation rules in this collection yet',
   'automation.drawer.emptyHint': 'React to record changes, inbound webhooks, or cron schedules to wake/spawn agents, fire webhooks, or update records.',
   'automation.drawer.loading': 'Loading automations…',
+  'automation.detail.deleted': 'This automation rule has been deleted.',
   'automation.scope.personal': 'Personal',
   'automation.scope.workspace': 'Workspace',
   'automation.status.enabled': 'Enabled',

@@ -27,6 +27,7 @@ export function idleTableIconKind(icon?: string) {
   if (name === 'cursor' || name === 'cursor-arrow-rays') return 'cursor'
   if (name === 'academic-cap' || name === 'skill' || name === 'skills') return 'skill'
   if (name === 'document' || name === 'document-text' || name === 'page') return 'page'
+  if (name === 'bolt' || name === 'zap') return 'bolt'
   if (name === 'tag' || name === 'rectangle-stack' || name === 'collection') return 'tag'
   if (name === 'circle-stack' || name === 'data' || name === 'database') return 'data'
   if (name === 'users' || name === 'user-group' || name === 'member' || name === 'members') return 'users'
@@ -50,7 +51,7 @@ export function TableGlyph({ icon, className = 'size-4' }: { icon?: string; clas
   }
   if (name === 'academic-cap' || name === 'skill' || name === 'skills') return <AcademicCapIcon aria-hidden className={className} />
   if (name === 'document' || name === 'document-text' || name === 'page') return <DocumentIcon aria-hidden className={className} />
-  if (name === 'bolt') return <BoltIcon aria-hidden className={className} />
+  if (name === 'bolt' || name === 'zap') return <BoltIcon aria-hidden className={className} />
   if (name === 'trash' || name === 'recycle') return <TrashIcon aria-hidden className={className} />
   if (name === 'link' || name === 'mcp') return <LinkIcon aria-hidden className={className} />
   if (name === 'bell') return <BellIcon aria-hidden className={className} />

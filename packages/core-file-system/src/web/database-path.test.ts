@@ -70,6 +70,7 @@ test('members and views are system collections; blocks and comments are index da
     { path: '/workspace-members' },
     { path: '/plugins' },
     { path: '/views' },
+    { path: '/automations' },
     { path: '/notices' },
     { path: '/comments' },
     { path: '/trash' },
@@ -87,7 +88,7 @@ test('members and views are system collections; blocks and comments are index da
   )
   assert.deepEqual(
     system.map((item) => item.path),
-    ['/workspace-members', '/views', '/notices', '/comments', '/editor-blocks', '/trash'],
+    ['/workspace-members', '/views', '/automations', '/notices', '/comments', '/editor-blocks', '/trash'],
   )
   assert.deepEqual(
     publicTables.map((item) => item.path),

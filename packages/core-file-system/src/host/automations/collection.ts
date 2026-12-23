@@ -108,7 +108,7 @@ export function automationsCollection(
       blurb:
         '工作区自动化规则（独立权限，不支持公开分享）。管理权限跟规则本身的 scope（personal / workspace）走，执行身份固定绑定 runAsAccountId（只读）。绑定视图 view_ref 仅作可选筛选条件引用。Webhook 凭证与动作密钥在文件系统中自动脱敏，如需轮换密钥或查看运行记录请使用 /api/db/automations。',
       order: 33,
-      icon: 'zap',
+      icon: 'bolt',
     },
     records: {
       create: true,

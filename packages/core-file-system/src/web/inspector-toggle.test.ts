@@ -63,6 +63,8 @@ test('collection and field glyphs map each domain to distinct icons and data att
   assert.equal(idleTableIconKind('users'), 'users')
   assert.equal(idleTableIconKind('academic-cap'), 'skill')
   assert.equal(idleTableIconKind('tag'), 'tag')
+  assert.equal(idleTableIconKind('bolt'), 'bolt')
+  assert.equal(idleTableIconKind('zap'), 'bolt')
 
   const renderGlyphSvg = (icon: string) => {
     const view = render(createElement(TableGlyph, { icon }))

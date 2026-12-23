@@ -8,12 +8,15 @@ import type {
   AutomationStatus,
   AutomationTrigger,
 } from '@biu/type-file-system'
+import { AUTOMATIONS_COLLECTION_PATH } from '../../paths.ts'
+import { emitFsdbChangeWithMeta } from '../fsdb-events.ts'
 
 export const FSDB_AUTOMATIONS_CHANGE_EVENT = 'biu:fsdb-automations-change'
 
 export function emitAutomationsChanged(collectionPath?: string) {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(FSDB_AUTOMATIONS_CHANGE_EVENT, { detail: { collectionPath } }))
+  emitFsdbChangeWithMeta({ scope: 'records', path: AUTOMATIONS_COLLECTION_PATH })
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {

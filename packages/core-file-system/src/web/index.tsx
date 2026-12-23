@@ -55,7 +55,8 @@ import {
   collectionNavKey,
 } from './nav-boot.ts'
 import { defaultViewId, hasPulledSavedViews, viewForPath } from './view-storage.ts'
-import { DATA_COLLECTION_PATH, DATA_MODULE, DATA_MODULE_ID, DATA_MODULE_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH, PAGE_BLOCKS_COLLECTION_PATH, VIEWS_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, sortDataCollections } from './database-path.ts'
+import { AUTOMATIONS_COLLECTION_PATH, DATA_COLLECTION_PATH, DATA_MODULE, DATA_MODULE_ID, DATA_MODULE_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH, PAGE_BLOCKS_COLLECTION_PATH, VIEWS_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, sortDataCollections } from './database-path.ts'
+import { automationsChrome } from './automations/automations-chrome.tsx'
 import { dataChrome, setViaDataCrumbs, subscribeViaDataCrumbs, viaDataCrumbsOn, viaDataViewId } from './data-chrome.ts'
 import { writeMainDataRoute } from './main-data-route.ts'
 import { memberChrome } from './member-chrome.tsx'
@@ -399,6 +400,7 @@ export function apply(ctx: Context) {
     const defaults = ui.decorate(DEFAULT_CHROME_PATH, { Properties: RecordProperties })
     const dataUi = ui.decorate(DATA_COLLECTION_PATH, dataChrome)
     const views = ui.decorate(VIEWS_COLLECTION_PATH, viewsChrome)
+    const automationsUi = ui.decorate(AUTOMATIONS_COLLECTION_PATH, automationsChrome)
     const tagsUi = ui.decorate(TAGS_COLLECTION_PATH, tagsChrome)
     const pagesUi = ui.decorate(PAGES_COLLECTION_PATH, pagesChrome)
     const membersUi = ui.decorate(WORKSPACE_MEMBERS_COLLECTION_PATH, memberChrome)
@@ -410,6 +412,7 @@ export function apply(ctx: Context) {
       defaults.dispose()
       dataUi.dispose()
       views.dispose()
+      automationsUi.dispose()
       tagsUi.dispose()
       pagesUi.dispose()
       membersUi.dispose()
