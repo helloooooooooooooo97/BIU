@@ -17,6 +17,7 @@ import {
 import {
   emptyThreadResetPatch,
   isSameProjectMeta,
+  preserveSessionsWorktreeStatus,
   preserveWorktreeStatus,
   sessionsEqual,
   type ApprovalItem,
@@ -73,9 +74,10 @@ export class SessionMutationsController {
   async refreshSessions(opts?: { refresh?: boolean }) {
     const gen = this.workspaceGen
     try {
-      const fetched = await getSessionsList<SessionListItem>(opts)
-      if (!fetched || gen !== this.workspaceGen) return
+      const fetchedRaw = await getSessionsList<SessionListItem>(opts)
+      if (!fetchedRaw || gen !== this.workspaceGen) return
       const state = this.host.getState()
+      const fetched = preserveSessionsWorktreeStatus(state.sessions, fetchedRaw, state.project)
       const presentIds = new Set(fetched.map((item) => item.id))
 
       // Hydrate Host-authoritative state + engine + title + mascot into the single store.
@@ -93,16 +95,22 @@ export class SessionMutationsController {
       })
       const approvalsChanged = prunedApprovals.length !== state.approvals.length
       const sessionsChanged = !sessionsEqual(state.sessions, fetched)
-      if (!sessionsChanged && !approvalsChanged) return
+      const currentId = state.agentId
+      const currentItem = currentId ? fetched.find((item) => item.id === currentId) : undefined
+      const nextActiveProject = currentItem?.project?.path
+        ? preserveWorktreeStatus(state.project, currentItem.project)
+        : undefined
+      const activeProjectChanged = Boolean(
+        nextActiveProject && !isSameProjectMeta(state.project, nextActiveProject),
+      )
+      if (!sessionsChanged && !approvalsChanged && !activeProjectChanged) return
 
       const patch: Partial<SessionViewState> = {}
-      const currentId = state.agentId
       if (sessionsChanged) {
         patch.sessions = fetched
-        const currentItem = currentId ? fetched.find((item) => item.id === currentId) : undefined
-        if (currentItem?.project?.path && !state.project?.path) {
-          patch.project = currentItem.project
-        }
+      }
+      if (activeProjectChanged && nextActiveProject) {
+        patch.project = nextActiveProject
       }
       if (approvalsChanged) patch.approvals = prunedApprovals
       this.host.replace(patch)
@@ -177,10 +185,18 @@ export class SessionMutationsController {
     const listedProject = agentId
       ? state.sessions.find((item) => item.id === agentId)?.project
       : undefined
+    const siblingProject =
+      project?.path
+        ? state.sessions.find(
+            (item) =>
+              item.project?.path === project.path && item.project?.worktreeStatus !== undefined,
+          )?.project
+        : undefined
+    const baselineFromList = preserveWorktreeStatus(siblingProject, listedProject) ?? siblingProject
     const baselineProject =
       state.project?.path === project?.path
-        ? preserveWorktreeStatus(listedProject, state.project)
-        : listedProject
+        ? preserveWorktreeStatus(baselineFromList, state.project)
+        : baselineFromList
     const nextProject = preserveWorktreeStatus(baselineProject, project)
     const sameProject = isSameProjectMeta(state.project, nextProject)
     const sessionsUnchanged =

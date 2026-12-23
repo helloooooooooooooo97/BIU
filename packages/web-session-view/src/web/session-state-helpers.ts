@@ -261,6 +261,73 @@ export function preserveWorktreeStatus<T extends SessionProjectSummary>(
   }
 }
 
+/**
+ * Reconciles a freshly fetched session list against previously known worktree delivery metadata.
+ * When a fetched session keeps the same bound worktree path but arrives without `worktreeStatus`
+ * (or `raceId`), preserves the previously known metadata from that session, any sibling session
+ * in the same worktree, or the active session's `project` so sidebar delivery icons never flicker.
+ */
+export function preserveSessionsWorktreeStatus(
+  prevSessions: readonly SessionListItem[],
+  nextSessions: SessionListItem[],
+  activeProject?: SessionProjectSummary,
+): SessionListItem[] {
+  const prevById = new Map<string, SessionProjectSummary>()
+  const prevByPath = new Map<string, SessionProjectSummary>()
+
+  const recordPathMeta = (project?: SessionProjectSummary) => {
+    if (!project) return
+    const p = project.path?.trim()
+    if (!p || project.isWorktree === false) return
+    const existing = prevByPath.get(p)
+    if (!existing) {
+      if (project.worktreeStatus !== undefined || project.raceId !== undefined) {
+        prevByPath.set(p, project)
+      }
+      return
+    }
+    const merged = preserveWorktreeStatus(existing, project)
+    if (merged && (merged.worktreeStatus !== undefined || merged.raceId !== undefined)) {
+      prevByPath.set(p, merged)
+    }
+  }
+
+  for (const item of prevSessions) {
+    if (item.project?.path) {
+      prevById.set(item.id, item.project)
+      recordPathMeta(item.project)
+    }
+  }
+  if (activeProject?.path) {
+    recordPathMeta(activeProject)
+  }
+
+  // Also allow a fresh sibling in `nextSessions` to fill in a sibling missing delivery status.
+  const freshByPath = new Map<string, SessionProjectSummary>()
+  for (const item of nextSessions) {
+    const proj = item.project
+    const p = proj?.path?.trim()
+    if (!proj || !p || proj.isWorktree === false) continue
+    if (proj.worktreeStatus !== undefined) {
+      if (!freshByPath.has(p)) freshByPath.set(p, proj)
+    }
+  }
+
+  let changed = false
+  const reconciled = nextSessions.map((item) => {
+    const nextProject = item.project
+    if (!nextProject?.path || nextProject.isWorktree === false) return item
+    const pathKey = nextProject.path.trim()
+    let merged = preserveWorktreeStatus(freshByPath.get(pathKey), nextProject) ?? nextProject
+    merged = preserveWorktreeStatus(prevById.get(item.id), merged) ?? merged
+    merged = preserveWorktreeStatus(prevByPath.get(pathKey), merged) ?? merged
+    if (isSameProjectMeta(merged, nextProject)) return item
+    changed = true
+    return { ...item, project: merged }
+  })
+  return changed ? reconciled : nextSessions
+}
+
 function tagsEqual(a?: string[], b?: string[]): boolean {
   if (a === b) return true
   const lenA = a?.length ?? 0

@@ -1117,12 +1117,22 @@ export const ChatSidebar = memo(function ChatSidebar({
       if (typeof sessionView.refreshSessions === 'function') {
         try {
           await sessionView.refreshSessions({ refresh: true })
-          setWorktreeStatusOverrides((prev) => {
-            if (!(worktreePath in prev)) return prev
-            const copy = { ...prev }
-            delete copy[worktreePath]
-            return copy
-          })
+          const refreshedSessions = sessionView.get?.()?.sessions ?? []
+          const normalizedTarget = worktreePath.replace(/[\\/]+$/, '')
+          const hasConfirmedStatus =
+            next.worktreeStatus === undefined ||
+            refreshedSessions.some((item) => {
+              const p = item.project?.path?.trim().replace(/[\\/]+$/, '')
+              return p === normalizedTarget && item.project?.worktreeStatus !== undefined
+            })
+          if (hasConfirmedStatus) {
+            setWorktreeStatusOverrides((prev) => {
+              if (!(worktreePath in prev)) return prev
+              const copy = { ...prev }
+              delete copy[worktreePath]
+              return copy
+            })
+          }
         } catch {
           /* keep optimistic override */
         }

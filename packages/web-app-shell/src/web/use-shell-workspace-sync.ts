@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
@@ -338,16 +338,25 @@ export function useShellEventBridges({
     navigate(`${sessionAppPath(route.agentId)}?view=trajectory`, { replace: true })
   }, [locationPathname, navigate])
 
+  const attachingProjectRef = useRef(false)
+
   useEffect(() => {
-    void projectView.attachSession(agentId, project)
+    attachingProjectRef.current = true
+    try {
+      void projectView.attachSession(agentId, project)
+    } finally {
+      attachingProjectRef.current = false
+    }
   }, [agentId, project, projectView])
 
   useEffect(() => {
     const unsub = projectView.subscribe(() => {
+      if (attachingProjectRef.current) return
       const state = projectView.get()
       const current = sessionView.get()
       if (!state.agentId || state.agentId !== current.agentId) return
-      // attachSession 回写同内容时会再次进来；setProjectMeta 内部相等则 no-op，打断环
+      // Only propagate user-initiated projectView mutations (pick/bind/unbind) back to sessionView;
+      // attachSession echoes are suppressed by attachingProjectRef so stale renders never clobber metadata.
       sessionView.setProjectMeta(state.project)
     })
     return () => {
