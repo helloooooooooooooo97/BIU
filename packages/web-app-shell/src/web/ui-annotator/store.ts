@@ -33,8 +33,12 @@ export type UiCommentThread = {
   replies: UiCommentRecord[]
 }
 
+export type UiCommentStatusFilter = 'open' | 'resolved' | 'all'
+
 export type UiAnnotatorStoreSnapshot = {
   active: boolean
+  pinsVisible: boolean
+  statusFilter: UiCommentStatusFilter
   routePath: string
   items: UiCommentRecord[]
   loading: boolean
@@ -58,6 +62,8 @@ const UI_COMMENT_COLUMNS = [
 
 const INITIAL_STATE: UiAnnotatorStoreSnapshot = {
   active: false,
+  pinsVisible: false,
+  statusFilter: 'open',
   routePath: '/',
   items: [],
   loading: false,
@@ -96,10 +102,11 @@ export function useUiAnnotatorState(): UiAnnotatorStoreSnapshot {
 
 export function setUiAnnotatorActive(active: boolean) {
   setState((prev) => {
-    if (prev.active === active) return prev
+    if (prev.active === active && prev.pinsVisible === active) return prev
     return {
       ...prev,
       active,
+      pinsVisible: active,
       activePinId: active ? prev.activePinId : null,
     }
   })
@@ -109,8 +116,42 @@ export function toggleUiAnnotatorActive() {
   setUiAnnotatorActive(!state.active)
 }
 
+export function setUiAnnotatorPinsVisible(pinsVisible: boolean) {
+  setState((prev) => {
+    if (prev.pinsVisible === pinsVisible) return prev
+    return {
+      ...prev,
+      pinsVisible,
+      activePinId: pinsVisible ? prev.activePinId : null,
+    }
+  })
+}
+
+export function toggleUiAnnotatorPinsVisible() {
+  setUiAnnotatorPinsVisible(!state.pinsVisible)
+}
+
+export function setUiAnnotatorStatusFilter(statusFilter: UiCommentStatusFilter) {
+  setState((prev) => {
+    if (prev.statusFilter === statusFilter) return prev
+    const activeItem = prev.activePinId ? prev.items.find((item) => item.id === prev.activePinId) : null
+    const keepActive =
+      !activeItem || statusFilter === 'all' || activeItem.status === statusFilter
+    return {
+      ...prev,
+      statusFilter,
+      activePinId: keepActive ? prev.activePinId : null,
+    }
+  })
+}
+
 export function setUiAnnotatorActivePin(id: string | null) {
   setState((prev) => (prev.activePinId === id ? prev : { ...prev, activePinId: id }))
+}
+
+export function isUiCommentOnRoute(item: Pick<UiCommentRecord, 'targetPath' | 'anchor'>, rawRoute: string): boolean {
+  const routePath = extractUiRoutePath(rawRoute)
+  return item.targetPath === routePath || extractUiRoutePath(item.anchor.route) === routePath
 }
 
 export function uiCommentFromRecord(row: Record<string, unknown>): UiCommentRecord | null {
@@ -178,7 +219,6 @@ export async function loadUiCommentsForRoute(
         limit: 500,
         includeSchema: '0',
         columns: UI_COMMENT_COLUMNS.join(','),
-        filter: JSON.stringify({ targetPath: routePath }),
       },
       signal: opts?.signal,
       dedupe: opts?.fresh ? { fresh: true, shareInflightWhenFresh: true } : {},
@@ -192,10 +232,7 @@ export async function loadUiCommentsForRoute(
   const rows = Array.isArray(data?.items) ? data.items : []
   const parsed = rows
     .map(uiCommentFromRecord)
-    .filter((item): item is UiCommentRecord => {
-      if (!item) return false
-      return item.targetPath === routePath || extractUiRoutePath(item.anchor.route) === routePath
-    })
+    .filter((item): item is UiCommentRecord => item !== null)
 
   if (seq === loadSeq) {
     setState((prev) => ({ ...prev, routePath, items: parsed, loading: false }))
@@ -245,10 +282,12 @@ export async function createUiComment(input: {
   emitFsdbChange({ scope: 'records', path: '/comments' })
   const first = unwrapCreatedRecord(res.data)
   const created = first ? uiCommentFromRecord(first) : null
-  if (created && created.targetPath === state.routePath) {
+  if (created) {
     setState((prev) => ({
       ...prev,
       items: [...prev.items.filter((item) => item.id !== created.id), created],
+      pinsVisible: true,
+      statusFilter: prev.statusFilter === 'resolved' ? 'all' : prev.statusFilter,
       activePinId: created.id,
     }))
   }
@@ -302,11 +341,14 @@ export async function updateUiCommentStatus(id: string, status: 'open' | 'resolv
   })
   if (!res.ok) return false
   emitFsdbChange({ scope: 'records', path: '/comments' })
-  setState((prev) => ({
-    ...prev,
-    items: prev.items.map((item) => (item.id === id ? { ...item, status } : item)),
-    activePinId: status === 'resolved' && prev.activePinId === id ? null : prev.activePinId,
-  }))
+  setState((prev) => {
+    const stillVisible = prev.statusFilter === 'all' || prev.statusFilter === status
+    return {
+      ...prev,
+      items: prev.items.map((item) => (item.id === id ? { ...item, status } : item)),
+      activePinId: !stillVisible && prev.activePinId === id ? null : prev.activePinId,
+    }
+  })
   return true
 }
 

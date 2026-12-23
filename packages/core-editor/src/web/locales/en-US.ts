@@ -94,6 +94,11 @@ export const enUS = {
   'comment.ui.quote': 'Quoted Text',
   'comment.ui.copyJson': 'Copy JSON Context',
   'comment.ui.copied': 'Copied',
+  'comment.status.open': 'Open',
+  'comment.status.resolved': 'Resolved',
+  'comment.view.all': 'All Comments',
+  'comment.view.open': 'Open',
+  'comment.view.resolved': 'Resolved',
 
   // Content views & detail tools
   'view.doc': 'Document',

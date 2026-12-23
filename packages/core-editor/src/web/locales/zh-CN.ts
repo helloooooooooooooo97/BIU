@@ -94,6 +94,11 @@ export const zhCN = {
   'comment.ui.quote': '引用片段',
   'comment.ui.copyJson': '复制结构化上下文',
   'comment.ui.copied': '已复制',
+  'comment.status.open': '未解决',
+  'comment.status.resolved': '已解决',
+  'comment.view.all': '全部批注',
+  'comment.view.open': '未解决',
+  'comment.view.resolved': '已解决',
 
   // Content views & detail tools
   'view.doc': '文档',

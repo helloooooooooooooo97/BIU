@@ -15,9 +15,11 @@ import {
   Cog6ToothIcon,
   HomeIcon,
   MagnifyingGlassIcon,
+  MapPinIcon,
   ViewfinderCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
+import { FSDB_CHANGE_EVENT, extractUiRoutePath } from '@biu/type-file-system'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'
@@ -35,9 +37,16 @@ import {
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import { getAccountMe, isLandingPreview, readAccountToken } from './shell-account-api.ts'
 import { openDefaultWorkbench, useWorkbenchState } from './workbench-store.ts'
-import { toggleUiAnnotatorActive, useUiAnnotatorState } from './ui-annotator/store.ts'
+import {
+  groupUiCommentThreads,
+  isUiCommentOnRoute,
+  loadUiCommentsForRoute,
+  toggleUiAnnotatorActive,
+  toggleUiAnnotatorPinsVisible,
+  useUiAnnotatorState,
+} from './ui-annotator/store.ts'
 import { openAllCommentsWorkbench } from './ui-annotator/ui-annotator-overlay.tsx'
-import { ANNOTATOR_IGNORE_ATTR } from './ui-annotator/dom-sampler.ts'
+import { ANNOTATOR_IGNORE_ATTR, isPersistentShellElement, locateUiAnchorElement } from './ui-annotator/dom-sampler.ts'
 
 function SideAction({
   title,
@@ -823,10 +832,46 @@ export function ShellSidePlaces({
   onExplore?: () => void
 }) {
   const t = useT('shell')
+  const location = useLocation()
   const [notifyOpen, setNotifyOpen] = useState(false)
   const workbenchState = useWorkbenchState()
-  const { active: annotating } = useUiAnnotatorState()
+  const { active: annotating, pinsVisible, items: uiComments } = useUiAnnotatorState()
   const exploreActive = inspectorOpen && workbenchState.mode === 'independent'
+  const currentRoutePath = extractUiRoutePath(location.pathname)
+
+  useEffect(() => {
+    if (isLandingPreview()) return
+    const controller = new AbortController()
+    void loadUiCommentsForRoute(currentRoutePath, { signal: controller.signal })
+    return () => controller.abort()
+  }, [currentRoutePath])
+
+  useEffect(() => {
+    if (isLandingPreview()) return
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string }>).detail
+      const changed = String(detail?.path ?? '')
+      if (!changed || changed === '/comments' || changed.startsWith('/comments/')) {
+        void loadUiCommentsForRoute(currentRoutePath, { fresh: true })
+      }
+    }
+    window.addEventListener(FSDB_CHANGE_EVENT, onChange)
+    return () => window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
+  }, [currentRoutePath])
+
+  const openUiCommentCount = useMemo(() => {
+    let count = 0
+    for (const thread of groupUiCommentThreads(uiComments)) {
+      if (thread.root.status !== 'open' || thread.root.anchor.kind !== 'ui-element') continue
+      if (isUiCommentOnRoute(thread.root, currentRoutePath)) {
+        count += 1
+        continue
+      }
+      const el = locateUiAnchorElement(thread.root.anchor)
+      if (el && isPersistentShellElement(el)) count += 1
+    }
+    return count
+  }, [currentRoutePath, uiComments])
 
   return (
     <div className="app-side-actions shell-side-places" role="navigation" aria-label={t('notices.sideNavAria')} data-testid="shell-side-places">
@@ -865,23 +910,49 @@ export function ShellSidePlaces({
             openAllCommentsWorkbench()
             onExplore?.()
           }}
-        />
-        <button
-          type="button"
-          className={`shell-side-action-toggle${annotating ? ' is-active' : ''}`}
-          data-testid="chrome-annotator-toggle"
-          aria-pressed={annotating}
-          aria-label={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
-          title={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
-          {...{ [ANNOTATOR_IGNORE_ATTR]: '1' }}
-          onClick={(event) => {
-            event.stopPropagation()
-            setNotifyOpen(false)
-            toggleUiAnnotatorActive()
-          }}
         >
-          <ViewfinderCircleIcon {...chromeIcon} />
-        </button>
+          {openUiCommentCount > 0 ? (
+            <span
+              className="shell-side-action-badge"
+              data-testid="chrome-comments-open-badge"
+              aria-label={t('notices.commentsOpenAria', { count: openUiCommentCount })}
+            >
+              {openUiCommentCount > 99 ? '99+' : openUiCommentCount}
+            </span>
+          ) : null}
+        </SideAction>
+        <div className="shell-side-action-tools" {...{ [ANNOTATOR_IGNORE_ATTR]: '1' }}>
+          <button
+            type="button"
+            className={`shell-side-action-toggle${pinsVisible ? ' is-active' : ''}`}
+            data-testid="chrome-annotator-pins-toggle"
+            aria-pressed={pinsVisible}
+            aria-label={pinsVisible ? t('notices.annotatorPinsHide') : t('notices.annotatorPinsShow')}
+            title={pinsVisible ? t('notices.annotatorPinsHide') : t('notices.annotatorPinsShow')}
+            onClick={(event) => {
+              event.stopPropagation()
+              setNotifyOpen(false)
+              toggleUiAnnotatorPinsVisible()
+            }}
+          >
+            <MapPinIcon {...chromeIcon} />
+          </button>
+          <button
+            type="button"
+            className={`shell-side-action-toggle${annotating ? ' is-active' : ''}`}
+            data-testid="chrome-annotator-toggle"
+            aria-pressed={annotating}
+            aria-label={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
+            title={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
+            onClick={(event) => {
+              event.stopPropagation()
+              setNotifyOpen(false)
+              toggleUiAnnotatorActive()
+            }}
+          >
+            <ViewfinderCircleIcon {...chromeIcon} />
+          </button>
+        </div>
       </div>
       <SideAction
         title={t('notices.settings')}

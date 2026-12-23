@@ -20,23 +20,25 @@ import {
   FSDB_CHANGE_EVENT,
   extractUiRoutePath,
   formatUiStylesPreview,
-  listUiAnchorScreenshots,
   normalizeUiRoute,
   type UiElementCommentAnchor,
 } from '@biu/type-file-system'
 import {
-  CheckCircleIcon,
-  PaperAirplaneIcon,
+  ExclamationTriangleIcon,
+  EyeIcon,
+  EyeSlashIcon,
   PhotoIcon,
-  TrashIcon,
+  ViewfinderCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import {
   ANNOTATOR_IGNORE_ATTR,
   captureUiElementAnchor,
   computeUiPinPosition,
+  describeUiAnchorTarget,
   extractElementHoverLabel,
   isAnnotatorIgnoredElement,
+  isPersistentShellElement,
   locateUiAnchorElement,
   resolveAnnotatorTarget,
   type UiPinPosition,
@@ -51,15 +53,21 @@ import {
   createUiComment,
   deleteUiComment,
   groupUiCommentThreads,
+  isUiCommentOnRoute,
   loadUiCommentsForRoute,
   replyUiComment,
   setUiAnnotatorActive,
   setUiAnnotatorActivePin,
+  setUiAnnotatorPinsVisible,
+  setUiAnnotatorStatusFilter,
   toggleUiAnnotatorActive,
+  toggleUiAnnotatorPinsVisible,
   updateUiCommentStatus,
   useUiAnnotatorState,
+  type UiCommentStatusFilter,
   type UiCommentThread,
 } from './store.ts'
+import { UiPinPopover } from './pin-popover.tsx'
 
 const IGNORE_PROPS = { [ANNOTATOR_IGNORE_ATTR]: '1' } as const
 const POPOVER_W = 360
@@ -116,10 +124,15 @@ export function openAllCommentsWorkbench() {
   emitAppEvent('biu:inspector-reveal', { collection: '/comments', unique: true })
 }
 
+export function openCommentDetailWorkbench(recordId: string) {
+  emitAppEvent('biu:inspector-reveal', { collection: '/comments', recordId, unique: true })
+}
+
 export function GlobalUiAnnotatorOverlay() {
   const t = useT('shell')
   const location = useLocation()
-  const { active, items, activePinId } = useUiAnnotatorState()
+  const { active, pinsVisible, statusFilter, items, activePinId } = useUiAnnotatorState()
+  const overlayVisible = active || pinsVisible
 
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null)
   const [draft, setDraft] = useState<DraftState | null>(null)
@@ -129,9 +142,8 @@ export function GlobalUiAnnotatorOverlay() {
   const [capturingShot, setCapturingShot] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
-  const [replyDraft, setReplyDraft] = useState('')
-  const [replyBusy, setReplyBusy] = useState(false)
   const [layoutTick, setLayoutTick] = useState(0)
+  const [orphanPanelOpen, setOrphanPanelOpen] = useState(false)
   const [lightbox, setLightbox] = useState<{ src: string; items: string[]; alt: string } | null>(null)
 
   const captureSeqRef = useRef(0)
@@ -172,7 +184,7 @@ export function GlobalUiAnnotatorOverlay() {
     })
   }, [revokeUrls])
 
-  // Global shortcut: Mod+Shift+. toggles annotator mode; Esc steps back/exits when active.
+  // Global shortcut: Mod+Shift+. toggles annotator mode; Esc steps back/exits when visible.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isAnnotatorToggleShortcut(event)) {
@@ -184,7 +196,7 @@ export function GlobalUiAnnotatorOverlay() {
         toggleUiAnnotatorActive()
         return
       }
-      if (!active || event.key !== 'Escape') return
+      if (!overlayVisible || event.key !== 'Escape') return
       if (lightbox) {
         event.preventDefault()
         event.stopPropagation()
@@ -201,17 +213,27 @@ export function GlobalUiAnnotatorOverlay() {
         setUiAnnotatorActivePin(null)
         return
       }
+      if (orphanPanelOpen) {
+        event.preventDefault()
+        setOrphanPanelOpen(false)
+        return
+      }
       event.preventDefault()
-      setUiAnnotatorActive(false)
+      if (active) {
+        setUiAnnotatorActive(false)
+      } else {
+        setUiAnnotatorPinsVisible(false)
+      }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [active, activePinId, clearDraft, draft, lightbox])
+  }, [active, activePinId, clearDraft, draft, lightbox, orphanPanelOpen, overlayVisible])
 
-  // Clear local transient UI when deactivated or route changes.
+  // Clear local transient UI when deactivated or route changes, and load comments when visible.
   useEffect(() => {
     setLightbox(null)
-    if (!active) {
+    setOrphanPanelOpen(false)
+    if (!overlayVisible) {
       clearDraft()
       setHoverTarget(null)
       return
@@ -221,11 +243,11 @@ export function GlobalUiAnnotatorOverlay() {
     const controller = new AbortController()
     void loadUiCommentsForRoute(currentRoutePath, { signal: controller.signal })
     return () => controller.abort()
-  }, [active, clearDraft, currentRoutePath])
+  }, [clearDraft, currentRoutePath, overlayVisible])
 
-  // Keep open pins in sync with /comments mutations while active.
+  // Keep pins in sync with /comments mutations while overlay is visible.
   useEffect(() => {
-    if (!active) return
+    if (!overlayVisible) return
     const onChange = (event: Event) => {
       const detail = (event as CustomEvent<{ path?: string }>).detail
       const changed = String(detail?.path ?? '')
@@ -235,11 +257,14 @@ export function GlobalUiAnnotatorOverlay() {
     }
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     return () => window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
-  }, [active, currentRoutePath])
+  }, [currentRoutePath, overlayVisible])
 
-  // Pointer sampling & element click interception (active mode only).
+  // Pointer sampling & element click interception (active annotating mode only).
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      setHoverTarget(null)
+      return
+    }
     let rafId = 0
     const onPointerMove = (event: PointerEvent) => {
       if (draft) return
@@ -331,17 +356,15 @@ export function GlobalUiAnnotatorOverlay() {
     }
   }, [active, currentRouteFull, draft, revokeUrls])
 
-  const openThreads = useMemo(
+  const allUiThreads = useMemo(
     () =>
-      groupUiCommentThreads(items).filter(
-        (thread) => thread.root.status === 'open' && thread.root.anchor.kind === 'ui-element',
-      ),
+      groupUiCommentThreads(items).filter((thread) => thread.root.anchor.kind === 'ui-element'),
     [items],
   )
 
-  // Recompute pin coordinates on scroll/resize/DOM mutations ONLY when active.
+  // Recompute pin coordinates on scroll/resize/DOM mutations when overlay is visible.
   useEffect(() => {
-    if (!active) return
+    if (!overlayVisible) return
     let rafId = 0
     const schedule = () => {
       if (rafId) return
@@ -362,32 +385,71 @@ export function GlobalUiAnnotatorOverlay() {
       window.removeEventListener('resize', schedule)
       observer?.disconnect()
     }
-  }, [active, openThreads.length])
+  }, [allUiThreads.length, overlayVisible])
 
-  const locatedPins = useMemo<LocatedPin[]>(() => {
+  const { locatedPins, orphanThreads, statusCounts } = useMemo(() => {
     void layoutTick
-    if (!active) return []
-    const out: LocatedPin[] = []
-    openThreads.forEach((thread, idx) => {
-      const el = locateUiAnchorElement(thread.root.anchor)
-      if (!el) return
-      out.push({
-        thread,
-        pos: computeUiPinPosition(el, thread.root.anchor),
-        index: idx + 1,
-      })
-    })
-    return out
-  }, [active, layoutTick, openThreads])
+    if (!overlayVisible) {
+      return {
+        locatedPins: [] as LocatedPin[],
+        orphanThreads: [] as UiCommentThread[],
+        statusCounts: { open: 0, resolved: 0, all: 0 },
+      }
+    }
 
-  const activePin = useMemo(
+    const relevant: Array<{ thread: UiCommentThread; el: HTMLElement | null; onRoute: boolean }> = []
+    let open = 0
+    let resolved = 0
+
+    for (const thread of allUiThreads) {
+      const onRoute = isUiCommentOnRoute(thread.root, currentRoutePath)
+      const el = locateUiAnchorElement(thread.root.anchor)
+      const isPersistent = Boolean(el && isPersistentShellElement(el))
+      if (!onRoute && !isPersistent) continue
+      relevant.push({ thread, el, onRoute })
+      if (thread.root.status === 'resolved') resolved += 1
+      else open += 1
+    }
+
+    const located: LocatedPin[] = []
+    const orphans: UiCommentThread[] = []
+    let pinIndex = 0
+    for (const entry of relevant) {
+      if (statusFilter !== 'all' && entry.thread.root.status !== statusFilter) continue
+      if (entry.el) {
+        pinIndex += 1
+        located.push({
+          thread: entry.thread,
+          pos: computeUiPinPosition(entry.el, entry.thread.root.anchor),
+          index: pinIndex,
+        })
+      } else if (entry.onRoute) {
+        orphans.push(entry.thread)
+      }
+    }
+
+    return {
+      locatedPins: located,
+      orphanThreads: orphans,
+      statusCounts: { open, resolved, all: open + resolved },
+    }
+  }, [allUiThreads, currentRoutePath, layoutTick, overlayVisible, statusFilter])
+
+  useEffect(() => {
+    if (orphanThreads.length === 0 && orphanPanelOpen) {
+      setOrphanPanelOpen(false)
+    }
+  }, [orphanPanelOpen, orphanThreads.length])
+
+  const activeLocated = useMemo(
     () => locatedPins.find((item) => item.thread.root.id === activePinId) ?? null,
     [activePinId, locatedPins],
   )
 
-  useEffect(() => {
-    setReplyDraft('')
-  }, [activePinId])
+  const activeOrphan = useMemo(
+    () => (activeLocated ? null : orphanThreads.find((item) => item.root.id === activePinId) ?? null),
+    [activeLocated, activePinId, orphanThreads],
+  )
 
   const appendShots = useCallback((files: File[], kind: 'pasted' | 'uploaded') => {
     if (!files.length) return
@@ -491,30 +553,29 @@ export function GlobalUiAnnotatorOverlay() {
     }
   }
 
-  const handleSendReply = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!activePin || replyBusy) return
-    const text = replyDraft.trim()
-    if (!text) return
-    setReplyBusy(true)
-    try {
-      const created = await replyUiComment(activePin.thread.root, text)
-      if (created) setReplyDraft('')
-    } finally {
-      setReplyBusy(false)
-    }
-  }
+  // Zero-interference rule: render nothing at all when both annotating and pins are OFF.
+  if (!overlayVisible || typeof document === 'undefined') return null
 
-  // Zero-interference rule: render nothing at all when annotator mode is OFF.
-  if (!active || typeof document === 'undefined') return null
-
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
   const draftPos = draft ? clampPopoverPosition(draft.clientX, draft.clientY) : null
-  const pinPos = activePin ? clampPopoverPosition(activePin.pos.left, activePin.pos.top) : null
+  const activeThread = activeLocated?.thread ?? activeOrphan ?? null
+  const pinPos = activeLocated
+    ? clampPopoverPosition(activeLocated.pos.left, activeLocated.pos.top)
+    : activeOrphan
+      ? { left: Math.max(12, vw - POPOVER_W - 20), top: Math.max(58, vh - POPOVER_H - 64) }
+      : null
   const draftStyleChips = draft ? formatUiStylesPreview(draft.anchor.computedStyles).slice(0, 6) : []
+
+  const filterOptions: Array<{ key: UiCommentStatusFilter; label: string; count: number }> = [
+    { key: 'open', label: t('annotator.filterOpen'), count: statusCounts.open },
+    { key: 'resolved', label: t('annotator.filterResolved'), count: statusCounts.resolved },
+    { key: 'all', label: t('annotator.filterAll'), count: statusCounts.all },
+  ]
 
   return createPortal(
     <>
-      {/* 1. Compact floating status bar */}
+      {/* 1. Compact floating status & filter bar */}
       <div className="ui-ann-status-host" {...IGNORE_PROPS}>
         <div
           className="ui-ann-status-bar"
@@ -523,9 +584,67 @@ export function GlobalUiAnnotatorOverlay() {
           data-testid="ui-annotator-status-bar"
           {...IGNORE_PROPS}
         >
-          <span className="ui-ann-status-dot" aria-hidden />
-          <span className="ui-ann-status-text">{t('annotator.statusHint')}</span>
+          <span className={`ui-ann-status-dot${active ? '' : ' is-pins'}`} aria-hidden />
+          <span className="ui-ann-status-text">
+            {active ? t('annotator.statusHint') : t('annotator.pinsModeHint')}
+          </span>
           <span className="ui-ann-status-sep" aria-hidden />
+
+          <div
+            className="ui-ann-filter-group"
+            role="group"
+            aria-label={t('annotator.filterAria')}
+            data-testid="ui-annotator-status-filter"
+          >
+            {filterOptions.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`ui-ann-filter-btn${statusFilter === opt.key ? ' is-active' : ''}`}
+                data-testid={`ui-annotator-filter-${opt.key}`}
+                aria-pressed={statusFilter === opt.key}
+                onClick={() => setUiAnnotatorStatusFilter(opt.key)}
+              >
+                <span>{opt.label}</span>
+                <span className="ui-ann-filter-count">{opt.count}</span>
+              </button>
+            ))}
+          </div>
+
+          <span className="ui-ann-status-sep" aria-hidden />
+
+          {active ? (
+            <button
+              type="button"
+              className="ui-ann-status-btn"
+              data-testid="ui-annotator-toggle-pins"
+              aria-pressed={pinsVisible}
+              onClick={toggleUiAnnotatorPinsVisible}
+            >
+              {pinsVisible ? (
+                <>
+                  <EyeSlashIcon className="size-3.5" aria-hidden />
+                  {t('annotator.hidePins')}
+                </>
+              ) : (
+                <>
+                  <EyeIcon className="size-3.5" aria-hidden />
+                  {t('annotator.showPins')}
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ui-ann-status-btn"
+              data-testid="ui-annotator-enter-annotate"
+              onClick={() => setUiAnnotatorActive(true)}
+            >
+              <ViewfinderCircleIcon className="size-3.5" aria-hidden />
+              {t('annotator.startAnnotating')}
+            </button>
+          )}
+
           <button
             type="button"
             className="ui-ann-status-btn"
@@ -538,13 +657,16 @@ export function GlobalUiAnnotatorOverlay() {
           >
             {t('annotator.viewAll')}
           </button>
+
           <button
             type="button"
             className="ui-ann-status-btn is-primary"
             data-testid="ui-annotator-exit"
             onClick={() => {
               clearDraft()
+              setOrphanPanelOpen(false)
               setUiAnnotatorActive(false)
+              setUiAnnotatorPinsVisible(false)
             }}
           >
             <XMarkIcon className="size-3.5" aria-hidden />
@@ -553,8 +675,8 @@ export function GlobalUiAnnotatorOverlay() {
         </div>
       </div>
 
-      {/* 2. Hover highlight box */}
-      {hoverTarget && !draft ? (
+      {/* 2. Hover highlight box (annotating mode only) */}
+      {active && hoverTarget && !draft ? (
         <div
           className="ui-ann-hover-box"
           data-testid="ui-annotator-hover-box"
@@ -573,33 +695,37 @@ export function GlobalUiAnnotatorOverlay() {
         </div>
       ) : null}
 
-      {/* 3. Open UI annotation pins on the current route */}
-      {locatedPins.map(({ thread, pos, index }) => {
-        if (!pos.inViewport) return null
-        const isCurrent = thread.root.id === activePinId
-        return (
-          <button
-            key={thread.root.id}
-            type="button"
-            className={`ui-ann-pin${isCurrent ? ' is-active' : ''}`}
-            data-testid={`ui-annotator-pin-${thread.root.id}`}
-            title={thread.root.title}
-            aria-label={t('annotator.pinAria', { title: thread.root.title })}
-            style={{ left: pos.left, top: pos.top }}
-            onClick={(event) => {
-              event.stopPropagation()
-              clearDraft()
-              setUiAnnotatorActivePin(isCurrent ? null : thread.root.id)
-            }}
-            {...IGNORE_PROPS}
-          >
-            {index}
-          </button>
-        )
-      })}
+      {/* 3. UI annotation pins on the current route & persistent shell elements */}
+      {pinsVisible
+        ? locatedPins.map(({ thread, pos, index }) => {
+            if (!pos.inViewport) return null
+            const isCurrent = thread.root.id === activePinId
+            const isResolved = thread.root.status === 'resolved'
+            return (
+              <button
+                key={thread.root.id}
+                type="button"
+                className={`ui-ann-pin${isResolved ? ' is-resolved' : ' is-open'}${isCurrent ? ' is-active' : ''}`}
+                data-testid={`ui-annotator-pin-${thread.root.id}`}
+                data-status={thread.root.status}
+                title={thread.root.title}
+                aria-label={t('annotator.pinAria', { title: thread.root.title })}
+                style={{ left: pos.left, top: pos.top }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  clearDraft()
+                  setUiAnnotatorActivePin(isCurrent ? null : thread.root.id)
+                }}
+                {...IGNORE_PROPS}
+              >
+                {index}
+              </button>
+            )
+          })
+        : null}
 
       {/* 4. New annotation draft popover */}
-      {draft && draftPos ? (
+      {active && draft && draftPos ? (
         <div
           className="ui-ann-popover"
           role="dialog"
@@ -752,138 +878,105 @@ export function GlobalUiAnnotatorOverlay() {
         </div>
       ) : null}
 
-      {/* 5. Active pin detail / reply / resolve popover */}
-      {activePin && pinPos ? (
-        <div
-          className="ui-ann-popover"
-          role="dialog"
-          aria-label={activePin.thread.root.title}
-          data-testid="ui-annotator-pin-popover"
-          style={{ left: pinPos.left, top: pinPos.top }}
-          onClick={(event) => event.stopPropagation()}
-          {...IGNORE_PROPS}
-        >
-          <div className="ui-ann-pop-head">
-            <div className="ui-ann-pop-head-copy">
-              <h2 className="ui-ann-pop-title" title={activePin.thread.root.title}>
-                {activePin.thread.root.title}
-              </h2>
-              <div className="ui-ann-pop-meta" title={activePin.thread.root.anchor.selector}>
-                {activePin.thread.root.author} · {activePin.thread.root.anchor.selector}
+      {/* 5. Active pin detail / reply / resolve-reopen popover */}
+      {pinsVisible && activeThread && pinPos ? (
+        <UiPinPopover
+          thread={activeThread}
+          left={pinPos.left}
+          top={pinPos.top}
+          onClose={() => setUiAnnotatorActivePin(null)}
+          onToggleStatus={async (id, nextStatus) => {
+            await updateUiCommentStatus(id, nextStatus)
+          }}
+          onReply={async (body) => {
+            const created = await replyUiComment(activeThread.root, body)
+            return Boolean(created)
+          }}
+          onDelete={async (id) => {
+            await deleteUiComment(id)
+          }}
+          onOpenDetail={(id) => {
+            setUiAnnotatorActivePin(null)
+            openCommentDetailWorkbench(id)
+          }}
+          onOpenLightbox={(src, list, alt) => setLightbox({ src, items: list, alt })}
+        />
+      ) : null}
+
+      {/* 6. Unlocated / orphaned pins fallback pill & expandable list */}
+      {pinsVisible && orphanThreads.length > 0 ? (
+        <div className="ui-ann-orphan-host" {...IGNORE_PROPS}>
+          {orphanPanelOpen ? (
+            <div
+              className="ui-ann-orphan-panel"
+              role="region"
+              aria-label={t('annotator.orphanPanelTitle', { count: orphanThreads.length })}
+              data-testid="ui-annotator-orphan-panel"
+            >
+              <div className="ui-ann-orphan-head">
+                <div className="ui-ann-orphan-head-copy">
+                  <div className="ui-ann-orphan-title">
+                    {t('annotator.orphanPanelTitle', { count: orphanThreads.length })}
+                  </div>
+                  <div className="ui-ann-orphan-hint">{t('annotator.orphanPanelHint')}</div>
+                </div>
+                <button
+                  type="button"
+                  className="ui-ann-icon-btn"
+                  aria-label={t('settings.close')}
+                  onClick={() => setOrphanPanelOpen(false)}
+                >
+                  <XMarkIcon className="size-3.5" aria-hidden />
+                </button>
+              </div>
+              <div className="ui-ann-orphan-list">
+                {orphanThreads.map((thread) => {
+                  const isCurrent = thread.root.id === activePinId
+                  const isResolved = thread.root.status === 'resolved'
+                  return (
+                    <button
+                      key={thread.root.id}
+                      type="button"
+                      className={`ui-ann-orphan-item${isCurrent ? ' is-active' : ''}`}
+                      data-testid={`ui-annotator-orphan-item-${thread.root.id}`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        clearDraft()
+                        setUiAnnotatorActivePin(isCurrent ? null : thread.root.id)
+                      }}
+                    >
+                      <span
+                        className={`ui-ann-orphan-dot${isResolved ? ' is-resolved' : ' is-open'}`}
+                        aria-hidden
+                      />
+                      <span className="ui-ann-orphan-item-copy">
+                        <span className="ui-ann-orphan-item-title">{thread.root.title}</span>
+                        <span className="ui-ann-orphan-item-meta">
+                          {describeUiAnchorTarget(thread.root.anchor)}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
-            <button
-              type="button"
-              className="ui-ann-icon-btn"
-              aria-label={t('settings.close')}
-              onClick={() => setUiAnnotatorActivePin(null)}
-            >
-              <XMarkIcon className="size-4" aria-hidden />
-            </button>
-          </div>
-
-          <div className="ui-ann-pop-body">
-            <div className="ui-ann-comment-body">{activePin.thread.root.body}</div>
-
-            {(() => {
-              const shots = listUiAnchorScreenshots(activePin.thread.root.anchor)
-              if (!shots.length) return null
-              return (
-                <div className="ui-ann-shots" data-testid="ui-annotator-pin-shots">
-                  {shots.map((url) => (
-                    <button
-                      key={url}
-                      type="button"
-                      className="ui-ann-shot-thumb ui-ann-shot-preview-btn"
-                      aria-label={t('annotator.screenshotAlt')}
-                      onClick={() =>
-                        setLightbox({
-                          src: url,
-                          items: shots,
-                          alt: t('annotator.screenshotAlt'),
-                        })
-                      }
-                    >
-                      <img src={url} alt={t('annotator.screenshotAlt')} />
-                    </button>
-                  ))}
-                </div>
-              )
-            })()}
-
-            {(() => {
-              const styles = formatUiStylesPreview(activePin.thread.root.anchor.computedStyles).slice(0, 8)
-              if (!styles.length) return null
-              return (
-                <div className="ui-ann-styles-strip">
-                  {styles.map((item) => (
-                    <span key={item.key} className="ui-ann-style-chip">
-                      {isColorStyleKey(item.key) ? (
-                        <span className="ui-ann-style-swatch" style={{ background: item.value }} aria-hidden />
-                      ) : null}
-                      {item.key}: {item.value}
-                    </span>
-                  ))}
-                </div>
-              )
-            })()}
-
-            {activePin.thread.replies.length ? (
-              <div className="ui-ann-replies" data-testid="ui-annotator-pin-replies">
-                {activePin.thread.replies.map((reply) => (
-                  <div key={reply.id} className="ui-ann-reply-card">
-                    <div className="ui-ann-reply-meta">
-                      <span>{reply.author}</span>
-                    </div>
-                    <div className="ui-ann-comment-body">{reply.body}</div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <form className="ui-ann-reply-form" onSubmit={(event) => void handleSendReply(event)}>
-            <input
-              type="text"
-              className="ui-ann-input"
-              data-testid="ui-annotator-reply-input"
-              placeholder={t('annotator.replyPlaceholder')}
-              value={replyDraft}
-              onChange={(event) => setReplyDraft(event.target.value)}
-            />
-            <button
-              type="submit"
-              className="ui-ann-btn is-primary"
-              data-testid="ui-annotator-reply-submit"
-              disabled={replyBusy || !replyDraft.trim()}
-              aria-label={t('annotator.replySend')}
-            >
-              <PaperAirplaneIcon className="size-3.5" aria-hidden />
-            </button>
-          </form>
-
-          <div className="ui-ann-pop-foot">
-            <button
-              type="button"
-              className="ui-ann-btn is-danger"
-              data-testid="ui-annotator-delete-btn"
-              onClick={() => void deleteUiComment(activePin.thread.root.id)}
-            >
-              <TrashIcon className="size-3.5" aria-hidden />
-              {t('annotator.delete')}
-            </button>
-            <button
-              type="button"
-              className="ui-ann-btn is-primary"
-              data-testid="ui-annotator-resolve-btn"
-              onClick={() => void updateUiCommentStatus(activePin.thread.root.id, 'resolved')}
-            >
-              <CheckCircleIcon className="size-3.5" aria-hidden />
-              {t('annotator.markResolved')}
-            </button>
-          </div>
+          ) : null}
+          <button
+            type="button"
+            className="ui-ann-orphan-pill"
+            data-testid="ui-annotator-orphan-pill"
+            aria-expanded={orphanPanelOpen}
+            onClick={(event) => {
+              event.stopPropagation()
+              setOrphanPanelOpen((open) => !open)
+            }}
+          >
+            <ExclamationTriangleIcon className="size-3.5" aria-hidden />
+            <span>{t('annotator.orphanPill', { count: orphanThreads.length })}</span>
+          </button>
         </div>
       ) : null}
+
       {lightbox ? (
         <ImageLightbox
           src={lightbox.src}

@@ -12,6 +12,7 @@ import {
 } from '@biu/type-file-system'
 import type { CollectionChrome, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
 import { apiUpdateComment } from './comment-store.ts'
+import { listCommentsCollectionViews } from './comments-views.ts'
 import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 
 function parseTextAnchorQuote(raw: unknown): { quote: string; blockId: string } | null {
@@ -257,10 +258,27 @@ export function CommentContextDetailPane({ record }: FsDetailPaneProps) {
   )
 }
 
+export function CommentStatusCell({ value }: FsCellProps) {
+  const t = useT(EDITOR_I18N_NS)
+  const resolved = value === 'resolved'
+  return (
+    <span
+      className={`comment-status-badge${resolved ? ' is-resolved' : ' is-open'}`}
+      data-testid="comment-status-cell"
+      data-status={resolved ? 'resolved' : 'open'}
+    >
+      <span className="comment-status-dot" aria-hidden />
+      {resolved ? t('comment.status.resolved') : t('comment.status.open')}
+    </span>
+  )
+}
+
 export const commentsChrome: CollectionChrome = {
   cells: {
     anchor: CommentAnchorCell,
+    status: CommentStatusCell,
   },
+  listViews: listCommentsCollectionViews,
   panes: [
     {
       id: 'comment-context',

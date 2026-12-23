@@ -7,6 +7,7 @@ import {
 
 export const ANNOTATOR_IGNORE_ATTR = 'data-biu-annotator-ignore'
 const ANNOTATOR_IGNORE_SELECTOR = `[${ANNOTATOR_IGNORE_ATTR}], .biu-image-preview`
+const PERSISTENT_SHELL_SELECTOR = '.app-side-bar, [data-testid="shell-side-places"], [data-biu-shell-persistent]'
 const SKIP_TAGS = new Set(['HTML', 'BODY', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT'])
 
 const SEMANTIC_CLASS_REJECT_RE =
@@ -287,6 +288,18 @@ export function locateUiAnchorElement(anchor: UiElementCommentAnchor): HTMLEleme
   }
 
   return null
+}
+
+export function isPersistentShellElement(el: Element | null): boolean {
+  if (!el) return false
+  return Boolean(el.closest(PERSISTENT_SHELL_SELECTOR))
+}
+
+export function describeUiAnchorTarget(anchor: UiElementCommentAnchor): string {
+  if (anchor.textPreview) return anchor.textPreview
+  if (anchor.testId) return `@${anchor.testId}`
+  if (anchor.selector) return anchor.selector
+  return `<${anchor.tagName}>`
 }
 
 export type UiPinPosition = {

@@ -352,6 +352,242 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
     assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
     assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
   })
+
+  it('supports pins-only toggle, status filtering (open/resolved/all), PinPopover resolve/reopen, detail jump, persistent shell pins, and orphan fallback', async () => {
+    const updateCalls: Array<{ path: string; content: Record<string, unknown> }> = []
+    const reveals: unknown[] = []
+    const onReveal = (event: Event) => {
+      reveals.push((event as CustomEvent).detail)
+    }
+    window.addEventListener('biu:inspector-reveal', onReveal)
+
+    const storedComments: Array<Record<string, unknown>> = [
+      {
+        id: 'cmt-open-1',
+        title: '按钮圆角不统一',
+        body: '圆角需要改为 8px',
+        targetPath: '/agents/s-1',
+        threadId: 'cmt-open-1',
+        parentId: '',
+        status: 'open',
+        author: 'Alice',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/agents/s-1',
+          selector: '[data-testid="target-widget"]',
+          testId: 'target-widget',
+          tagName: 'button',
+          textPreview: '测试按钮',
+          rect: { x: 20, y: 20, width: 120, height: 36, viewportW: 1280, viewportH: 800 },
+          computedStyles: { borderRadius: '4px' },
+          offsetRatioX: 0.5,
+          offsetRatioY: 0.5,
+        }),
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: 'cmt-resolved-2',
+        title: '已修复的问题',
+        body: '已处理完成',
+        targetPath: '/agents/s-1',
+        threadId: 'cmt-resolved-2',
+        parentId: '',
+        status: 'resolved',
+        author: 'Bob',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/agents/s-1',
+          selector: '[data-testid="target-widget"]',
+          testId: 'target-widget',
+          tagName: 'button',
+          rect: { x: 20, y: 20, width: 120, height: 36, viewportW: 1280, viewportH: 800 },
+          computedStyles: { borderRadius: '8px' },
+        }),
+        createdAt: 900,
+        updatedAt: 950,
+      },
+      {
+        id: 'cmt-orphan-3',
+        title: '失锚的旧按钮批注',
+        body: '这个元素已经被移除',
+        targetPath: '/agents/s-1',
+        threadId: 'cmt-orphan-3',
+        parentId: '',
+        status: 'open',
+        author: 'Carol',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/agents/s-1',
+          selector: '[data-testid="missing-widget"]',
+          testId: 'missing-widget',
+          tagName: 'button',
+          textPreview: '已移除按钮',
+          rect: { x: 200, y: 200, width: 100, height: 32, viewportW: 1280, viewportH: 800 },
+          computedStyles: {},
+        }),
+        createdAt: 950,
+        updatedAt: 950,
+      },
+      {
+        id: 'cmt-sidebar-4',
+        title: '侧边栏批注入口样式',
+        body: '跨路由也应该看到侧栏图钉',
+        targetPath: '/pages/other-doc',
+        threadId: 'cmt-sidebar-4',
+        parentId: '',
+        status: 'open',
+        author: 'Dave',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/pages/other-doc',
+          selector: '[data-testid="chrome-comments"]',
+          testId: 'chrome-comments',
+          tagName: 'button',
+          textPreview: '批注',
+          rect: { x: 8, y: 140, width: 200, height: 32, viewportW: 1280, viewportH: 800 },
+          computedStyles: {},
+          offsetRatioX: 0.8,
+          offsetRatioY: 0.5,
+        }),
+        createdAt: 960,
+        updatedAt: 960,
+      },
+    ]
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const bodyStr = typeof init?.body === 'string' ? init.body : undefined
+      if (url.includes('/api/db/list')) {
+        return new Response(JSON.stringify({ items: storedComments }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/db/update')) {
+        const parsed = JSON.parse(bodyStr ?? '{}') as { path: string; content: Record<string, unknown> }
+        updateCalls.push(parsed)
+        const id = parsed.path.replace('/comments/', '')
+        const row = storedComments.find((item) => item.id === id)
+        if (row && parsed.content.status) row.status = parsed.content.status
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/s-1']}>
+          <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
+          <button data-testid="target-widget" type="button">
+            测试按钮
+          </button>
+          <GlobalUiAnnotatorOverlay />
+        </MemoryRouter>,
+      )
+
+      const targetWidget = view.getByTestId('target-widget')
+      targetWidget.getBoundingClientRect = () =>
+        ({ left: 20, top: 20, right: 140, bottom: 56, width: 120, height: 36, x: 20, y: 20, toJSON: () => ({}) }) as DOMRect
+      const chromeComments = view.getByTestId('chrome-comments')
+      chromeComments.getBoundingClientRect = () =>
+        ({ left: 8, top: 140, right: 208, bottom: 172, width: 200, height: 32, x: 8, y: 140, toJSON: () => ({}) }) as DOMRect
+
+      await act(async () => {
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+
+      // Sidebar badge shows 3 open UI comments (open-1 + orphan-3 on route + persistent sidebar-4)
+      assert.equal(view.getByTestId('chrome-comments-open-badge').textContent, '3')
+
+      // 1. Toggle pins visibility directly from sidebar without entering click-to-sample mode
+      const pinsToggle = view.getByTestId('chrome-annotator-pins-toggle')
+      assert.equal(pinsToggle.getAttribute('aria-pressed'), 'false')
+      await act(async () => {
+        fireEvent.click(pinsToggle)
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.equal(pinsToggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(reveals.length, 0)
+
+      // Open pins appear (including persistent sidebar pin!), resolved pin is hidden under default 'open' filter
+      const openPin = view.getByTestId('ui-annotator-pin-cmt-open-1')
+      assert.equal(openPin.getAttribute('data-status'), 'open')
+      assert.ok(view.getByTestId('ui-annotator-pin-cmt-sidebar-4'))
+      assert.equal(view.queryByTestId('ui-annotator-pin-cmt-resolved-2'), null)
+
+      // Orphan pill shows 1 unlocated pin on this route
+      const orphanPill = view.getByTestId('ui-annotator-orphan-pill')
+      assert.match(orphanPill.textContent ?? '', /1/)
+      fireEvent.click(orphanPill)
+      const orphanItem = view.getByTestId('ui-annotator-orphan-item-cmt-orphan-3')
+      fireEvent.click(orphanItem)
+      assert.ok(view.getByTestId('ui-annotator-pin-popover'))
+      assert.match(view.getByTestId('ui-annotator-pin-popover').textContent ?? '', /失锚的旧按钮批注/)
+
+      // 2. Switch filter to 'resolved' -> only resolved pin is visible, orphan pill disappears
+      fireEvent.click(view.getByTestId('ui-annotator-filter-resolved'))
+      const resolvedPin = view.getByTestId('ui-annotator-pin-cmt-resolved-2')
+      assert.equal(resolvedPin.getAttribute('data-status'), 'resolved')
+      assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+      assert.equal(view.queryByTestId('ui-annotator-orphan-pill'), null)
+
+      // 3. Switch filter to 'all' -> both open and resolved pins are visible
+      fireEvent.click(view.getByTestId('ui-annotator-filter-all'))
+      assert.ok(view.getByTestId('ui-annotator-pin-cmt-open-1'))
+      assert.ok(view.getByTestId('ui-annotator-pin-cmt-resolved-2'))
+
+      // 4. Open PinPopover on open pin, resolve it, then reopen it
+      fireEvent.click(view.getByTestId('ui-annotator-pin-cmt-open-1'))
+      assert.equal(view.getByTestId('ui-annotator-pin-status-badge').textContent, '未解决')
+      await act(async () => {
+        fireEvent.click(view.getByTestId('ui-annotator-resolve-btn'))
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.equal(updateCalls[0]?.path, '/comments/cmt-open-1')
+      assert.equal(updateCalls[0]?.content.status, 'resolved')
+      assert.equal(view.getByTestId('ui-annotator-pin-status-badge').textContent, '已解决')
+
+      // Reopen via one-click button
+      await act(async () => {
+        fireEvent.click(view.getByTestId('ui-annotator-resolve-btn'))
+        await Promise.resolve()
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      assert.equal(updateCalls[1]?.path, '/comments/cmt-open-1')
+      assert.equal(updateCalls[1]?.content.status, 'open')
+      assert.equal(view.getByTestId('ui-annotator-pin-status-badge').textContent, '未解决')
+
+      // 5. Open detail record from PinPopover
+      fireEvent.click(view.getByTestId('ui-annotator-open-detail-btn'))
+      assert.deepEqual(reveals[0], { collection: '/comments', recordId: 'cmt-open-1', unique: true })
+
+      // 6. Enter annotating mode and toggle pins off/on inside toolbar without exiting annotating mode
+      fireEvent.click(view.getByTestId('ui-annotator-enter-annotate'))
+      const toolbarPinsBtn = view.getByTestId('ui-annotator-toggle-pins')
+      assert.equal(toolbarPinsBtn.getAttribute('aria-pressed'), 'true')
+      fireEvent.click(toolbarPinsBtn)
+      assert.equal(toolbarPinsBtn.getAttribute('aria-pressed'), 'false')
+      assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+      assert.ok(view.getByTestId('ui-annotator-status-bar'))
+
+      fireEvent.click(toolbarPinsBtn)
+      assert.ok(view.getByTestId('ui-annotator-pin-cmt-open-1'))
+
+      // 7. Exit hides everything immediately
+      fireEvent.click(view.getByTestId('ui-annotator-exit'))
+      assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
+      assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+    } finally {
+      window.removeEventListener('biu:inspector-reveal', onReveal)
+    }
+  })
 })
 
 describe('Global UI annotator screenshot style cloning', () => {
@@ -385,7 +621,7 @@ describe('Global UI annotator screenshot style cloning', () => {
         strokeRect: () => {},
         restore: () => {},
       } as unknown as CanvasRenderingContext2D
-    } as typeof HTMLCanvasElement.prototype.getContext
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext
 
     const origImage = globalThis.Image
     globalThis.Image = class MockImage {
