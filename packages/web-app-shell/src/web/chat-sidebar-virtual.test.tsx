@@ -2740,4 +2740,9 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
     /\.sidebar-worktree-status-popover-ico \.sidebar-worktree-status-svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/s,
   )
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
+  assert.match(
+    css,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;[^}]*padding:\s*0 4px;[^}]*border:\s*1px solid transparent;[^}]*border-radius:\s*6px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*var\(--biu-font-size-2\);[^}]*font-weight:\s*var\(--biu-font-weight-medium\);[^}]*line-height:\s*1;/s,
+  )
+  assert.match(css, /\.sidebar-pipeline-step-zap\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;/s)
 })
