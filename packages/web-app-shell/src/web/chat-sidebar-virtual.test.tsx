@@ -2337,11 +2337,27 @@ test('ChatSidebar renders restrained inline worktree delivery indicator, rich ho
     )
     const unmergedBadge = unmergedWt.querySelector('[data-testid="sidebar-worktree-status"]') as HTMLButtonElement
     assert.ok(unmergedBadge)
-    const unmergedCount = unmergedWt.querySelector(':scope > .sidebar-worktree-head .sidebar-chat-count')!
-    assert.ok(unmergedCount)
+    const unmergedHeadEl = unmergedWt.querySelector(':scope > .sidebar-worktree-head')!
+    const unmergedCount = unmergedHeadEl.querySelector('.sidebar-chat-count')!
+    const unmergedMore = unmergedHeadEl.querySelector('[data-testid="sidebar-worktree-more"]')!
+    const unmergedAdd = unmergedHeadEl.querySelector('[data-testid="sidebar-worktree-add"]')!
+    assert.ok(unmergedCount && unmergedMore && unmergedAdd)
     assert.ok(
-      Boolean(unmergedCount.compareDocumentPosition(unmergedBadge) & Node.DOCUMENT_POSITION_FOLLOWING),
-      'chat count must appear before the worktree status indicator',
+      Boolean(unmergedCount.compareDocumentPosition(unmergedMore) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'chat count must appear before the worktree more button',
+    )
+    assert.ok(
+      Boolean(unmergedMore.compareDocumentPosition(unmergedAdd) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'worktree more button must appear before the add button',
+    )
+    assert.ok(
+      Boolean(unmergedAdd.compareDocumentPosition(unmergedBadge) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'worktree status indicator must stay rightmost after hover action buttons',
+    )
+    assert.equal(
+      unmergedHeadEl.lastElementChild,
+      unmergedBadge,
+      'worktree status indicator must be the last element in the worktree group head',
     )
     assert.equal(unmergedBadge.querySelector('svg')?.getAttribute('viewBox'), '0 0 16 16')
     assert.equal(unmergedBadge.textContent?.trim(), '', 'inline indicator must stay icon-only without verbose text')
@@ -2645,15 +2661,29 @@ test('ChatSidebar project mode indents complete worktree, pipeline, and race gro
     assert.ok(featWt)
     assert.equal(featWt.getAttribute('data-tree-depth'), '3')
     assert.equal(featWt.getAttribute('data-worktree-status'), 'unmerged')
-    const featCount = featWt.querySelector(':scope > .sidebar-worktree-head .sidebar-chat-count')!
-    const featStatus = featWt.querySelector(':scope > .sidebar-worktree-head [data-testid="sidebar-worktree-status"]')!
-    assert.ok(featCount && featStatus)
+    const featHead = featWt.querySelector(':scope > .sidebar-worktree-head')!
+    const featCount = featHead.querySelector('.sidebar-chat-count')!
+    const featMore = featHead.querySelector('[data-testid="sidebar-worktree-more"]')!
+    const featAdd = featHead.querySelector('[data-testid="sidebar-worktree-add"]')!
+    const featStatus = featHead.querySelector('[data-testid="sidebar-worktree-status"]')!
+    assert.ok(featCount && featMore && featAdd && featStatus)
     assert.ok(
-      Boolean(featCount.compareDocumentPosition(featStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
-      'regular worktree group must render count before status indicator',
+      Boolean(featCount.compareDocumentPosition(featMore) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'regular worktree group must render count before more button',
     )
-    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-add"]'))
-    assert.ok(featWt.querySelector('[data-testid="sidebar-worktree-more"]'))
+    assert.ok(
+      Boolean(featMore.compareDocumentPosition(featAdd) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'regular worktree group must render more button before add button',
+    )
+    assert.ok(
+      Boolean(featAdd.compareDocumentPosition(featStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'regular worktree group must render status indicator after add button',
+    )
+    assert.equal(
+      featHead.lastElementChild,
+      featStatus,
+      'regular worktree group status indicator must stay rightmost as the last element',
+    )
     assert.equal(featWt.querySelectorAll('[data-biu-kind="agent"][data-biu-id="child-wt"]').length, 1)
 
     // 3) Shared pipeline worktree renders ONCE under lead with both steps 1 -> 2 and DAG button
@@ -2661,21 +2691,36 @@ test('ChatSidebar project mode indents complete worktree, pipeline, and race gro
     assert.ok(pipeWt)
     assert.equal(pipeWt.getAttribute('data-pipeline-branch'), 'true')
     assert.equal(pipeWt.getAttribute('data-worktree-status'), 'merged')
-    const pipeCount = pipeWt.querySelector(':scope > .sidebar-pipeline-head .sidebar-chat-count')!
-    const pipeStatus = pipeWt.querySelector(':scope > .sidebar-pipeline-head [data-testid="sidebar-worktree-status"]')!
-    assert.ok(pipeCount && pipeStatus)
+    const pipeHead = pipeWt.querySelector(':scope > .sidebar-pipeline-head')!
+    const pipeCount = pipeHead.querySelector('.sidebar-chat-count')!
+    const pipeMore = pipeHead.querySelector('[data-testid="sidebar-worktree-more"]')!
+    const pipeDag = pipeHead.querySelector('[data-testid="sidebar-pipeline-open-dag"]')!
+    const pipeStatus = pipeHead.querySelector('[data-testid="sidebar-worktree-status"]')!
+    assert.ok(pipeCount && pipeMore && pipeDag && pipeStatus)
     assert.ok(
-      Boolean(pipeCount.compareDocumentPosition(pipeStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
-      'pipeline worktree group must render count before status indicator',
+      Boolean(pipeCount.compareDocumentPosition(pipeMore) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'pipeline worktree group must render count before more button',
     )
-    const pipeDot = pipeWt.querySelector(':scope > .sidebar-pipeline-head [data-testid="sidebar-pipeline-status"]')
+    assert.ok(
+      Boolean(pipeMore.compareDocumentPosition(pipeDag) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'pipeline worktree group must render more button before open-dag button',
+    )
+    assert.ok(
+      Boolean(pipeDag.compareDocumentPosition(pipeStatus) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'pipeline worktree group must render status indicator after open-dag button',
+    )
+    assert.equal(
+      pipeHead.lastElementChild,
+      pipeStatus,
+      'pipeline worktree group status indicator must stay rightmost as the last element',
+    )
+    const pipeDot = pipeHead.querySelector('[data-testid="sidebar-pipeline-status"]')
     if (pipeDot) {
       assert.ok(
         Boolean(pipeDot.compareDocumentPosition(pipeCount) & Node.DOCUMENT_POSITION_FOLLOWING),
         'pipeline live status dot must stay before chat count',
       )
     }
-    assert.ok(pipeWt.querySelector('[data-testid="sidebar-pipeline-open-dag"]'))
     assert.ok(pipeWt.querySelector('[data-biu-id="pipe-1"]'))
     assert.ok(pipeWt.querySelector('[data-biu-id="pipe-2"]'))
 
