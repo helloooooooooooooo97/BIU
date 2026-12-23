@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import {
   AUTOMATION_ACTION_TYPES,
@@ -279,7 +280,7 @@ export function RuleEditor({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="fsdb-auto-editor">
       {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
 
       <div className="fsdb-auto-field">
@@ -300,8 +301,8 @@ export function RuleEditor({
         />
       </div>
 
-      <div className="fsdb-auto-row" style={{ justifyContent: 'space-between' }}>
-        <div className="fsdb-auto-tabs">
+      <div className="fsdb-auto-editor-actions">
+        <div className="fsdb-auto-tabs" style={{ padding: 0, margin: 0, borderBottom: 0 }}>
           <button
             type="button"
             className={`fsdb-auto-pill${scope === 'personal' ? ' is-active' : ''}`}
@@ -319,28 +320,6 @@ export function RuleEditor({
             </button>
           ) : null}
         </div>
-        <div className="fsdb-auto-row">
-          {initialRule?.id && onTest ? (
-            <button
-              type="button"
-              className="fsdb-auto-btn"
-              disabled={testing}
-              data-testid="fsdb-auto-test-btn"
-              onClick={() => void handleTest()}
-            >
-              {testing ? t('automation.editor.testing') : t('automation.editor.test')}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="fsdb-auto-btn is-primary"
-            disabled={saving}
-            data-testid="fsdb-auto-save-btn"
-            onClick={() => void handleSave()}
-          >
-            {saving ? t('automation.editor.saving') : t('automation.editor.save')}
-          </button>
-        </div>
       </div>
 
       {testResult ? (
@@ -349,8 +328,8 @@ export function RuleEditor({
             Dry-Run: <strong>{testResult.status}</strong> ({testResult.durationMs}ms)
             {testResult.errorMessage ? ` — ${testResult.errorMessage}` : ''}
           </span>
-          <button type="button" className="fsdb-auto-btn" onClick={() => setTestResult(null)}>
-            ×
+          <button type="button" className="fsdb-auto-btn is-icon" onClick={() => setTestResult(null)} aria-label="Close">
+            <XMarkIcon aria-hidden className="size-3.5" />
           </button>
         </div>
       ) : null}
@@ -358,7 +337,7 @@ export function RuleEditor({
       {/* SECTION 1: WHEN (TRIGGER) */}
       <div className="fsdb-auto-section">
         <div className="fsdb-auto-section-head">
-          <span>1. {t('automation.editor.when')}</span>
+          <span>{t('automation.editor.when')}</span>
         </div>
 
         <select
@@ -589,7 +568,7 @@ export function RuleEditor({
       {/* SECTION 2: IF (CONDITION) */}
       <div className="fsdb-auto-section">
         <div className="fsdb-auto-section-head">
-          <span>2. {t('automation.editor.if')}</span>
+          <span>{t('automation.editor.if')}</span>
           {activeView ? (
             <button
               type="button"
@@ -602,7 +581,7 @@ export function RuleEditor({
           ) : null}
         </div>
 
-        <div className="fsdb-auto-tabs">
+        <div className="fsdb-auto-tabs" style={{ padding: 0, margin: 0, borderBottom: 0 }}>
           <button
             type="button"
             className={`fsdb-auto-pill${conditionMode === 'independent' ? ' is-active' : ''}`}
@@ -637,52 +616,57 @@ export function RuleEditor({
             </button>
           </div>
         ) : (
-          <FilterQueryMenu
-            bare
-            tree={conditionTree}
-            fields={filterFields}
-            valueOptions={filterValueOptions}
-            onChange={(next) => setConditionTree(next)}
-          />
+          <div className="fsdb-page fsdb-auto-filter-host">
+            <FilterQueryMenu
+              bare
+              tree={conditionTree}
+              fields={filterFields}
+              valueOptions={filterValueOptions}
+              onChange={(next) => setConditionTree(next)}
+            />
+          </div>
         )}
       </div>
 
       {/* SECTION 3: THEN (ACTIONS) */}
       <div className="fsdb-auto-section">
         <div className="fsdb-auto-section-head">
-          <span>3. {t('automation.editor.then')}</span>
+          <span>{t('automation.editor.then')}</span>
         </div>
 
         {actions.map((action, idx) => (
           <div key={action.id} className="fsdb-auto-action-card" data-testid={`fsdb-auto-action-${idx}`}>
-            <div className="fsdb-auto-row" style={{ justifyContent: 'space-between' }}>
+            <div className="fsdb-auto-row is-between">
               <strong>
                 #{idx + 1} · {t(`automation.action.${action.type}`)}
               </strong>
-              <div className="fsdb-auto-row">
+              <div className="fsdb-auto-row" style={{ gap: 2 }}>
                 <button
                   type="button"
-                  className="fsdb-auto-btn"
+                  className="fsdb-auto-btn is-icon"
                   disabled={idx === 0}
+                  aria-label="Move up"
                   onClick={() => moveAction(idx, -1)}
                 >
-                  ↑
+                  <ArrowUpIcon aria-hidden className="size-3.5" />
                 </button>
                 <button
                   type="button"
-                  className="fsdb-auto-btn"
+                  className="fsdb-auto-btn is-icon"
                   disabled={idx === actions.length - 1}
+                  aria-label="Move down"
                   onClick={() => moveAction(idx, 1)}
                 >
-                  ↓
+                  <ArrowDownIcon aria-hidden className="size-3.5" />
                 </button>
                 <button
                   type="button"
-                  className="fsdb-auto-btn is-danger"
+                  className="fsdb-auto-btn is-icon is-danger"
                   disabled={actions.length <= 1}
+                  aria-label="Remove action"
                   onClick={() => setActions((prev) => prev.filter((_, i) => i !== idx))}
                 >
-                  ×
+                  <XMarkIcon aria-hidden className="size-3.5" />
                 </button>
               </div>
             </div>
@@ -864,7 +848,8 @@ export function RuleEditor({
                         })
                       }
                     >
-                      + {t('automation.editor.webhookAddHeader')}
+                      <PlusIcon aria-hidden className="size-3.5" />
+                      <span>{t('automation.editor.webhookAddHeader')}</span>
                     </button>
                   </div>
                   {(action.headers ?? []).map((h, hIdx) => (
@@ -905,7 +890,8 @@ export function RuleEditor({
                       </label>
                       <button
                         type="button"
-                        className="fsdb-auto-btn is-danger"
+                        className="fsdb-auto-btn is-icon is-danger"
+                        aria-label="Remove header"
                         onClick={() =>
                           updateActionAt(idx, {
                             ...action,
@@ -913,7 +899,7 @@ export function RuleEditor({
                           })
                         }
                       >
-                        ×
+                        <XMarkIcon aria-hidden className="size-3.5" />
                       </button>
                     </div>
                   ))}
@@ -966,7 +952,8 @@ export function RuleEditor({
                       updateActionAt(idx, { ...action, patch: { ...action.patch, status: 'resolved' } })
                     }
                   >
-                    + {t('automation.editor.addField')}
+                    <PlusIcon aria-hidden className="size-3.5" />
+                    <span>{t('automation.editor.addField')}</span>
                   </button>
                 </div>
                 {Object.entries(action.patch).map(([k, v], pIdx) => (
@@ -993,13 +980,14 @@ export function RuleEditor({
                     />
                     <button
                       type="button"
-                      className="fsdb-auto-btn is-danger"
+                      className="fsdb-auto-btn is-icon is-danger"
+                      aria-label="Remove field"
                       onClick={() => {
                         const entries = Object.entries(action.patch).filter((_, i) => i !== pIdx)
                         updateActionAt(idx, { ...action, patch: Object.fromEntries(entries) })
                       }}
                     >
-                      ×
+                      <XMarkIcon aria-hidden className="size-3.5" />
                     </button>
                   </div>
                 ))}
@@ -1030,7 +1018,8 @@ export function RuleEditor({
                         })
                       }
                     >
-                      + {t('automation.editor.addField')}
+                      <PlusIcon aria-hidden className="size-3.5" />
+                      <span>{t('automation.editor.addField')}</span>
                     </button>
                   </div>
                   {Object.entries(action.fields).map(([k, v], pIdx) => (
@@ -1057,13 +1046,14 @@ export function RuleEditor({
                       />
                       <button
                         type="button"
-                        className="fsdb-auto-btn is-danger"
+                        className="fsdb-auto-btn is-icon is-danger"
+                        aria-label="Remove field"
                         onClick={() => {
                           const entries = Object.entries(action.fields).filter((_, i) => i !== pIdx)
                           updateActionAt(idx, { ...action, fields: Object.fromEntries(entries) })
                         }}
                       >
-                        ×
+                        <XMarkIcon aria-hidden className="size-3.5" />
                       </button>
                     </div>
                   ))}
@@ -1141,24 +1131,49 @@ export function RuleEditor({
                 setActions((prev) => [...prev, defaultAction(addActionType, prev.length + 1, collectionPath)])
               }
             >
-              + {t('automation.editor.addAction')}
+              <PlusIcon aria-hidden className="size-3.5" />
+              <span>{t('automation.editor.addAction')}</span>
             </button>
           </div>
         ) : null}
       </div>
 
-      {initialRule?.id && onDelete ? (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 4 }}>
+      <div className="fsdb-auto-editor-footer">
+        <div>
+          {initialRule?.id && onDelete ? (
+            <button
+              type="button"
+              className="fsdb-auto-btn is-danger"
+              data-testid="fsdb-auto-delete-btn"
+              onClick={() => void onDelete(initialRule.id)}
+            >
+              {t('automation.editor.delete')}
+            </button>
+          ) : null}
+        </div>
+        <div className="fsdb-auto-row">
+          {initialRule?.id && onTest ? (
+            <button
+              type="button"
+              className="fsdb-auto-btn"
+              disabled={testing}
+              data-testid="fsdb-auto-test-btn"
+              onClick={() => void handleTest()}
+            >
+              {testing ? t('automation.editor.testing') : t('automation.editor.test')}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="fsdb-auto-btn is-danger"
-            data-testid="fsdb-auto-delete-btn"
-            onClick={() => void onDelete(initialRule.id)}
+            className="fsdb-auto-btn is-primary"
+            disabled={saving}
+            data-testid="fsdb-auto-save-btn"
+            onClick={() => void handleSave()}
           >
-            {t('automation.editor.delete')}
+            {saving ? t('automation.editor.saving') : t('automation.editor.save')}
           </button>
         </div>
-      ) : null}
+      </div>
     </div>
   )
 }
