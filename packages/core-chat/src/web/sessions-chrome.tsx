@@ -19,9 +19,10 @@ import { MASCOT_COLOR_NAME, MASCOT_EYE_NAME, MASCOT_SHAPE_NAME } from '@biu/type
 import type { CollectionChrome, FsCellProps, FsContentProps, FsDetailTabProps } from '@biu/type-file-system/ui'
 import type { DbRecord } from '@biu/type-file-system'
 import { SlotOutlet, useCordisService, type SlotKind, type SlotsService } from '@biu/web-slots'
-import type { SessionProjectMeta } from '@biu/web-slots/project-view'
+import { normalizeSessionProjectMeta, type SessionProjectMeta } from '@biu/web-slots/project-view'
 import {
   applySessionEvent,
+  preserveWorktreeStatus,
   projectNodes,
   reuseStableNodes,
   type ApprovalMode,
@@ -353,20 +354,13 @@ async function postDropSessionInboxItem(
   }
 }
 
-function projectFromRecord(record: DbRecord): SessionProjectMeta | undefined {
-  const raw = record.project
+function projectFromRaw(raw: unknown): SessionProjectMeta | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const obj = raw as Record<string, unknown>
-  if (typeof obj.path !== 'string' || !obj.path.trim() || typeof obj.name !== 'string') return undefined
-  return {
-    name: obj.name,
-    path: obj.path,
-    boundAt: typeof obj.boundAt === 'number' && Number.isFinite(obj.boundAt) ? obj.boundAt : 0,
-    ...(typeof obj.repoRoot === 'string' ? { repoRoot: obj.repoRoot } : {}),
-    ...(typeof obj.isWorktree === 'boolean' ? { isWorktree: obj.isWorktree } : {}),
-    ...(typeof obj.worktreeName === 'string' ? { worktreeName: obj.worktreeName } : {}),
-    ...(typeof obj.branch === 'string' ? { branch: obj.branch } : {}),
-  }
+  return normalizeSessionProjectMeta(raw as Omit<SessionProjectMeta, 'path'> & { path?: string })
+}
+
+function projectFromRecord(record: DbRecord): SessionProjectMeta | undefined {
+  return projectFromRaw(record.project)
 }
 
 export function SessionRecordChat({
@@ -397,6 +391,9 @@ export function SessionRecordChat({
   const embedScrollStore = useMemo(() => createChatScrollBottomStore(), [])
   const live = useSessionRecordLive(sessionView, agentId)
   const [localProject, setLocalProject] = useState<SessionProjectMeta | null | undefined>(undefined)
+  const recordProject = useMemo(() => projectFromRecord(record), [record])
+  const fallbackProjectRef = useRef<(Omit<SessionProjectMeta, 'path'> & { path?: string }) | undefined>(undefined)
+  fallbackProjectRef.current = live?.sessionItem?.project ?? recordProject
 
   const [localThread, setLocalThread] = useState<{ events: SessionEvent[]; nodes: ChatNode[] }>(() => {
     const initialEvents = eventsFromContent(value) ?? []
@@ -612,19 +609,11 @@ export function SessionRecordChat({
       if (typeof body.hasMore === 'boolean') {
         setLocalHasMoreOlder(body.hasMore)
       }
-      if (body.project && typeof body.project === 'object' && !Array.isArray(body.project)) {
-        const proj = body.project as Record<string, unknown>
-        if (typeof proj.path === 'string' && proj.path.trim() && typeof proj.name === 'string') {
-          setLocalProject({
-            name: proj.name,
-            path: proj.path,
-            boundAt: typeof proj.boundAt === 'number' && Number.isFinite(proj.boundAt) ? proj.boundAt : 0,
-            ...(typeof proj.repoRoot === 'string' ? { repoRoot: proj.repoRoot } : {}),
-            ...(typeof proj.isWorktree === 'boolean' ? { isWorktree: proj.isWorktree } : {}),
-            ...(typeof proj.worktreeName === 'string' ? { worktreeName: proj.worktreeName } : {}),
-            ...(typeof proj.branch === 'string' ? { branch: proj.branch } : {}),
-          })
-        }
+      const nextProject = projectFromRaw(body.project)
+      if (nextProject) {
+        setLocalProject((prev) =>
+          preserveWorktreeStatus(prev ?? fallbackProjectRef.current, nextProject) ?? nextProject,
+        )
       }
     }
     void loadSessionNodes(agentId, ac.signal)
@@ -1137,8 +1126,6 @@ export function SessionRecordChat({
     },
     [agentId, sessionView],
   )
-
-  const recordProject = useMemo(() => projectFromRecord(record), [record])
 
   const activeSession = useMemo<SessionListItem | null>(() => {
     const resolvedProject =

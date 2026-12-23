@@ -2581,3 +2581,118 @@ test('getSessionsList attaches active tab workspaceId and Bearer token during co
     resetWorkspaceEndpoint()
   }
 })
+
+test('selecting and revalidating a worktree agent preserves worktreeStatus, targetBranch, aheadCount, and raceId', async () => {
+  const { groupSessionsByProject } = await import('./session-groups.ts')
+  const { preserveWorktreeStatus } = await import('./session-state-helpers.ts')
+  const wtPath = '/repo/biu/.worktrees/feat-keep-dot'
+  const fullProject = {
+    name: 'feat-keep-dot',
+    path: wtPath,
+    boundAt: 100,
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-keep-dot',
+    branch: 'feat/keep-dot',
+    raceId: 'keep-dot-race',
+    worktreeStatus: 'unmerged' as const,
+    targetBranch: 'origin/main',
+    aheadCount: 4,
+  }
+  const partialProject = {
+    name: 'feat-keep-dot',
+    path: wtPath,
+    boundAt: 100,
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-keep-dot',
+    branch: 'feat/keep-dot',
+  }
+
+  // Unit check for preserveWorktreeStatus
+  assert.deepEqual(preserveWorktreeStatus(fullProject, partialProject), fullProject)
+  assert.equal(preserveWorktreeStatus(fullProject, undefined), undefined)
+  assert.equal(
+    preserveWorktreeStatus(fullProject, { name: 'other', path: '/repo/other', boundAt: 200 })?.worktreeStatus,
+    undefined,
+  )
+  const mergedUpdate = preserveWorktreeStatus(fullProject, {
+    ...partialProject,
+    worktreeStatus: 'merged',
+    targetBranch: 'origin/main',
+  })
+  assert.equal(mergedUpdate?.worktreeStatus, 'merged')
+  assert.equal(mergedUpdate?.aheadCount, undefined)
+  assert.equal(mergedUpdate?.raceId, 'keep-dot-race')
+
+  let detailProject: Record<string, unknown> = partialProject
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/api/agents') {
+      return new Response(
+        JSON.stringify({
+          sessions: [
+            {
+              id: 'wt-agent',
+              title: 'Worktree Agent',
+              eventCount: 1,
+              updatedAt: 1000,
+              project: fullProject,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.startsWith('/api/agents/wt-agent?')) {
+      return new Response(
+        JSON.stringify({
+          id: 'wt-agent',
+          events: [{ seq: 1, type: 'user/message', text: 'hi', ts: 1000 }],
+          hasMore: false,
+          totalTurns: 1,
+          project: detailProject,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const view = new SessionViewService(ctx)
+  await view.refreshSessions({ refresh: true })
+
+  // Click/select the agent when detail response omits delivery fields
+  await view.load('wt-agent', { wait: true })
+  assert.equal(view.get().project?.worktreeStatus, 'unmerged')
+  assert.equal(view.get().project?.targetBranch, 'origin/main')
+  assert.equal(view.get().project?.aheadCount, 4)
+  assert.equal(view.get().project?.raceId, 'keep-dot-race')
+
+  // Partial setProjectMeta (e.g. from projectView round-trip) must not strip delivery status
+  view.setProjectMeta(partialProject)
+  const afterPartial = view.get().sessions.find((s) => s.id === 'wt-agent')?.project
+  assert.equal(afterPartial?.worktreeStatus, 'unmerged')
+  assert.equal(afterPartial?.targetBranch, 'origin/main')
+  assert.equal(afterPartial?.aheadCount, 4)
+  assert.equal(afterPartial?.raceId, 'keep-dot-race')
+
+  // Sidebar grouping still shows the status dot (raceId groups it under races[0].worktrees[0])
+  const groups = groupSessionsByProject(view.get().sessions)
+  const groupedWt = groups[0]?.races?.[0]?.worktrees?.[0]
+  assert.equal(groupedWt?.worktreeStatus, 'unmerged')
+  assert.equal(groupedWt?.targetBranch, 'origin/main')
+  assert.equal(groupedWt?.aheadCount, 4)
+
+  // Real status update (even with identical event tail) propagates and drops stale aheadCount
+  detailProject = {
+    ...partialProject,
+    worktreeStatus: 'merged',
+    targetBranch: 'origin/main',
+  }
+  await view.load('wt-agent', { wait: true })
+  assert.equal(view.get().project?.worktreeStatus, 'merged')
+  assert.equal(view.get().project?.targetBranch, 'origin/main')
+  assert.equal(view.get().project?.aheadCount, undefined)
+})

@@ -17,6 +17,7 @@ import {
 import {
   emptyThreadResetPatch,
   isSameProjectMeta,
+  preserveWorktreeStatus,
   sessionsEqual,
   type ApprovalItem,
   type ApprovalMode,
@@ -172,17 +173,25 @@ export class SessionMutationsController {
 
   setProjectMeta(project?: SessionProjectSummary) {
     const state = this.host.getState()
-    const sameProject = isSameProjectMeta(state.project, project)
     const agentId = state.agentId
+    const listedProject = agentId
+      ? state.sessions.find((item) => item.id === agentId)?.project
+      : undefined
+    const baselineProject =
+      state.project?.path === project?.path
+        ? preserveWorktreeStatus(listedProject, state.project)
+        : listedProject
+    const nextProject = preserveWorktreeStatus(baselineProject, project)
+    const sameProject = isSameProjectMeta(state.project, nextProject)
     const sessionsUnchanged =
       !agentId ||
-      state.sessions.every((item) => item.id !== agentId || isSameProjectMeta(item.project, project))
+      state.sessions.every((item) => item.id !== agentId || isSameProjectMeta(item.project, nextProject))
     if (sameProject && sessionsUnchanged) return
 
     const sessions = agentId
-      ? state.sessions.map((item) => (item.id === agentId ? { ...item, project } : item))
+      ? state.sessions.map((item) => (item.id === agentId ? { ...item, project: nextProject } : item))
       : state.sessions
-    this.host.replace({ project, sessions })
+    this.host.replace({ project: nextProject, sessions })
   }
 
   async forkCurrent(opts?: { upToSeq?: number }) {

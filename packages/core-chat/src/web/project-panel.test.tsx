@@ -126,3 +126,58 @@ test('same-origin online host falls back to cloud picker when /project/pick retu
   })
   assert.equal(projectView.get().error, undefined)
 })
+
+test('ScopedSessionProjectPanel preserves worktree delivery metadata when normalizing targetProject', async () => {
+  const fullProject = {
+    name: 'feat-dot',
+    path: '/repo/biu/.worktrees/feat-dot',
+    boundAt: 100,
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-dot',
+    branch: 'feat/dot',
+    raceId: 'dot-race',
+    worktreeStatus: 'unmerged' as const,
+    targetBranch: 'origin/main',
+    aheadCount: 3,
+  }
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method === 'POST' && url.includes('/api/agents/sess-wt/project/pick')) {
+        return jsonResponse({ ok: true, project: fullProject })
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    }),
+  )
+
+  const onChange = vi.fn()
+  const ui = render(
+    <SessionProjectPanel
+      targetAgentId="sess-wt"
+      targetProject={fullProject}
+      onTargetProjectChange={onChange}
+      renderSlot={() => null}
+    />,
+  )
+
+  fireEvent.click(ui.getByRole('button', { name: '项目文件夹：feat-dot' }))
+  await waitFor(() => {
+    assert.equal(onChange.mock.calls.length, 1)
+    assert.deepEqual(onChange.mock.calls[0]?.[0], fullProject)
+  })
+
+  // Re-rendering with changed worktreeStatus/aheadCount stays clean with no dropped fields
+  ui.rerender(
+    <SessionProjectPanel
+      targetAgentId="sess-wt"
+      targetProject={{ ...fullProject, worktreeStatus: 'dirty', aheadCount: undefined }}
+      onTargetProjectChange={onChange}
+      renderSlot={() => null}
+    />,
+  )
+  assert.ok(ui.getByRole('button', { name: '项目文件夹：feat-dot' }))
+})

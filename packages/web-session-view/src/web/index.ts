@@ -174,6 +174,7 @@ export {
   turnInProgress,
   hydrateSessionDeltaEvent,
   applySessionEvent,
+  preserveWorktreeStatus,
   type ApprovalItem,
   type SessionAgentCreator,
   type SessionListItem,
