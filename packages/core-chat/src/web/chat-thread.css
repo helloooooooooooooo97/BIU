@@ -662,13 +662,14 @@
 html:not(.dark) .chat-reply-details .chat-md a.biu-ref-chip {
   --biu-tag: var(--biu-color-ink-blue);
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
   box-sizing: border-box;
-  max-width: min(100%, 280px);
-  height: var(--biu-space-5, 20px);
+  max-width: 100%;
+  min-height: var(--biu-space-5, 20px);
+  height: auto;
   margin: 0 1px;
-  padding: 0 6px;
+  padding: 2px 6px;
   border: var(--biu-stroke-width, 1px) solid color-mix(in srgb, var(--biu-tag) 26%, transparent);
   border-radius: var(--biu-radius-sm, 4px);
   background: color-mix(in srgb, var(--biu-tag) 16%, transparent);
@@ -677,9 +678,11 @@ html:not(.dark) .chat-reply-details .chat-md a.biu-ref-chip {
   font-size: var(--biu-chat-chip-font-size, 0.88em);
   font-weight: var(--biu-font-weight-medium);
   letter-spacing: 0;
-  line-height: 1;
+  line-height: 1.35;
   text-decoration: none;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   vertical-align: -0.18em;
   cursor: pointer;
   box-shadow: none;
@@ -704,9 +707,9 @@ html:not(.dark) .chat-reply-details .chat-md a.biu-ref-chip {
 .chat-md a.biu-ref-chip .biu-ref-chip-label {
   display: block;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .chat-md a.biu-ref-chip::before {
@@ -714,6 +717,7 @@ html:not(.dark) .chat-reply-details .chat-md a.biu-ref-chip {
   display: block;
   width: 12px;
   height: 12px;
+  margin-top: max(0px, calc((1.35em - 12px) / 2));
   flex-shrink: 0;
   background-color: currentColor;
   -webkit-mask-repeat: no-repeat;
@@ -872,6 +876,8 @@ html:not(.dark) .hljs-meta .hljs-string {
   border: var(--biu-stroke-width) solid var(--biu-color-border);
   padding: 6px 8px;
   text-align: left;
+  overflow-wrap: anywhere;
+  vertical-align: top;
 }
 
 .chat-md th {

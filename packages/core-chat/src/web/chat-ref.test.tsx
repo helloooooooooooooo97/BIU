@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { clearRecordTitleCache, rememberRecordTitles } from '@biu/web-client/record-title-cache'
@@ -187,5 +189,45 @@ describe('chat ref chips: click delegation and title cache backfill', () => {
       expect(container.querySelector('a[data-biu-ref="/pages/jap8veq06fue"]')?.textContent).toBe('最终规划书')
     })
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('chat ref chips: wrapping CSS contract', () => {
+  it('allows biu-ref-chip and its label to wrap naturally without fixed height or nowrap', () => {
+    const css = readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+    const chipBlock = css.match(
+      /\.chat-md a\.biu-ref-chip,[\s\S]*?\{([^}]*)\}/,
+    )?.[1]
+    expect(chipBlock).toBeTruthy()
+    expect(chipBlock).toContain('min-height: var(--biu-space-5, 20px);')
+    expect(chipBlock).toContain('height: auto;')
+    expect(chipBlock).toContain('max-width: 100%;')
+    expect(chipBlock).toContain('white-space: normal;')
+    expect(chipBlock).toContain('overflow-wrap: anywhere;')
+    expect(chipBlock).toContain('word-break: break-word;')
+    expect(chipBlock).toContain('align-items: flex-start;')
+    expect(chipBlock).not.toContain('white-space: nowrap;')
+
+    const labelBlock = css.match(
+      /\.chat-md a\.biu-ref-chip \.biu-ref-chip-label\s*\{([^}]*)\}/,
+    )?.[1]
+    expect(labelBlock).toBeTruthy()
+    expect(labelBlock).toContain('white-space: normal;')
+    expect(labelBlock).toContain('overflow-wrap: anywhere;')
+    expect(labelBlock).toContain('word-break: break-word;')
+    expect(labelBlock).not.toContain('white-space: nowrap;')
+    expect(labelBlock).not.toContain('text-overflow: ellipsis;')
+
+    const iconBlock = css.match(
+      /\.chat-md a\.biu-ref-chip::before\s*\{([^}]*)\}/,
+    )?.[1]
+    expect(iconBlock).toBeTruthy()
+    expect(iconBlock).toContain('margin-top:')
+
+    const tableCellBlock = css.match(
+      /\.chat-md th,\s*\.chat-md td\s*\{([^}]*)\}/,
+    )?.[1]
+    expect(tableCellBlock).toBeTruthy()
+    expect(tableCellBlock).toContain('overflow-wrap: anywhere;')
   })
 })
