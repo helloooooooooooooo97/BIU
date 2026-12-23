@@ -2190,12 +2190,6 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   bottom: -1px;
 }
 
-.sidebar-pinned-sessions.has-following-groups {
-  margin-bottom: 4px;
-  padding-bottom: 4px;
-  border-bottom: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 55%, transparent);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .chat-session-row::before,
   .chat-session-row.is-active,
