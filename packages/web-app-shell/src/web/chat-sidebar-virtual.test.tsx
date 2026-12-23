@@ -1281,20 +1281,22 @@ test('ChatSidebar promotes worktrees with same-worktree dependsOn (pipeline/ and
     assert.equal(pipeHeadFaceSvg.querySelectorAll('rect').length, 2)
     assert.equal(pipeHeadFaceSvg.querySelectorAll('circle').length, 0)
 
-    // Blocked fan-in step p-3 displays `待前置 (1/2)` and does NOT display error badge
+    // Blocked fan-in step p-3 moves `待前置 (1/2)` to the step badge tooltip and renders no inline text or error badge
     const p3Row = stepRows[3]!
     assert.equal(p3Row.getAttribute('data-agent-status'), 'idle')
-    assert.equal(p3Row.querySelector('[data-testid="sidebar-pipeline-blocked"]')?.textContent, '待前置 (1/2)')
+    assert.equal(p3Row.querySelector('[data-testid="sidebar-pipeline-blocked"]'), null)
     assert.equal(p3Row.querySelector('[data-testid="sidebar-session-status-hint"]'), null)
+    assert.ok(
+      p3Row.querySelector('[data-testid="sidebar-pipeline-step-badge"]')?.getAttribute('title')?.includes('待前置 (1/2)'),
+    )
 
     const badges = stepRows.map((row) => {
       const mainEl = row.querySelector('.chat-session-row-main')!
-      assert.ok(mainEl.querySelector('.sidebar-mascot'), 'pipeline step row must render Mascot on left')
-      assert.equal(mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'), null)
-      const badge = row.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
+      assert.equal(mainEl.querySelector('.sidebar-mascot'), null, 'pipeline step row replaces Mascot with circular number badge')
+      const badge = mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
       assert.ok(badge)
-      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
-      assert.equal(badge.nextElementSibling, engineBtn)
+      assert.equal(mainEl.firstElementChild, badge)
+      assert.equal(badge.querySelector('svg'), null)
       return badge.textContent
     })
     assert.deepEqual(badges, ['1', '2', '2', '3'])
@@ -1465,40 +1467,41 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
     assert.equal(b1.getAttribute('title'), '第 1 层')
     assert.equal(b1.textContent, '1')
 
-    // Completed auto downstream node: keeps green is-completed AND renders zap icon
+    // Completed auto downstream node: keeps is-completed AND is-auto without any zap icon
     const b2a = badgeOf('m-2a')
     assert.equal(b2a.tagName, 'BUTTON')
     assert.equal(b2a.classList.contains('is-completed'), true)
     assert.equal(b2a.classList.contains('is-auto'), true)
     assert.equal(b2a.getAttribute('data-handoff-mode'), 'auto')
     assert.equal(b2a.getAttribute('aria-pressed'), 'true')
-    assert.ok(b2a.querySelector('svg.sidebar-pipeline-step-zap'))
+    assert.equal(b2a.querySelector('svg'), null)
     assert.equal(b2a.getAttribute('title'), '第 2 层 · 全自动：上游完成后自动接棒')
     assert.equal(b2a.textContent, '2')
 
-    // Manual downstream node: neutral pill, no zap icon, manual tooltip
+    // Manual downstream node: neutral circle, no icon, manual tooltip
     const b2b = badgeOf('m-2b')
     assert.equal(b2b.tagName, 'BUTTON')
     assert.equal(b2b.classList.contains('is-auto'), false)
     assert.equal(b2b.getAttribute('data-handoff-mode'), 'manual')
     assert.equal(b2b.getAttribute('aria-pressed'), 'false')
-    assert.equal(b2b.querySelector('svg.sidebar-pipeline-step-zap'), null)
+    assert.equal(b2b.querySelector('svg'), null)
     assert.equal(b2b.getAttribute('title'), '第 2 层 · 半自动：上游完成后需确认启动')
     assert.equal(b2b.textContent, '2')
 
-    // Blocked auto downstream node: keeps is-blocked AND is-auto + zap icon
+    // Blocked auto downstream node: keeps is-blocked AND is-auto without icon; tooltip includes waiting count
     const b3 = badgeOf('m-3')
     assert.equal(b3.classList.contains('is-blocked'), true)
     assert.equal(b3.classList.contains('is-auto'), true)
-    assert.ok(b3.querySelector('svg.sidebar-pipeline-step-zap'))
-    assert.equal(b3.getAttribute('title'), '第 3 层 · 全自动：上游完成后自动接棒')
+    assert.equal(b3.querySelector('svg'), null)
+    assert.equal(b3.getAttribute('title'), '第 3 层 · 全自动：上游完成后自动接棒 · 待前置 (1/2)')
 
-    // Engine icon remains immediately after step badge on every row
+    // Circular step badge replaces the left mascot on every row
     for (const id of ['m-1', 'm-2a', 'm-2b', 'm-3']) {
       const row = pipeEl.querySelector(`[data-biu-id="${id}"]`)!
+      const mainEl = row.querySelector('.chat-session-row-main')!
       const badge = badgeOf(id)
-      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
-      assert.equal(badge.nextElementSibling, engineBtn)
+      assert.equal(mainEl.firstElementChild, badge)
+      assert.equal(mainEl.querySelector('.sidebar-mascot'), null)
     }
 
     // Check en-US tooltips and header summary (en-US namespace is lazy-loaded)
@@ -2787,9 +2790,9 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
   assert.match(
     css,
-    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*24px;[^}]*height:\s*24px;[^}]*margin:\s*0;[^}]*padding:\s*0 4px;[^}]*border:\s*1px solid transparent;[^}]*border-radius:\s*6px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*var\(--biu-font-size-2\);[^}]*font-weight:\s*var\(--biu-font-weight-medium\);[^}]*line-height:\s*1;/s,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*16px;[^}]*height:\s*16px;[^}]*margin:\s*0;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*10px;[^}]*line-height:\s*1;/s,
   )
-  assert.match(css, /\.sidebar-pipeline-step-zap\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;/s)
+  assert.doesNotMatch(css, /\.sidebar-pipeline-step-zap\s*\{/)
 })
 
 test('ChatSidebar keeps optimistic worktreeStatusOverride when refreshSessions returns sessions without worktreeStatus', async () => {
