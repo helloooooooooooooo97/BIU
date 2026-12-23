@@ -1,16 +1,22 @@
-import { memo, useEffect, useRef } from 'react'
+import { memo, useEffect, useRef, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
+import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import { ImageThumbs } from './image-thumbs.tsx'
 import type { PendingImage, SlashState, ToolCatalogItem } from './composer-helpers.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
+const COMPOSER_SLASH_MAX_HEIGHT = 260
+
 export const ComposerSlashMenu = memo(function ComposerSlashMenu({
   slash,
   filtered,
   activeIndex,
   keyboardNavSeq,
+  anchorRef,
   onHoverIndex,
   onPickTool,
 }: {
@@ -18,12 +24,23 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
   filtered: ToolCatalogItem[]
   activeIndex: number
   keyboardNavSeq: number
+  anchorRef?: RefObject<HTMLElement | null>
   onHoverIndex: (index: number) => void
   onPickTool: (name: string) => void
 }) {
   const t = useT(CHAT_I18N_NS)
   const menuRef = useRef<HTMLDivElement>(null)
   const lastNavSeqRef = useRef(0)
+  const open = Boolean(slash?.open)
+  const anchorEl = open ? (anchorRef?.current ?? null) : null
+  const pos = useFloatingPosition(anchorEl, menuRef, {
+    placement: 'top-start',
+    offset: 8,
+    padding: 8,
+    flip: true,
+    shift: true,
+    enabled: Boolean(anchorEl),
+  })
 
   useEffect(() => {
     if (keyboardNavSeq === lastNavSeqRef.current) return
@@ -40,10 +57,33 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
     }
   }, [activeIndex, filtered.length, keyboardNavSeq, slash?.open])
 
-  if (!slash?.open) return null
+  if (!open) return null
 
-  return (
-    <div ref={menuRef} className="composer-slash" role="listbox" aria-label={t('composer.toolsListAria')}>
+  const floating = Boolean(anchorEl)
+  const portalRoot = floating ? overlayPortalRoot(anchorEl) : null
+  const menuWidth = pos.anchorWidth > 0 ? Math.min(pos.anchorWidth, pos.maxWidth) : undefined
+  const menuMaxHeight = Math.min(COMPOSER_SLASH_MAX_HEIGHT, pos.maxHeight)
+  const style = floating
+    ? {
+        position: 'fixed' as const,
+        top: `${pos.top}px`,
+        left: `${pos.left}px`,
+        ...(menuWidth ? { width: `${menuWidth}px` } : {}),
+        maxWidth: `${pos.maxWidth}px`,
+        maxHeight: `${menuMaxHeight}px`,
+        zIndex: overlayZ(OVERLAY_Z.menu, anchorEl),
+      }
+    : undefined
+
+  const menu = (
+    <div
+      ref={menuRef}
+      className={`composer-slash${floating ? ' is-floating' : ''}`}
+      style={style}
+      data-placement={floating ? pos.placement : undefined}
+      role="listbox"
+      aria-label={t('composer.toolsListAria')}
+    >
       <div className="composer-slash-head">{t('composer.slashHeader')}</div>
       {filtered.length === 0 ? (
         <div className="composer-slash-empty">{t('composer.slashEmpty')}</div>
@@ -66,6 +106,8 @@ export const ComposerSlashMenu = memo(function ComposerSlashMenu({
       )}
     </div>
   )
+
+  return portalRoot ? createPortal(menu, portalRoot) : menu
 })
 
 export const ComposerToolChips = memo(function ComposerToolChips({

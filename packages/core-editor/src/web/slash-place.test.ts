@@ -2,7 +2,8 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { computePosition, type VirtualElement } from '@floating-ui/dom'
-import { createSuggestionFloatingMiddleware } from './slash.ts'
+import { createSuggestionFloatingMiddleware, createSuggestionMenuRenderer } from './slash.ts'
+import { PAGE_EDITOR_STYLE } from './style.ts'
 
 async function placeWithFloatingUi(args: {
   caret: { top: number; bottom: number; left: number }
@@ -114,4 +115,70 @@ test('slash menu clamps maxHeight inside a short window', async () => {
     viewport: { width: 1200, height: 400 },
   })
   assert.ok(placed.maxHeight >= 120 && placed.maxHeight <= 280)
+})
+
+test('mention/slash menu flips above immediately at bottom even while loading (short height)', async () => {
+  const placed = await placeWithFloatingUi({
+    caret: { top: 620, bottom: 640, left: 40 },
+    menu: { width: 240, height: 56 },
+    viewport: { width: 1200, height: 700 },
+  })
+  assert.equal(placed.placement, 'top-start')
+  assert.ok(placed.top < 620)
+  assert.equal(placed.maxHeight, 280)
+})
+
+test('mention/slash menu flips below and clamps maxHeight when top space is tight', async () => {
+  const placed = await placeWithFloatingUi({
+    caret: { top: 20, bottom: 40, left: 40 },
+    menu: { width: 240, height: 280 },
+    viewport: { width: 1200, height: 220 },
+  })
+  assert.equal(placed.placement, 'bottom-start')
+  assert.equal(placed.top, 44)
+  assert.ok(placed.maxHeight <= 220 - 44 - 8)
+  assert.ok(placed.top + placed.maxHeight <= 220 - 8)
+})
+
+test('mention/slash menu shifts horizontally inside the left viewport edge', async () => {
+  const placed = await placeWithFloatingUi({
+    caret: { top: 80, bottom: 100, left: -24 },
+    menu: { width: 240, height: 200 },
+    viewport: { width: 1200, height: 800 },
+  })
+  assert.equal(placed.placement, 'bottom-start')
+  assert.ok(placed.left >= 8)
+})
+
+test('suggestion host keeps .page-slash in normal flow so Floating UI measures real size', async () => {
+  assert.match(PAGE_EDITOR_STYLE, /\.page-slash-host\{[^}]*display:flex;flex-direction:column/)
+  assert.match(PAGE_EDITOR_STYLE, /\.page-slash-host>\.page-slash\{[^}]*position:static/)
+  assert.match(PAGE_EDITOR_STYLE, /\.page-slash-host>\.page-slash\{[^}]*max-height:inherit/)
+
+  let mountedEl: HTMLElement | null = null
+  const renderer = createSuggestionMenuRenderer(() => null)()
+  renderer.onStart?.({
+    editor: {
+      isEditable: true,
+      isFocused: true,
+      isDestroyed: false,
+      isEditorContentInitialized: false,
+      view: { dom: document.body },
+      contentComponent: { setRenderer: () => {} },
+    } as never,
+    range: { from: 1, to: 2 },
+    query: '',
+    text: '@',
+    items: [],
+    command: () => {},
+    decorationNode: null,
+    clientRect: () => new DOMRect(40, 620, 0, 20),
+    mount: (el: HTMLElement) => {
+      mountedEl = el
+      return () => {}
+    },
+  } as never)
+  await Promise.resolve()
+  assert.ok(mountedEl, 'expected mount to receive renderer element')
+  assert.ok((mountedEl as HTMLElement).classList.contains('page-slash-host'))
 })

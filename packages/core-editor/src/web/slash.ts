@@ -49,8 +49,10 @@ export function createSuggestionMenuRenderer<TItem, TSelected>(
           })
           component = renderer
           const el = renderer.element as HTMLElement
+          // Let Floating UI measure and clamp the actual menu box instead of a 0x0 wrapper around a fixed child.
+          el.classList.add('page-slash-host')
           el.style.zIndex = String(overlayZ(OVERLAY_Z.expandLift, pending.editor.view?.dom))
-          el.style.maxHeight = `${Math.min(SUGGESTION_MENU_MAX_HEIGHT, Math.max(120, window.innerHeight - 16))}px`
+          el.style.maxHeight = `${Math.min(SUGGESTION_MENU_MAX_HEIGHT, Math.max(SUGGESTION_MENU_MIN_HEIGHT, window.innerHeight - 16))}px`
           unmount = pending.mount?.(el)
         })
       },
@@ -80,17 +82,62 @@ export function createSuggestionMenuRenderer<TItem, TSelected>(
 }
 
 export const SUGGESTION_MENU_MAX_HEIGHT = 280
+const SUGGESTION_MENU_MIN_HEIGHT = 48
+const SUGGESTION_MENU_OFFSET = 4
+const SUGGESTION_MENU_PADDING = 8
 
 export function createSuggestionFloatingMiddleware(): Middleware[] {
   return [
+    {
+      name: 'preferRoomierVertical',
+      async fn(state) {
+        const { rects, placement, middlewareData, platform, elements, strategy } = state
+        if (middlewareData.preferRoomierVertical?.checked) return {}
+        if (!placement.startsWith('bottom') && !placement.startsWith('top')) return {}
+        const clipping = await platform.getClippingRect({
+          element: elements.floating,
+          boundary: 'clippingAncestors',
+          rootBoundary: 'viewport',
+          strategy,
+        })
+        const availableBottom =
+          clipping.y +
+          clipping.height -
+          (rects.reference.y + rects.reference.height) -
+          SUGGESTION_MENU_OFFSET -
+          SUGGESTION_MENU_PADDING
+        const availableTop =
+          rects.reference.y - clipping.y - SUGGESTION_MENU_OFFSET - SUGGESTION_MENU_PADDING
+        const isBottom = placement.startsWith('bottom')
+        const currentAvailable = isBottom ? availableBottom : availableTop
+        const oppositeAvailable = isBottom ? availableTop : availableBottom
+        if (currentAvailable < SUGGESTION_MENU_MAX_HEIGHT && oppositeAvailable > currentAvailable) {
+          const align = placement.endsWith('-end')
+            ? '-end'
+            : placement.endsWith('-start')
+              ? '-start'
+              : ''
+          return {
+            reset: { placement: `${isBottom ? 'top' : 'bottom'}${align}` as typeof placement },
+            data: { checked: true },
+          }
+        }
+        return { data: { checked: true } }
+      },
+    },
     offset(4),
     flip({ padding: 8, crossAxis: false }),
     shift({ padding: 8 }),
     size({
       padding: 8,
-      apply({ availableHeight, elements }) {
-        const maxHeight = Math.max(120, Math.min(SUGGESTION_MENU_MAX_HEIGHT, Math.floor(availableHeight)))
+      apply({ availableHeight, availableWidth, elements }) {
+        const maxHeight = Math.max(
+          SUGGESTION_MENU_MIN_HEIGHT,
+          Math.min(SUGGESTION_MENU_MAX_HEIGHT, Math.floor(availableHeight)),
+        )
+        const maxWidth = Math.max(120, Math.floor(availableWidth))
         elements.floating.style.maxHeight = `${maxHeight}px`
+        elements.floating.style.maxWidth = `${maxWidth}px`
       },
     }),
   ]

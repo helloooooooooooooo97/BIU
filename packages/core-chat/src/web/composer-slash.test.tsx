@@ -4,6 +4,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { EmbeddedChatComposer, type ChatComposerTarget } from './composer.tsx'
+import { ComposerSlashMenu } from './composer-slash-menu.tsx'
 
 beforeEach(() => {
   localStorage.clear()
@@ -109,5 +110,118 @@ test('EmbeddedChatComposer /slash suggestion supports ArrowDown, IME guard, Esca
   await waitFor(() => {
     assert.equal(sent.length, 1)
     assert.deepEqual(sent[0]?.extraTools, ['search'])
+  })
+})
+
+function withViewport<T>(width: number, height: number, run: () => Promise<T>): Promise<T> {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevClientWidth = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth')
+  const prevClientHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight')
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width })
+  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height })
+  return run().finally(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+    if (prevClientWidth) Object.defineProperty(document.documentElement, 'clientWidth', prevClientWidth)
+    else delete (document.documentElement as unknown as Record<string, unknown>).clientWidth
+    if (prevClientHeight) Object.defineProperty(document.documentElement, 'clientHeight', prevClientHeight)
+    else delete (document.documentElement as unknown as Record<string, unknown>).clientHeight
+  })
+}
+
+function mockRect(el: Element, rect: { top: number; left: number; width: number; height: number }) {
+  const domRect = {
+    x: rect.left,
+    y: rect.top,
+    top: rect.top,
+    left: rect.left,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    width: rect.width,
+    height: rect.height,
+    toJSON: () => ({}),
+  }
+  Object.defineProperty(el, 'getBoundingClientRect', { configurable: true, value: () => domRect })
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, value: rect.width })
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, value: rect.height })
+}
+
+test('ComposerSlashMenu portals to body, opens above at bottom composer, and flips below with maxHeight clamp at top', async () => {
+  const catalog = Array.from({ length: 12 }, (_, idx) => ({
+    name: `tool-${idx}`,
+    description: `工具 ${idx}`,
+  }))
+
+  await withViewport(1200, 700, async () => {
+    const anchor = document.createElement('form')
+    document.body.appendChild(anchor)
+    mockRect(anchor, { top: 620, left: 40, width: 480, height: 48 })
+    const anchorRef = { current: anchor }
+
+    const rendered = render(
+      <ComposerSlashMenu
+        slash={{ open: true, query: '' }}
+        filtered={catalog}
+        activeIndex={0}
+        keyboardNavSeq={0}
+        anchorRef={anchorRef}
+        onHoverIndex={() => {}}
+        onPickTool={() => {}}
+      />,
+    )
+
+    try {
+      const listbox = await waitFor(() => screen.getByRole('listbox', { name: '工具列表' }))
+      assert.equal(listbox.parentElement, document.body)
+      assert.equal(listbox.style.position, 'fixed')
+      mockRect(listbox, { top: 0, left: 0, width: 480, height: 260 })
+      window.dispatchEvent(new Event('resize'))
+      await waitFor(() => {
+        assert.equal(listbox.getAttribute('data-placement'), 'top-start')
+        const top = Number.parseFloat(listbox.style.top)
+        assert.ok(top < 620, `expected menu above anchor (top=${top})`)
+      })
+    } finally {
+      rendered.unmount()
+      anchor.remove()
+    }
+  })
+
+  await withViewport(1200, 260, async () => {
+    const anchor = document.createElement('form')
+    document.body.appendChild(anchor)
+    mockRect(anchor, { top: 16, left: 40, width: 480, height: 44 })
+    const anchorRef = { current: anchor }
+
+    const rendered = render(
+      <ComposerSlashMenu
+        slash={{ open: true, query: '' }}
+        filtered={catalog}
+        activeIndex={0}
+        keyboardNavSeq={0}
+        anchorRef={anchorRef}
+        onHoverIndex={() => {}}
+        onPickTool={() => {}}
+      />,
+    )
+
+    try {
+      const listbox = await waitFor(() => screen.getByRole('listbox', { name: '工具列表' }))
+      mockRect(listbox, { top: 0, left: 0, width: 480, height: 260 })
+      window.dispatchEvent(new Event('resize'))
+      await waitFor(() => {
+        assert.equal(listbox.getAttribute('data-placement'), 'bottom-start')
+        const top = Number.parseFloat(listbox.style.top)
+        const maxHeight = Number.parseFloat(listbox.style.maxHeight)
+        assert.ok(top >= 60, `expected menu below anchor (top=${top})`)
+        assert.ok(top + maxHeight <= 260 - 8, `expected menu clamped within viewport (top=${top}, maxHeight=${maxHeight})`)
+      })
+    } finally {
+      rendered.unmount()
+      anchor.remove()
+    }
   })
 })

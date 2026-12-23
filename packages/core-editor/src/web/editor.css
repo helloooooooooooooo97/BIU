@@ -239,6 +239,8 @@ html.dark .page-editor .editor-pending-selection{background:color-mix(in srgb,va
 .page-bubble.is-hidden{display:none!important}
 html:not(.dark) .page-bubble{box-shadow:none}
 .page-slash{position:fixed;z-index:var(--biu-z-toast);width:240px;max-height:min(52vh,280px);padding:4px;display:flex;flex-direction:column;gap:0;overflow:hidden;background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);box-shadow:var(--biu-shadow-popover);border-radius:var(--biu-radius-popover);animation:page-menu-in 120ms cubic-bezier(.22,1,.36,1)}
+.page-slash-host{display:flex;flex-direction:column;max-width:calc(100vw - 16px);box-sizing:border-box}
+.page-slash-host>.page-slash{position:static;flex:0 1 auto;min-height:0;max-height:inherit;max-width:100%;box-sizing:border-box}
 .page-slash-head,.page-slash-empty{padding:6px 8px 4px;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-1);font-weight:var(--biu-font-weight-semibold)}
 .page-slash-head{flex:none;padding:6px 8px 2px}
 .page-slash-list{min-height:0;flex:1;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:1px}

@@ -995,6 +995,14 @@ html:not(.dark) .composer-plus {
   backdrop-filter: blur(12px);
 }
 
+.composer-slash.is-floating {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  box-sizing: border-box;
+}
+
 .composer-slash-head,
 .composer-slash-empty {
   padding: 8px 12px;
