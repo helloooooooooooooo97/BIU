@@ -1230,7 +1230,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const agentState = readAgentStateSnapshot(ctx, delta.meta.id, { config: delta.meta.config })
       const project =
         delta.meta.project && getRuntimePolicy().allowHostPathBinding
-          ? await enrichSessionProject(delta.meta.project)
+          ? await enrichSessionProject(delta.meta.project, { mode: 'fast', nonBlocking: true })
           : delta.meta.project
       route.send(200, {
         id: delta.meta.id,

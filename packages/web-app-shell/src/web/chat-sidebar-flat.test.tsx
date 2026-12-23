@@ -148,6 +148,58 @@ test('flattenSidebarSectionNodes covers group-header, worktree-header, pipeline-
   assert.equal(kinds.has('session-row'), true)
   assert.equal(kinds.has('load-more'), true)
 
+  // Verify strict parent->child tree depths match the nested 16px sidebar hierarchy:
+  // group-header (0) -> main session (1), worktree-header (1) -> worktree session (2),
+  // pipeline-header (1) -> pipeline-step-row (2).
+  const group0 = nodes.find((n) => n.kind === 'group-header' && n.group.key === '/Users/dev/repo-0')
+  const main0 = nodes.find((n) => n.kind === 'session-row' && n.session.id === 'p0-main')
+  const wt0 = nodes.find((n) => n.kind === 'worktree-header' && n.worktree.path === '/Users/dev/repo-0/.worktrees/feat-0')
+  const wt0Child = nodes.find((n) => n.kind === 'session-row' && n.session.id === 'p0-wt-0')
+  const pipe0 = nodes.find((n) => n.kind === 'pipeline-header')
+  const pipeStep = nodes.find((n) => n.kind === 'pipeline-step-row' && n.step.session.id === 'pipe-step-1')
+  assert.equal(group0?.depth, 0)
+  assert.equal(main0?.depth, 1)
+  assert.equal(wt0?.depth, 1)
+  assert.equal(wt0Child?.depth, 2, 'worktree child sessions must indent strictly deeper than worktree header')
+  assert.equal(pipe0?.depth, 1)
+  assert.equal(pipeStep?.depth, 2, 'pipeline steps must indent strictly deeper than pipeline header')
+
+  // Spawned worktree under a parent agent: group(0) -> parent(1) -> spawned worktree(2) -> child session(3)
+  const spawnedSessions: SessionListItem[] = [
+    {
+      id: 'parent-1',
+      title: 'BIU负责人',
+      eventCount: 2,
+      updatedAt: 5000,
+      project: { name: 'biu', path: '/Users/dev/biu', repoRoot: '/Users/dev/biu', isWorktree: false, branch: 'main', boundAt: 1 },
+    },
+    {
+      id: 'child-wt-1',
+      title: '蓝圆萌',
+      eventCount: 1,
+      updatedAt: 4000,
+      spawnedBy: 'parent-1',
+      project: {
+        name: 'pr-wt',
+        path: '/Users/dev/biu/.worktrees/pr-wt',
+        repoRoot: '/Users/dev/biu',
+        isWorktree: true,
+        worktreeName: 'pr-wt',
+        branch: 'pr/wt',
+        boundAt: 2,
+      },
+    },
+  ]
+  const spawnedSections = groupSessionsForSidebar(spawnedSessions, { groupBy: 'project', orderBy: 'updated' })
+  const spawnedNodes = flattenSidebarSectionNodes(spawnedSections[0]!, {
+    collapsedProjects: {},
+    sortMode: 'updated',
+  })
+  assert.equal(spawnedNodes.find((n) => n.kind === 'group-header')?.depth, 0)
+  assert.equal(spawnedNodes.find((n) => n.kind === 'session-row' && n.session.id === 'parent-1')?.depth, 1)
+  assert.equal(spawnedNodes.find((n) => n.kind === 'worktree-header')?.depth, 2)
+  assert.equal(spawnedNodes.find((n) => n.kind === 'session-row' && n.session.id === 'child-wt-1')?.depth, 3)
+
   // Collapsing repo-0 removes its child worktrees, pipeline, and session rows from the flat list
   const collapsedNodes = flattenSidebarSectionNodes(sections[0]!, {
     collapsedProjects: { '/Users/dev/repo-0': true },

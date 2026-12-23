@@ -1034,6 +1034,32 @@ html.dark .fsdb-views {
   padding-left: 80px;
 }
 
+/* 扁平虚拟化侧栏（PERF-11）：与嵌套 .sidebar-tree-branch 保持完全一致的 16px 步进内缩进（悬停/选中背景仍占满整行宽度） */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='1'] .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='1'] .sidebar-group-head > [role='button'] {
+  padding-left: 16px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='2'] .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='2'] .sidebar-group-head > [role='button'] {
+  padding-left: 32px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='3'] .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='3'] .sidebar-group-head > [role='button'] {
+  padding-left: 48px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='4'] .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='4'] .sidebar-group-head > [role='button'] {
+  padding-left: 64px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='5'] .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list > [data-tree-depth='5'] .sidebar-group-head > [role='button'] {
+  padding-left: 80px;
+}
+
 /* 可选层级引导线：默认关闭，仅在显示菜单开启「层级引导线」(.has-tree-guides) 且非窄栏时渲染；
  * 1px 竖线中心精确落在父层 16px 图标正中心（8px 行左内距 + 8px 半图标宽 + (depth-1)*16px - 0.5px）。 */
 :is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-tree-branch > .sidebar-fold-inner {
@@ -1073,7 +1099,9 @@ html.dark .fsdb-views {
 }
 
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
-.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'] {
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'],
+.app-side-bar.is-narrow .sidebar-flat-virtual-list > [data-tree-depth] .chat-session-row > .chat-session-row-main,
+.app-side-bar.is-narrow .sidebar-flat-virtual-list > [data-tree-depth] .sidebar-group-head > [role='button'] {
   padding-left: 0;
 }
 
