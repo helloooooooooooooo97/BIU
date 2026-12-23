@@ -666,7 +666,7 @@ test('aggregateSessionsStatus and aggregateRaceGroupStatus prioritize waiting > 
   assert.equal(aggregateRaceGroupStatus(race, { a: 'error', b: 'working', c: 'waiting' }), 'waiting')
 })
 
-test('pipeline/ branch prefix merges disconnected chains into ONE unified DAG, while non-pipeline/ branches stay plain worktrees', () => {
+test('any worktree with same-worktree dependsOn merges disconnected chains into ONE unified DAG, while isolated worktrees stay plain', () => {
   const wtPipe = {
     name: 'pipeline-wt-a',
     path: '/repo/.worktrees/pipeline-wt-a',
@@ -685,13 +685,31 @@ test('pipeline/ branch prefix merges disconnected chains into ONE unified DAG, w
     branch: 'feat/wt-b',
     boundAt: 2,
   }
+  const wtPlain = {
+    name: 'feat-plain-solo',
+    path: '/repo/.worktrees/feat-plain-solo',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'feat-plain-solo',
+    branch: 'feat/plain-solo',
+    boundAt: 3,
+  }
+  const wtPipeEmpty = {
+    name: 'pipeline-empty',
+    path: '/repo/.worktrees/pipeline-empty',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'pipeline-empty',
+    branch: 'pipeline/empty',
+    boundAt: 4,
+  }
   const mainRepo = {
     name: 'repo',
     path: '/repo',
     repoRoot: '/repo',
     isWorktree: false,
     branch: 'main',
-    boundAt: 3,
+    boundAt: 5,
   }
 
   const groups = groupSessionsByProject([
@@ -704,16 +722,21 @@ test('pipeline/ branch prefix merges disconnected chains into ONE unified DAG, w
     item({ id: 'p2-y', title: '文档校对', updatedAt: 60, project: wtPipe, dependsOn: ['p2-x'] }),
     // Isolated agent in pipeline/wt-a with cross-worktree dep -> edge ignored, stays standalone
     item({ id: 'solo-a', title: '独立调试', updatedAt: 40, project: wtPipe, dependsOn: ['wtb-1'] }),
-    // Non-pipeline branch feat/wt-b WITH same-worktree dependsOn -> must NEVER become pipeline styling!
+    // Ordinary branch feat/wt-b WITH same-worktree dependsOn -> recognized as 1 unified pipeline!
     item({ id: 'wtb-1', title: '普通任务1', updatedAt: 80, project: wtFeat }),
     item({ id: 'wtb-2', title: '普通任务2', updatedAt: 85, project: wtFeat, dependsOn: ['wtb-1'] }),
+    // Ordinary branch feat/plain-solo WITHOUT same-worktree dependsOn (only cross-worktree dep) -> stays plain worktree
+    item({ id: 'plain-1', title: '独立任务1', updatedAt: 70, project: wtPlain }),
+    item({ id: 'plain-2', title: '独立任务2', updatedAt: 75, project: wtPlain, dependsOn: ['wtb-1'] }),
+    // pipeline/ branch without dependsOn yet -> preserves isPipeline visual flag, keeps session standalone
+    item({ id: 'pe-1', title: '初始化中', updatedAt: 65, project: wtPipeEmpty }),
     // Main repo depending on p1-a -> stays standalone
     item({ id: 'main-1', title: '主仓助手', updatedAt: 90, project: mainRepo, dependsOn: ['p1-a'] }),
   ])
 
   assert.equal(groups.length, 1)
   const repo = groups[0]!
-  assert.equal(countSidebarGroupSessions(repo), 9)
+  assert.equal(countSidebarGroupSessions(repo), 12)
   assert.deepEqual(
     repo.sessions.map((s) => s.id),
     ['main-1'],
@@ -721,8 +744,12 @@ test('pipeline/ branch prefix merges disconnected chains into ONE unified DAG, w
 
   const wtGroupPipe = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/pipeline-wt-a')
   const wtGroupFeat = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/feat-wt-b')
+  const wtGroupPlain = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/feat-plain-solo')
+  const wtGroupPipeEmpty = repo.worktrees?.find((w) => w.path === '/repo/.worktrees/pipeline-empty')
   assert.ok(wtGroupPipe)
   assert.ok(wtGroupFeat)
+  assert.ok(wtGroupPlain)
+  assert.ok(wtGroupPipeEmpty)
 
   // pipeline/wt-a has isPipeline=true, 1 unified DAG (5 steps across 2 parallel lanes) + 1 standalone = 6 total
   assert.equal(wtGroupPipe.isPipeline, true)
@@ -743,13 +770,36 @@ test('pipeline/ branch prefix merges disconnected chains into ONE unified DAG, w
     'p1-c': 3,
   })
 
-  // feat/wt-b does NOT have pipeline/ prefix -> stays plain worktree with no pipeline or loop
-  assert.equal(wtGroupFeat.isPipeline, undefined)
-  assert.equal(wtGroupFeat.pipeline, undefined)
-  assert.equal(wtGroupFeat.pipelineLoop, undefined)
+  // feat/wt-b HAS same-worktree dependsOn -> promoted to 1 unified pipeline (no branch-name gate)
+  assert.equal(wtGroupFeat.isPipeline, true)
+  assert.ok(wtGroupFeat.pipeline)
+  assert.equal(wtGroupFeat.pipeline.label, 'feat/wt-b')
   assert.deepEqual(
-    wtGroupFeat.sessions.map((s) => s.id),
-    ['wtb-2', 'wtb-1'],
+    wtGroupFeat.pipeline.steps.map((s) => ({ id: s.session.id, layer: s.layer })),
+    [
+      { id: 'wtb-1', layer: 1 },
+      { id: 'wtb-2', layer: 2 },
+    ],
+  )
+  assert.deepEqual(wtGroupFeat.sessions, [])
+  assert.equal(wtGroupFeat.pipelineLoop, undefined)
+
+  // feat/plain-solo has NO same-worktree dependsOn or loopRunId -> stays plain worktree
+  assert.equal(wtGroupPlain.isPipeline, undefined)
+  assert.equal(wtGroupPlain.pipeline, undefined)
+  assert.equal(wtGroupPlain.pipelineLoop, undefined)
+  assert.deepEqual(
+    wtGroupPlain.sessions.map((s) => s.id),
+    ['plain-2', 'plain-1'],
+  )
+
+  // pipeline/empty has no dependsOn/loopRunId yet -> preserves isPipeline visual marker with standalone session
+  assert.equal(wtGroupPipeEmpty.isPipeline, true)
+  assert.equal(wtGroupPipeEmpty.pipeline, undefined)
+  assert.equal(wtGroupPipeEmpty.pipelineLoop, undefined)
+  assert.deepEqual(
+    wtGroupPipeEmpty.sessions.map((s) => s.id),
+    ['pe-1'],
   )
 })
 
@@ -855,7 +905,7 @@ test('summarizePipelineProgress computes prereq counts and prevents blocked down
   assert.equal(mergeSt.effectiveState, 'idle')
 })
 
-test('pipeline/ loop sessions group into 1 authoritative pipelineLoop sorted descending with latest marked, while non-pipeline/ ignores loop grouping', () => {
+test('loop sessions group into 1 authoritative pipelineLoop sorted descending on both pipeline/ and feat/* branches, while plain branches without loopRunId stay plain', () => {
   const wtPipeLoop = {
     name: 'pipeline-dag-loop',
     path: '/repo/.worktrees/pipeline-dag-loop',
@@ -864,13 +914,21 @@ test('pipeline/ loop sessions group into 1 authoritative pipelineLoop sorted des
     branch: 'pipeline/dag-loop',
     boundAt: 1,
   }
-  const wtFeat = {
+  const wtFeatLoop = {
+    name: 'feat-loop',
+    path: '/repo/.worktrees/feat-loop',
+    repoRoot: '/repo',
+    isWorktree: true,
+    branch: 'feat/agent-templates',
+    boundAt: 2,
+  }
+  const wtPlain = {
     name: 'feat-plain',
     path: '/repo/.worktrees/feat-plain',
     repoRoot: '/repo',
     isWorktree: true,
     branch: 'feat/plain',
-    boundAt: 2,
+    boundAt: 3,
   }
   const loopMeta = {
     loopRunId: 'loop-1',
@@ -886,12 +944,15 @@ test('pipeline/ loop sessions group into 1 authoritative pipelineLoop sorted des
     item({ id: 'r1-b', title: '编码', project: wtPipeLoop, updatedAt: 20, dependsOn: ['r1-a'], loopRunId: 'loop-1', loopIteration: 1, loopMeta: { ...loopMeta, iteration: 1 }, lastTurnEndReason: 'complete' }),
     item({ id: 'r2-a', title: '规划', project: wtPipeLoop, updatedAt: 30, loopRunId: 'loop-1', loopIteration: 2, loopMeta, lastTurnEndReason: 'complete' }),
     item({ id: 'r2-b', title: '编码', project: wtPipeLoop, updatedAt: 40, dependsOn: ['r2-a'], loopRunId: 'loop-1', loopIteration: 2, loopMeta }),
-    // Non-pipeline branch even with loopRunId stays plain
-    item({ id: 'f1', title: '普通', project: wtFeat, updatedAt: 50, loopRunId: 'loop-x', loopIteration: 1 }),
+    // Ordinary feat/* branch carrying loopRunId groups into its own pipelineLoop too
+    item({ id: 'fl-1', title: '分析', project: wtFeatLoop, updatedAt: 50, loopRunId: 'loop-x', loopIteration: 1, lastTurnEndReason: 'complete' }),
+    item({ id: 'fl-2', title: '实现', project: wtFeatLoop, updatedAt: 55, dependsOn: ['fl-1'], loopRunId: 'loop-x', loopIteration: 1 }),
+    // Plain branch with no dependsOn / no loopRunId stays plain
+    item({ id: 'f1', title: '普通', project: wtPlain, updatedAt: 60 }),
   ])
 
   const repo = groups[0]!
-  assert.equal(countSidebarGroupSessions(repo), 5)
+  assert.equal(countSidebarGroupSessions(repo), 7)
   const pipeWt = repo.worktrees!.find((w) => w.branch === 'pipeline/dag-loop')!
   assert.equal(pipeWt.isPipeline, true)
   assert.equal(pipeWt.pipeline, undefined)
@@ -907,8 +968,128 @@ test('pipeline/ loop sessions group into 1 authoritative pipelineLoop sorted des
   )
   assert.equal(countWorktreeGroupSessions(pipeWt), 4)
 
-  const featWt = repo.worktrees!.find((w) => w.branch === 'feat/plain')!
-  assert.equal(featWt.isPipeline, undefined)
-  assert.equal(featWt.pipelineLoop, undefined)
-  assert.deepEqual(featWt.sessions.map((s) => s.id), ['f1'])
+  const featLoopWt = repo.worktrees!.find((w) => w.branch === 'feat/agent-templates')!
+  assert.equal(featLoopWt.isPipeline, true)
+  assert.equal(featLoopWt.pipeline, undefined)
+  assert.ok(featLoopWt.pipelineLoop)
+  assert.equal(featLoopWt.pipelineLoop.label, 'feat/agent-templates')
+  assert.deepEqual(
+    featLoopWt.pipelineLoop.iterations.map((it) => ({ iter: it.iteration, latest: it.isLatest, ids: it.steps.map((s) => s.session.id) })),
+    [{ iter: 1, latest: true, ids: ['fl-1', 'fl-2'] }],
+  )
+  assert.equal(countWorktreeGroupSessions(featLoopWt), 2)
+
+  const plainWt = repo.worktrees!.find((w) => w.branch === 'feat/plain')!
+  assert.equal(plainWt.isPipeline, undefined)
+  assert.equal(plainWt.pipeline, undefined)
+  assert.equal(plainWt.pipelineLoop, undefined)
+  assert.deepEqual(plainWt.sessions.map((s) => s.id), ['f1'])
+})
+
+test('race/<topic>/<variant> worktrees orthogonally support inner pipeline, inner Loop, and plain isolated variants', () => {
+  const wtRacePipe = {
+    name: 'race-ui-alpha',
+    path: '/repo/.worktrees/race-ui-alpha',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'race-ui-alpha',
+    branch: 'race/ui/alpha',
+    boundAt: 1,
+  }
+  const wtRaceLoop = {
+    name: 'race-ui-beta',
+    path: '/repo/.worktrees/race-ui-beta',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'race-ui-beta',
+    branch: 'race/ui/beta',
+    boundAt: 2,
+  }
+  const wtRacePlain = {
+    name: 'race-ui-gamma',
+    path: '/repo/.worktrees/race-ui-gamma',
+    repoRoot: '/repo',
+    isWorktree: true,
+    worktreeName: 'race-ui-gamma',
+    branch: 'race/ui/gamma',
+    boundAt: 3,
+  }
+  const loopMeta = {
+    loopRunId: 'race-loop-1',
+    iteration: 2,
+    maxIterations: 4,
+    loopMode: 'auto' as const,
+    status: 'running' as const,
+    currentIteration: 2,
+  }
+
+  const groups = groupSessionsByProject([
+    // race/ui/alpha: 3-step pipeline + 1 standalone
+    item({ id: 'ra-1', title: '设计', project: wtRacePipe, updatedAt: 10, lastTurnEndReason: 'complete' }),
+    item({ id: 'ra-2', title: '编码', project: wtRacePipe, updatedAt: 20, dependsOn: ['ra-1'] }),
+    item({ id: 'ra-3', title: '验证', project: wtRacePipe, updatedAt: 30, dependsOn: ['ra-2'] }),
+    item({ id: 'ra-solo', title: '旁路笔记', project: wtRacePipe, updatedAt: 15 }),
+    // race/ui/beta: 2-round Loop
+    item({ id: 'rb-r1-1', title: '规划R1', project: wtRaceLoop, updatedAt: 40, loopRunId: 'race-loop-1', loopIteration: 1, loopMeta: { ...loopMeta, iteration: 1 }, lastTurnEndReason: 'complete' }),
+    item({ id: 'rb-r1-2', title: '编码R1', project: wtRaceLoop, updatedAt: 45, dependsOn: ['rb-r1-1'], loopRunId: 'race-loop-1', loopIteration: 1, loopMeta: { ...loopMeta, iteration: 1 }, lastTurnEndReason: 'complete' }),
+    item({ id: 'rb-r2-1', title: '规划R2', project: wtRaceLoop, updatedAt: 50, loopRunId: 'race-loop-1', loopIteration: 2, loopMeta, lastTurnEndReason: 'complete' }),
+    item({ id: 'rb-r2-2', title: '编码R2', project: wtRaceLoop, updatedAt: 55, dependsOn: ['rb-r2-1'], loopRunId: 'race-loop-1', loopIteration: 2, loopMeta }),
+    // race/ui/gamma: plain isolated agents
+    item({ id: 'rg-1', title: '单兵方案', project: wtRacePlain, updatedAt: 25 }),
+  ])
+
+  assert.equal(groups.length, 1)
+  const repo = groups[0]!
+  assert.equal(repo.worktrees, undefined)
+  assert.equal(repo.races?.length, 1)
+  const race = repo.races![0]!
+  assert.equal(race.topic, 'ui')
+  assert.equal(countRaceGroupSessions(race), 9)
+  assert.equal(countSidebarGroupSessions(repo), 9)
+
+  const alpha = race.worktrees.find((w) => w.branch === 'race/ui/alpha')!
+  assert.equal(alpha.isPipeline, true)
+  assert.ok(alpha.pipeline)
+  assert.equal(alpha.pipeline.label, 'race/ui/alpha')
+  assert.deepEqual(
+    alpha.pipeline.steps.map((s) => ({ id: s.session.id, layer: s.layer })),
+    [
+      { id: 'ra-1', layer: 1 },
+      { id: 'ra-2', layer: 2 },
+      { id: 'ra-3', layer: 3 },
+    ],
+  )
+  assert.deepEqual(alpha.sessions.map((s) => s.id), ['ra-solo'])
+
+  const beta = race.worktrees.find((w) => w.branch === 'race/ui/beta')!
+  assert.equal(beta.isPipeline, true)
+  assert.equal(beta.pipeline, undefined)
+  assert.ok(beta.pipelineLoop)
+  assert.equal(beta.pipelineLoop.label, 'race/ui/beta')
+  assert.deepEqual(
+    beta.pipelineLoop.iterations.map((it) => ({ iter: it.iteration, latest: it.isLatest, ids: it.steps.map((s) => s.session.id) })),
+    [
+      { iter: 2, latest: true, ids: ['rb-r2-1', 'rb-r2-2'] },
+      { iter: 1, latest: false, ids: ['rb-r1-1', 'rb-r1-2'] },
+    ],
+  )
+
+  const gamma = race.worktrees.find((w) => w.branch === 'race/ui/gamma')!
+  assert.equal(gamma.isPipeline, undefined)
+  assert.equal(gamma.pipeline, undefined)
+  assert.equal(gamma.pipelineLoop, undefined)
+  assert.deepEqual(gamma.sessions.map((s) => s.id), ['rg-1'])
+
+  // Race status aggregation respects blocked downstream inside alpha and latest loop iteration inside beta
+  assert.equal(
+    aggregateRaceGroupStatus(race, {
+      'ra-1': 'idle',
+      'ra-2': 'working',
+      'ra-3': 'error', // blocked by ra-2 -> must NOT escalate race to error
+      'rb-r2-1': 'idle',
+      'rb-r2-2': 'review',
+      'rg-1': 'idle',
+    }),
+    'working',
+  )
 })

@@ -825,7 +825,7 @@ export const PipelineDagView = memo(function PipelineDagView(props: SlotProps) {
                 </button>
               ) : null}
             </>
-          ) : liveNodes.length >= 2 && data?.isPipelineBranch !== false ? (
+          ) : liveNodes.length >= 2 ? (
             <button
               type="button"
               className="pipeline-dag-btn"

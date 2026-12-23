@@ -12,7 +12,6 @@ import {
   buildWorktreePipelines,
   isCancelledTurnEndReason,
   isErrorTurnEndReason,
-  isPipelineBranch,
   isPipelineNodeCompleted,
   isPipelineTurnComplete,
   normalizeLoopMaxIterations,
@@ -1030,13 +1029,6 @@ export async function enablePipelineLoop(
   const branch =
     target.project?.branch?.trim() ||
     sameWorktree.find((s) => s.project?.branch?.trim())?.project?.branch?.trim()
-  if (branch && !isPipelineBranch(branch)) {
-    throw new PipelineLoopError(
-      400,
-      'PIPELINE_BRANCH_REQUIRED',
-      `仅 pipeline/ 前缀分支支持开启 Loop（当前分支：${branch}）`,
-    )
-  }
 
   const existingWorktreeLoop = await store.getByWorktreeAsync(worktreeKey)
   if (
@@ -1101,7 +1093,7 @@ export async function enablePipelineLoop(
   const stopOnNoChange = input.stopOnNoChange !== false
   const title =
     (typeof input.title === 'string' && input.title.trim().slice(0, 80)) ||
-    (branch && isPipelineBranch(branch) ? branch : '') ||
+    branch ||
     matched.title ||
     target.title ||
     agentId
