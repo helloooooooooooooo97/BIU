@@ -1722,10 +1722,9 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   color: var(--biu-color-text);
 }
 
-:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-non-idle-btn.is-active {
-  border-color: color-mix(in srgb, var(--biu-color-emphasis) 45%, transparent);
-  background: color-mix(in srgb, var(--biu-color-emphasis) 14%, transparent);
-  color: var(--biu-color-text);
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-non-idle-btn.is-active,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-non-idle-btn.is-active:hover {
+  color: var(--biu-color-emphasis);
 }
 
 .sidebar-status-chip {
