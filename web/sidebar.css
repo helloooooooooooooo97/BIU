@@ -1098,6 +1098,54 @@ html.dark .fsdb-views {
   display: none;
 }
 
+/* 扁平虚拟化侧栏（PERF-11）层级引导线与派生引导线：与嵌套 .sidebar-tree-branch / .sidebar-spawn-branch 的 1px 竖线完全对齐 */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-tree-guide {
+  display: none;
+  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .has-tree-guides .sidebar-flat-virtual-list .sidebar-flat-guide.is-tree-guide {
+  display: block;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-spawn-guide {
+  background: color-mix(in srgb, var(--biu-color-text) 12%, transparent);
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-guide-1 {
+  left: 15.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-guide-2 {
+  left: 31.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-guide-3 {
+  left: 47.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-guide-4 {
+  left: 63.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-flat-virtual-list .sidebar-flat-guide.is-guide-5 {
+  left: 79.5px;
+}
+
+.app-side-bar.is-narrow .has-tree-guides .sidebar-flat-virtual-list .sidebar-flat-guide.is-tree-guide,
+.app-side-bar.is-narrow .sidebar-flat-virtual-list .sidebar-flat-guide {
+  display: none;
+}
+
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .chat-session-row > .chat-session-row-main,
 .app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-group-head > [role='button'],
 .app-side-bar.is-narrow .sidebar-flat-virtual-list > [data-tree-depth] .chat-session-row > .chat-session-row-main,

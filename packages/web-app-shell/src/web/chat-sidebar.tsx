@@ -729,9 +729,26 @@ const FlatVirtualSidebarList = memo(function FlatVirtualSidebarList({
               top: 0,
               left: 0,
               width: '100%',
+              height: row.size,
               transform: `translateY(${row.start - virtualScrollMargin}px)`,
             }}
           >
+            {node.treeGuideDepths?.map((d) => (
+              <span
+                key={`tg-${d}`}
+                className={`sidebar-flat-guide is-tree-guide is-guide-${d}`}
+                data-flat-guide={`tree-${d}`}
+                aria-hidden
+              />
+            ))}
+            {node.spawnGuideDepths?.map((d) => (
+              <span
+                key={`sg-${d}`}
+                className={`sidebar-flat-guide is-spawn-guide is-guide-${d}`}
+                data-flat-guide={`spawn-${d}`}
+                aria-hidden
+              />
+            ))}
             {renderNode(node)}
           </div>
         )
