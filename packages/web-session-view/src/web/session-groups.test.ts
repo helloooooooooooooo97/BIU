@@ -8,6 +8,7 @@ import {
   countRaceGroupSessions,
   countSidebarGroupSessions,
   countWorktreeGroupSessions,
+  filterSidebarSessions,
   folderNameFromPath,
   groupSessionsByProject,
   mostRecentAgentId,
@@ -101,33 +102,41 @@ test('mostRecentAgentId ignores pins and breaks ties by id', () => {
   assert.equal(mostRecentAgentId([]), undefined)
 })
 
-test('buildSidebarSections keeps starred rows inside the agents section without a duplicate favorites section', () => {
+test('buildSidebarSections lifts pinned rows directly below the agents header above project groups without duplication', () => {
   const sections = buildSidebarSections([
     item({ id: 'a', updatedAt: 2, pinned: true, project: { name: 'x', path: '/x', boundAt: 1 } }),
     item({ id: 'b', updatedAt: 9, project: { name: 'x', path: '/x', boundAt: 1 } }),
+    item({ id: 'c', updatedAt: 5, pinned: true, project: { name: 'only-pinned', path: '/only-pinned', boundAt: 1 } }),
   ])
   assert.deepEqual(
     sections.map((section) => section.kind),
     ['project'],
   )
   assert.equal(sections[0]?.label, '代理')
+  // Pinned agents sit directly on section.sessions (ordered by recent activity)
+  assert.deepEqual(
+    sections[0]?.sessions?.map((row) => row.id),
+    ['c', 'a'],
+  )
+  // Project groups only contain unpinned agents (no duplicates, no empty '/only-pinned' folder)
   assert.deepEqual(
     sections[0]?.groups?.map((group) => group.key),
     ['/x'],
   )
   assert.deepEqual(
     sections[0]?.groups?.[0]?.sessions.map((row) => row.id),
-    ['a', 'b'],
+    ['b'],
   )
 })
 
-test('buildSidebarSections returns a single agents section when nothing is starred', () => {
+test('buildSidebarSections returns a single agents section with no pinned list when nothing is pinned', () => {
   const sections = buildSidebarSections([item({ id: 'a', updatedAt: 2 })])
   assert.deepEqual(
     sections.map((section) => section.kind),
     ['project'],
   )
   assert.equal(sections[0]?.label, '代理')
+  assert.equal(sections[0]?.sessions, undefined)
 })
 
 test('groupSessionsByProject builds a 3-level repo -> worktree -> sessions tree and aggregates multiple sessions per worktree', () => {
@@ -1091,5 +1100,73 @@ test('race/<topic>/<variant> worktrees orthogonally support inner pipeline, inne
       'rg-1': 'idle',
     }),
     'working',
+  )
+})
+
+test('filterSidebarSessions keeps pinned agents visible across all status, starred, and quick filters, and filters them once unpinned', () => {
+  const sessions: SessionListItem[] = [
+    item({ id: 'pin-idle', title: '置顶空闲', pinned: true, updatedAt: 10 }),
+    item({ id: 'pin-work', title: '置顶运行', pinned: true, updatedAt: 20 }),
+    item({ id: 'reg-work', title: '普通运行', pinned: false, updatedAt: 30 }),
+    item({ id: 'reg-wait', title: '普通待确认', pinned: false, updatedAt: 40 }),
+    item({ id: 'reg-idle', title: '普通空闲', pinned: false, updatedAt: 50 }),
+  ]
+  const states = {
+    'pin-idle': 'idle',
+    'pin-work': 'working',
+    'reg-work': 'working',
+    'reg-wait': 'waiting',
+    'reg-idle': 'idle',
+  } as const
+
+  // status: busy -> keeps pinned idle + working/waiting
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { status: 'busy' }).map((s) => s.id),
+    ['pin-idle', 'pin-work', 'reg-work', 'reg-wait'],
+  )
+
+  // status: nonIdle -> keeps pinned idle + non-idle
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { status: 'nonIdle' }).map((s) => s.id),
+    ['pin-idle', 'pin-work', 'reg-work', 'reg-wait'],
+  )
+
+  // status: idle -> keeps pinned working + idle
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { status: 'idle' }).map((s) => s.id),
+    ['pin-idle', 'pin-work', 'reg-idle'],
+  )
+
+  // starred: starred + status: busy -> both pinned agents stay visible regardless of idle state
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { status: 'busy', starred: 'starred' }).map((s) => s.id),
+    ['pin-idle', 'pin-work'],
+  )
+
+  // quickFilter: working -> keeps pinned idle + working
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { quickFilter: 'working' }).map((s) => s.id),
+    ['pin-idle', 'pin-work', 'reg-work'],
+  )
+
+  // quickFilter: attention -> keeps pinned idle/working + waiting/error/review
+  assert.deepEqual(
+    filterSidebarSessions(sessions, states, { quickFilter: 'attention' }).map((s) => s.id),
+    ['pin-idle', 'pin-work', 'reg-wait'],
+  )
+
+  // Once unpinned, pin-idle is governed by the active filter again
+  const afterUnpin = sessions.map((s) => (s.id === 'pin-idle' ? { ...s, pinned: false } : s))
+  assert.deepEqual(
+    filterSidebarSessions(afterUnpin, states, { status: 'busy' }).map((s) => s.id),
+    ['pin-work', 'reg-work', 'reg-wait'],
+  )
+  assert.deepEqual(
+    filterSidebarSessions(afterUnpin, states, { quickFilter: 'attention' }).map((s) => s.id),
+    ['pin-work', 'reg-wait'],
+  )
+  assert.deepEqual(
+    filterSidebarSessions(afterUnpin, states, { starred: 'starred' }).map((s) => s.id),
+    ['pin-work'],
   )
 })

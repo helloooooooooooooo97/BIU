@@ -14,7 +14,7 @@ import {
   type PipelineLoopStopReason,
 } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
-import type { AgentActivityState, AgentStatusSnapshot } from './agent-activity-state.ts'
+import { isAgentStateActive, type AgentActivityState, type AgentStatusSnapshot } from './agent-activity-state.ts'
 import type { SessionListItem } from './index.ts'
 
 export {
@@ -375,6 +375,47 @@ export function compareSessionRows(a: SessionListItem, b: SessionListItem) {
   const pin = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
   if (pin) return pin
   return sessionActivityAt(b) - sessionActivityAt(a) || a.id.localeCompare(b.id)
+}
+
+export type SidebarSessionStatusFilter = 'all' | 'nonIdle' | 'busy' | 'idle'
+export type SidebarSessionStarredFilter = 'all' | 'starred'
+export type SidebarSessionQuickFilter = 'all' | 'attention' | 'working'
+
+export interface SidebarSessionFilterOptions {
+  status?: string
+  starred?: string
+  quickFilter?: SidebarSessionQuickFilter
+}
+
+/**
+ * 代理区筛选：
+ * - 已置顶（`pinned: true`）的代理始终保留显示，不被状态/收藏/快捷状态筛选条件过滤隐藏；
+ * - 未置顶代理按 status / starred / quickFilter 规则过滤。
+ */
+export function filterSidebarSessions(
+  sessions: SessionListItem[],
+  agentStates: Readonly<Record<string, AgentActivityState>>,
+  options: SidebarSessionFilterOptions,
+): SessionListItem[] {
+  const status = options.status ?? 'all'
+  const starred = options.starred ?? 'all'
+  const quickFilter = options.quickFilter ?? 'all'
+  return sessions.filter((item) => {
+    if (item.pinned) return true
+    const state: AgentActivityState = agentStates[item.id] ?? 'idle'
+    const active = isAgentStateActive(state)
+    if (status === 'nonIdle' && state === 'idle') return false
+    if (status === 'busy' && !active) return false
+    if (status === 'idle' && active) return false
+    if (starred === 'starred' && !item.pinned) return false
+    if (quickFilter === 'attention') {
+      return state === 'waiting' || state === 'error' || state === 'review'
+    }
+    if (quickFilter === 'working') {
+      return state === 'working'
+    }
+    return true
+  })
 }
 
 /** 悬浮聊天用：按更新时间取最近一条对话（忽略置顶）。 */
@@ -860,26 +901,31 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
 
 export type SidebarSectionKind = 'pinned' | 'project'
 
-/** 置顶区直接携带会话行；项目区按文件夹分组。 */
+/** 代理分区：可在分组上方直接携带置顶会话行，并在下方按文件夹/时间分组。 */
 export interface SidebarSection {
   kind: SidebarSectionKind
   label: string
-  /** 置顶区专属：直接持有的 pinned 会话（不嵌套重复的分组头）。 */
+  /** 直接展示在分区标题正下方的会话行（如置顶代理，或不分组模式下的平铺列表）。 */
   sessions?: SessionListItem[]
-  /** 项目区：各自的分组列表。 */
+  /** 分区下的分组列表（如项目分组，不包含已在 sessions 中置顶展示的会话）。 */
   groups?: SessionSidebarGroup[]
 }
 
 /**
- * 代理区：按绑定 folder path 分组（未绑定归「未分组」，无未分组会话时不展示该组）；
- * 收藏的代理在各自组内置顶排序，不再重复拆出独立的「收藏」分区。
+ * 代理区：
+ * - 已置顶（`pinned: true`）的代理直接提升到「代理」标题正下方（`section.sessions`），
+ *   位于所有项目分组之上，且不在下方项目组里重复展示；
+ * - 未置顶代理按绑定 folder path 分组（未绑定归「未分组」，无未分组会话时不展示该组）。
  */
 export function buildSidebarSections(sessions: SessionListItem[]): SidebarSection[] {
+  const pinnedSessions = sessions.filter((item) => Boolean(item.pinned)).sort(compareSessionRows)
+  const unpinnedSessions = sessions.filter((item) => !item.pinned)
   return [
     {
       kind: 'project',
       label: t('groups.agentsSection', undefined, { ns: SESSION_VIEW_I18N_NS }),
-      groups: groupSessionsByProject(sessions),
+      ...(pinnedSessions.length > 0 ? { sessions: pinnedSessions } : {}),
+      groups: groupSessionsByProject(unpinnedSessions),
     },
   ]
 }

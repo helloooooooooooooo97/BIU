@@ -31,7 +31,6 @@ export type ShellSidebarFrameProps = {
   onSearch?: () => void
   searchOpen?: boolean
   inspectorOpen?: boolean
-  navPinnedSlot?: ReactNode
   children: ReactNode
 }
 
@@ -50,7 +49,6 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   onSearch,
   searchOpen = false,
   inspectorOpen = true,
-  navPinnedSlot,
   children,
 }: ShellSidebarFrameProps) {
   const t = useT('shell')
@@ -253,7 +251,6 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
             inspectorOpen={inspectorOpen}
             onExplore={drawerOpen ? onDrawerClose : undefined}
           />
-          {navPinnedSlot}
         </div>
       ) : null}
       {children}

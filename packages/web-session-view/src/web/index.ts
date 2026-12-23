@@ -53,6 +53,7 @@ export {
   mostRecentAgentId,
   buildSidebarSections,
   compareSessionRows,
+  filterSidebarSessions,
   countRaceGroupSessions,
   countSidebarGroupSessions,
   countWorktreeGroupSessions,
@@ -85,6 +86,10 @@ export {
   type SidebarGroupKind,
   type SidebarSection,
   type SidebarSectionKind,
+  type SidebarSessionFilterOptions,
+  type SidebarSessionQuickFilter,
+  type SidebarSessionStarredFilter,
+  type SidebarSessionStatusFilter,
 } from './session-groups.ts'
 export { useSidebarCollapseStore } from './sidebar-collapse-store.ts'
 export {
