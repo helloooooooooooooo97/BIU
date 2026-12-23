@@ -2107,3 +2107,276 @@ test('ChatSidebar renders orthogonal race/<topic>/<variant> nesting with inner p
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
 })
+
+test('ChatSidebar renders restrained inline worktree delivery indicator, rich hover tooltip (zh-CN & en-US), and context/more menu actions', async () => {
+  useSidebarCollapseStore.setState({ collapsed: {} })
+  resetI18nForTesting()
+  setLocalePreference('zh-CN')
+
+  const sessions: SessionListItem[] = [
+    {
+      id: 's-unmerged',
+      title: 'Unmerged task',
+      eventCount: 2,
+      updatedAt: 500,
+      project: {
+        name: 'feat-status',
+        path: '/Users/me/biu/.worktrees/feat-status',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-status',
+        branch: 'feat/worktree-merge-status',
+        worktreeStatus: 'unmerged',
+        targetBranch: 'origin/main',
+        aheadCount: 2,
+        boundAt: 1,
+      },
+    },
+    {
+      id: 's-merged',
+      title: 'Merged task',
+      eventCount: 2,
+      updatedAt: 400,
+      project: {
+        name: 'fix-done',
+        path: '/Users/me/biu/.worktrees/fix-done',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'fix-done',
+        branch: 'fix/already-merged',
+        worktreeStatus: 'merged',
+        targetBranch: 'origin/main',
+        boundAt: 2,
+      },
+    },
+    {
+      id: 's-dirty',
+      title: 'Dirty task',
+      eventCount: 1,
+      updatedAt: 300,
+      project: {
+        name: 'feat-wip',
+        path: '/Users/me/biu/.worktrees/feat-wip',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-wip',
+        branch: 'feat/wip',
+        worktreeStatus: 'dirty',
+        targetBranch: 'origin/main',
+        boundAt: 3,
+      },
+    },
+    {
+      id: 's-clean',
+      title: 'Clean task',
+      eventCount: 1,
+      updatedAt: 200,
+      project: {
+        name: 'feat-clean',
+        path: '/Users/me/biu/.worktrees/feat-clean',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-clean',
+        branch: 'feat/clean',
+        worktreeStatus: 'clean',
+        targetBranch: 'origin/main',
+        boundAt: 4,
+      },
+    },
+    {
+      id: 's-removed',
+      title: 'Removed task',
+      eventCount: 1,
+      updatedAt: 100,
+      project: {
+        name: 'feat-gone',
+        path: '/Users/me/biu/.worktrees/feat-gone',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-gone',
+        branch: 'feat/gone',
+        worktreeStatus: 'removed',
+        boundAt: 5,
+      },
+    },
+  ]
+
+  let refreshCount = 0
+  const state = { sessions, agentId: 's-unmerged', agentStates: {} as Record<string, AgentActivityState> }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 's-new',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+    refreshSessions: async () => {
+      refreshCount += 1
+    },
+  } as unknown as SessionViewService
+
+  const prevFetch = globalThis.fetch
+  const apiCalls: Array<{ url: string; method: string; body?: unknown }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+    apiCalls.push({ url, method, body })
+    if (url.includes('/api/worktrees/branches')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          branches: ['origin/main', 'main', 'release/v2'],
+          currentTarget: 'origin/main',
+        }),
+        { status: 200 },
+      )
+    }
+    if (url.includes('/api/worktrees/base')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          worktreePath: '/Users/me/biu/.worktrees/feat-status',
+          branch: 'feat/worktree-merge-status',
+          targetBranch: 'release/v2',
+          worktreeStatus: 'merged',
+        }),
+        { status: 200 },
+      )
+    }
+    if (url.includes('/api/worktrees/refresh')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          worktreePath: '/Users/me/biu/.worktrees/feat-wip',
+          branch: 'feat/wip',
+          targetBranch: 'origin/main',
+          worktreeStatus: 'clean',
+        }),
+        { status: 200 },
+      )
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }) as typeof fetch
+
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+
+  try {
+    const view = render(
+      <MemoryRouter>
+        <ChatSidebar routeAgentId="s-unmerged" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    const wtGroups = Array.from(view.container.querySelectorAll('[data-testid="sidebar-worktree-group"]'))
+    assert.equal(wtGroups.length, 5)
+
+    // Inline row stays strictly minimal: indicator has zero inline text and branch name is never squeezed
+    const unmergedWt = wtGroups.find((el) => el.getAttribute('data-worktree-status') === 'unmerged')!
+    assert.equal(
+      unmergedWt.querySelector('[data-testid="sidebar-worktree-toggle"]')?.textContent,
+      'feat/worktree-merge-status',
+    )
+    const unmergedBadge = unmergedWt.querySelector('[data-testid="sidebar-worktree-status"]') as HTMLButtonElement
+    assert.ok(unmergedBadge)
+    assert.equal(unmergedBadge.textContent?.trim(), '', 'inline indicator must stay icon-only without verbose text')
+    assert.equal(unmergedBadge.getAttribute('data-ahead-count'), '2')
+    assert.equal(unmergedBadge.getAttribute('aria-label'), '相对 origin/main · 待合并 (+2)')
+
+    // Hovering indicator reveals rich tooltip popover with status, branch -> target, and hint
+    fireEvent.mouseEnter(unmergedBadge)
+    const popoverZh = document.body.querySelector('[data-testid="sidebar-worktree-status-popover"]')!
+    assert.ok(popoverZh)
+    assert.ok(popoverZh.textContent?.includes('相对 origin/main · 待合并 (+2)'))
+    assert.ok(popoverZh.textContent?.includes('feat/worktree-merge-status → origin/main'))
+    assert.ok(popoverZh.textContent?.includes('右键或点击更多可设置目标分支 / 刷新'))
+
+    // Escape dismisses hover tooltip (WCAG 1.4.13)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    assert.equal(document.body.querySelector('[data-testid="sidebar-worktree-status-popover"]'), null)
+
+    // Verify merged / dirty / clean / removed labels in zh-CN
+    const mergedBadge = wtGroups
+      .find((el) => el.getAttribute('data-worktree-status') === 'merged')!
+      .querySelector('[data-testid="sidebar-worktree-status"]')!
+    const dirtyBadge = wtGroups
+      .find((el) => el.getAttribute('data-worktree-status') === 'dirty')!
+      .querySelector('[data-testid="sidebar-worktree-status"]')!
+    const cleanBadge = wtGroups
+      .find((el) => el.getAttribute('data-worktree-status') === 'clean')!
+      .querySelector('[data-testid="sidebar-worktree-status"]')!
+    const removedBadge = wtGroups
+      .find((el) => el.getAttribute('data-worktree-status') === 'removed')!
+      .querySelector('[data-testid="sidebar-worktree-status"]')!
+    assert.equal(mergedBadge.getAttribute('aria-label'), '已合并至 origin/main')
+    assert.equal(dirtyBadge.getAttribute('aria-label'), '工作区有未提交改动 · 目标 origin/main')
+    assert.equal(cleanBadge.getAttribute('aria-label'), '相对 origin/main · 无新增改动')
+    assert.equal(removedBadge.getAttribute('aria-label'), 'Worktree 目录已移除')
+
+    // Switch locale to en-US and verify English hover tooltip copy
+    await act(async () => {
+      setLocalePreference('en-US')
+    })
+    assert.equal(unmergedBadge.getAttribute('aria-label'), 'vs origin/main · Unmerged (+2)')
+    assert.equal(mergedBadge.getAttribute('aria-label'), 'Merged into origin/main')
+    assert.equal(dirtyBadge.getAttribute('aria-label'), 'Uncommitted changes · target origin/main')
+    assert.equal(cleanBadge.getAttribute('aria-label'), 'vs origin/main · Clean')
+    assert.equal(removedBadge.getAttribute('aria-label'), 'Worktree directory removed')
+
+    // Right-click on worktree row opens context menu -> Set target branch -> pick `release/v2`
+    const unmergedHead = unmergedWt.querySelector(':scope > .sidebar-worktree-head')!
+    await act(async () => {
+      fireEvent.contextMenu(unmergedHead, { clientX: 120, clientY: 140 })
+    })
+    const ctxMenu = document.body.querySelector('[data-testid="sidebar-worktree-menu"]')!
+    assert.ok(ctxMenu)
+    await act(async () => {
+      fireEvent.click(ctxMenu.querySelector('[data-testid="worktree-menu-set-base"]') as HTMLButtonElement)
+    })
+    const picker = document.body.querySelector('[data-testid="worktree-base-picker"]')!
+    assert.ok(picker)
+    const releaseOption = picker.querySelector('[data-testid="worktree-base-option"][data-branch="release/v2"]') as HTMLButtonElement
+    assert.ok(releaseOption)
+    await act(async () => {
+      fireEvent.click(releaseOption)
+    })
+    assert.ok(
+      apiCalls.some(
+        (c) =>
+          c.url.includes('/api/worktrees/base') &&
+          c.method === 'POST' &&
+          (c.body as { targetBranch?: string })?.targetBranch === 'release/v2',
+      ),
+    )
+    assert.equal(refreshCount, 1)
+
+    // Clicking `···` more button on dirty worktree -> Refresh status
+    const dirtyWt = wtGroups.find((el) => el.getAttribute('data-worktree-status') === 'dirty')!
+    await act(async () => {
+      fireEvent.click(dirtyWt.querySelector('[data-testid="sidebar-worktree-more"]') as HTMLButtonElement)
+    })
+    const moreMenu = document.body.querySelector('[data-testid="sidebar-worktree-menu"]')!
+    assert.ok(moreMenu)
+    await act(async () => {
+      fireEvent.click(moreMenu.querySelector('[data-testid="worktree-menu-refresh"]') as HTMLButtonElement)
+    })
+    assert.ok(
+      apiCalls.some(
+        (c) =>
+          c.url.includes('/api/worktrees/refresh') &&
+          c.method === 'POST' &&
+          (c.body as { worktreePath?: string })?.worktreePath === '/Users/me/biu/.worktrees/feat-wip',
+      ),
+    )
+    assert.equal(refreshCount, 2)
+  } finally {
+    globalThis.fetch = prevFetch
+    setLocalePreference('zh-CN')
+    resetI18nForTesting()
+    useSidebarCollapseStore.setState({ collapsed: {} })
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
+})

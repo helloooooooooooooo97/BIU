@@ -1,6 +1,10 @@
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { lstat, readFile, realpath } from 'node:fs/promises'
-import type { SessionProject } from '@biu/types/session'
+import { execFile } from 'node:child_process'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import type { GitWorktreeStatus, SessionProject } from '@biu/types/session'
+
+export type { GitWorktreeStatus }
 
 export interface GitWorktreeInfo {
   /** Main repository root directory (or bare repo directory for bare worktree hosts). */
@@ -11,23 +15,140 @@ export interface GitWorktreeInfo {
   worktreeName?: string
   /** Checked-out local branch name (omitted for detached HEAD). */
   branch?: string
+  /** Linked worktree delivery / merge status relative to `targetBranch`. */
+  worktreeStatus?: GitWorktreeStatus
+  /** Target/base branch compared against (e.g. `origin/main` or `main`). */
+  targetBranch?: string
+  /** Commits on the worktree branch ahead of `targetBranch` (set when `unmerged`). */
+  aheadCount?: number
+}
+
+export interface GitWorktreeStatusSnapshot {
+  worktreePath: string
+  branch?: string
+  targetBranch?: string
+  worktreeStatus?: GitWorktreeStatus
+  aheadCount?: number
+}
+
+export interface GitWorktreeTargetCandidates {
+  branches: string[]
+  currentTarget?: string
+  configuredBase?: string
+}
+
+export interface InvalidateGitWorktreeCacheFilter {
+  path?: string
+  repoRoot?: string
+  branch?: string
 }
 
 const MAX_CACHE_ENTRIES = 512
-const DEFAULT_CACHE_TTL_MS = 15_000
+const DEFAULT_CACHE_TTL_MS = 20_000
 const MAX_WALK_DEPTH = 32
+const GIT_CMD_TIMEOUT_MS = 5_000
+const GIT_CMD_MAX_BUFFER = 2 * 1024 * 1024
+const MAX_CANDIDATE_BRANCHES = 60
 
 interface CacheEntry {
   value: GitWorktreeInfo | null
+  missing: boolean
   expiresAt: number
+}
+
+interface GitExecResult {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+interface FsWorktreeProbe {
+  info: GitWorktreeInfo | null
+  resolvedPath: string
+  missing: boolean
+  worktreeRoot?: string
+  commonGitDir?: string
 }
 
 const infoCache = new Map<string, CacheEntry>()
 const inflight = new Map<string, Promise<GitWorktreeInfo | null>>()
+const pathAliases = new Map<string, Set<string>>()
+
+function linkPathAlias(a: string, b: string): void {
+  if (a === b) return
+  let setA = pathAliases.get(a)
+  if (!setA) {
+    setA = new Set([a])
+    pathAliases.set(a, setA)
+  }
+  let setB = pathAliases.get(b)
+  if (!setB) {
+    setB = new Set([b])
+    pathAliases.set(b, setB)
+  }
+  const merged = new Set([...setA, ...setB])
+  for (const k of merged) pathAliases.set(k, merged)
+}
 
 export function clearGitWorktreeCache(): void {
   infoCache.clear()
   inflight.clear()
+  pathAliases.clear()
+}
+
+/**
+ * Selectively invalidate cached worktree info & delivery status by path, repoRoot, and/or branch.
+ * Handles symlinked paths (e.g. macOS `/var` <-> `/private/var`) even after directory deletion.
+ * When called with no filter, clears the entire cache.
+ */
+export function invalidateGitWorktreeCache(filter?: InvalidateGitWorktreeCacheFilter): void {
+  if (!filter || (!filter.path && !filter.repoRoot && !filter.branch)) {
+    clearGitWorktreeCache()
+    return
+  }
+  const targetPath = filter.path?.trim() ? resolve(filter.path.trim()) : undefined
+  const targetPaths = new Set<string>()
+  if (targetPath) {
+    targetPaths.add(targetPath)
+    const known = pathAliases.get(targetPath)
+    if (known) {
+      for (const alias of known) targetPaths.add(alias)
+    }
+  }
+  const targetRepo = filter.repoRoot?.trim() ? resolve(filter.repoRoot.trim()) : undefined
+  const targetRepos = new Set<string>()
+  if (targetRepo) {
+    targetRepos.add(targetRepo)
+    const knownRepo = pathAliases.get(targetRepo)
+    if (knownRepo) {
+      for (const alias of knownRepo) targetRepos.add(alias)
+    }
+  }
+  const targetBranch = filter.branch?.trim() || undefined
+
+  for (const tp of targetPaths) {
+    infoCache.delete(tp)
+    inflight.delete(tp)
+  }
+
+  for (const [key, entry] of infoCache.entries()) {
+    const val = entry.value
+    let matchPath = false
+    for (const tp of targetPaths) {
+      if (key === tp || key.startsWith(`${tp}/`) || key.startsWith(`${tp}\\`)) {
+        matchPath = true
+        break
+      }
+    }
+    const matchRepo = targetRepos.size > 0 && val?.repoRoot ? targetRepos.has(val.repoRoot) : false
+    const matchBranch = targetBranch
+      ? val?.branch === targetBranch && (targetRepos.size === 0 || matchRepo)
+      : false
+    if (matchPath || matchBranch || (matchRepo && targetPaths.size === 0 && !targetBranch)) {
+      infoCache.delete(key)
+      inflight.delete(key)
+    }
+  }
 }
 
 /** Parse `gitdir: <path>` from a `.git` gitfile. */
@@ -44,6 +165,54 @@ export function parseGitHeadBranch(content: string): string | undefined {
   const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? ''
   const match = /^ref:\s*refs\/heads\/(.+)$/.exec(firstLine)
   return match?.[1]?.trim() || undefined
+}
+
+function runGit(
+  args: readonly string[],
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<GitExecResult> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      'git',
+      args as string[],
+      {
+        cwd,
+        env: env ?? process.env,
+        timeout: GIT_CMD_TIMEOUT_MS,
+        maxBuffer: GIT_CMD_MAX_BUFFER,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolvePromise({ code: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+          return
+        }
+        const errCode = (error as NodeJS.ErrnoException & { code?: number | string }).code
+        const exitCode = typeof errCode === 'number' ? errCode : 1
+        resolvePromise({
+          code: exitCode,
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr ?? '') || error.message,
+        })
+      },
+    )
+  })
+}
+
+function isSafeRefToken(ref: string): boolean {
+  if (!ref || ref.length > 256) return false
+  if (ref.startsWith('-')) return false
+  if (/[\s\0~^:?*[\\\x00-\x1f\x7f]/.test(ref)) return false
+  if (ref.includes('..') || ref.includes('@{')) return false
+  return true
+}
+
+async function resolveCommitSha(cwd: string, ref: string): Promise<string | undefined> {
+  if (!isSafeRefToken(ref)) return undefined
+  const res = await runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)
+  if (res.code !== 0) return undefined
+  const sha = res.stdout.trim()
+  return sha || undefined
 }
 
 async function safeRealpath(target: string): Promise<string> {
@@ -78,20 +247,330 @@ function isWorktreesAdminDir(gitDir: string): boolean {
   return basename(parent).toLowerCase() === 'worktrees'
 }
 
-function setCache(key: string, value: GitWorktreeInfo | null, ttlMs: number): void {
+function setCache(key: string, value: GitWorktreeInfo | null, missing: boolean, ttlMs: number): void {
   if (infoCache.has(key)) {
     infoCache.delete(key)
   } else if (infoCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = infoCache.keys().next().value
     if (oldest !== undefined) infoCache.delete(oldest)
   }
-  infoCache.set(key, { value, expiresAt: Date.now() + ttlMs })
+  infoCache.set(key, { value, missing, expiresAt: Date.now() + ttlMs })
 }
 
-async function probeGitWorktreeInfo(
-  projectPath: string,
-): Promise<{ info: GitWorktreeInfo | null; resolvedPath: string }> {
+function isCachedPathMissing(projectPath: string | undefined): boolean {
+  const raw = String(projectPath ?? '').trim()
+  if (!raw || !isAbsolute(raw)) return false
+  const key = resolve(raw)
+  const cached = infoCache.get(key)
+  return Boolean(cached && cached.expiresAt > Date.now() && cached.missing)
+}
+
+async function readConfiguredBiuBase(cwd: string, branch?: string): Promise<string | undefined> {
+  if (!branch || !isSafeRefToken(branch)) return undefined
+  const res = await runGit(['config', '--get', `branch.${branch}.biuBase`], cwd)
+  if (res.code !== 0) return undefined
+  const val = res.stdout.trim()
+  return val || undefined
+}
+
+interface ResolvedTargetInfo {
+  targetBranch: string
+  targetSha: string
+}
+
+/**
+ * Resolve target branch & commit SHA using minimal git invocations:
+ * 1. `git config branch.<branch>.biuBase`
+ * 2. `origin/HEAD` -> local `main` -> local `master` -> main repo checked-out branch
+ */
+async function resolveTargetBranchAndSha(opts: {
+  gitCwd: string
+  commonGitDir?: string
+  branch?: string
+  preloadedConfiguredBase?: string
+  preloadedRefsStdout?: string
+}): Promise<ResolvedTargetInfo | undefined> {
+  const mainBranch = opts.commonGitDir ? await readHeadBranch(opts.commonGitDir) : undefined
+
+  const configured =
+    opts.preloadedConfiguredBase !== undefined
+      ? opts.preloadedConfiguredBase || undefined
+      : await readConfiguredBiuBase(opts.gitCwd, opts.branch)
+
+  if (configured && isSafeRefToken(configured)) {
+    const cfgSha = await resolveCommitSha(opts.gitCwd, configured)
+    if (cfgSha) {
+      return { targetBranch: configured, targetSha: cfgSha }
+    }
+  }
+
+  let refsStdout = opts.preloadedRefsStdout
+  if (refsStdout === undefined) {
+    const refPatterns = ['refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master']
+    if (mainBranch && mainBranch !== 'main' && mainBranch !== 'master' && isSafeRefToken(mainBranch)) {
+      refPatterns.push(`refs/heads/${mainBranch}`)
+    }
+    const refsRes = await runGit(
+      ['for-each-ref', '--format=%(refname)\t%(symref:short)\t%(objectname)', ...refPatterns],
+      opts.gitCwd,
+    )
+    refsStdout = refsRes.code === 0 ? refsRes.stdout : ''
+  }
+
+  const byRef = new Map<string, { symref: string; sha: string }>()
+  for (const rawLine of refsStdout.split(/\r?\n/)) {
+    if (!rawLine) continue
+    const [refname, symref = '', sha = ''] = rawLine.split('\t')
+    if (refname && sha) {
+      byRef.set(refname.trim(), { symref: symref.trim(), sha: sha.trim() })
+    }
+  }
+
+  // Priority 2a: origin/HEAD
+  const originHead = byRef.get('refs/remotes/origin/HEAD')
+  if (originHead?.symref && originHead.sha) {
+    return { targetBranch: originHead.symref, targetSha: originHead.sha }
+  }
+
+  // Priority 2b: local `main` -> local `master`
+  const localMain = byRef.get('refs/heads/main')
+  if (localMain?.sha) {
+    return { targetBranch: 'main', targetSha: localMain.sha }
+  }
+  const localMaster = byRef.get('refs/heads/master')
+  if (localMaster?.sha) {
+    return { targetBranch: 'master', targetSha: localMaster.sha }
+  }
+
+  // Priority 2c: main repository currently checked-out branch
+  if (mainBranch) {
+    const checkedOut = byRef.get(`refs/heads/${mainBranch}`)
+    if (checkedOut?.sha) {
+      return { targetBranch: mainBranch, targetSha: checkedOut.sha }
+    }
+    const fallbackSha = await resolveCommitSha(opts.gitCwd, `refs/heads/${mainBranch}`)
+    if (fallbackSha) {
+      return { targetBranch: mainBranch, targetSha: fallbackSha }
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Detect whether a branch with `ahead > 0` has been squash-merged into `targetSha`.
+ * Uses an ephemeral `GIT_OBJECT_DIRECTORY` + `GIT_ALTERNATE_OBJECT_DIRECTORIES` so the
+ * repository's own `.git/objects` store is never mutated or polluted.
+ */
+async function isSquashMergedIntoTarget(opts: {
+  worktreeRoot: string
+  commonGitDir: string
+  targetSha: string
+  mergeBase: string
+  headTree: string
+  baseTree: string
+}): Promise<boolean> {
+  const { worktreeRoot, commonGitDir, targetSha, mergeBase, headTree, baseTree } = opts
+  if (!headTree) return false
+  if (headTree === baseTree) {
+    // Net diff relative to merge-base is empty (e.g. reverted commits / empty commits).
+    return true
+  }
+
+  const tmpObjDir = await mkdtemp(join(tmpdir(), 'biu-git-obj-'))
+  try {
+    const objectsDir = join(commonGitDir, 'objects')
+    const prevAlt = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES
+    const gitEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_OBJECT_DIRECTORY: tmpObjDir,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: prevAlt ? `${objectsDir}${delimiter}${prevAlt}` : objectsDir,
+      GIT_AUTHOR_NAME: 'biu',
+      GIT_AUTHOR_EMAIL: 'biu@local',
+      GIT_COMMITTER_NAME: 'biu',
+      GIT_COMMITTER_EMAIL: 'biu@local',
+    }
+    const commitRes = await runGit(['commit-tree', headTree, '-p', mergeBase, '-m', '_'], worktreeRoot, gitEnv)
+    if (commitRes.code !== 0) return false
+    const virtualCommit = commitRes.stdout.trim()
+    if (!virtualCommit) return false
+
+    const cherryRes = await runGit(['cherry', targetSha, virtualCommit], worktreeRoot, gitEnv)
+    if (cherryRes.code !== 0) return false
+    const lines = cherryRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    return lines.length > 0 && lines.every((line) => line.startsWith('-'))
+  } finally {
+    await rm(tmpObjDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+async function probeWorktreeDeliveryStatus(opts: {
+  worktreeRoot: string
+  commonGitDir: string
+  branch?: string
+}): Promise<Pick<GitWorktreeInfo, 'worktreeStatus' | 'targetBranch' | 'aheadCount'>> {
+  const { worktreeRoot, commonGitDir, branch } = opts
+
+  // Wave 1: run status + biuBase config + default refs + HEAD commit/tree concurrently.
+  const mainBranch = await readHeadBranch(commonGitDir)
+  const refPatterns = ['refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master']
+  if (mainBranch && mainBranch !== 'main' && mainBranch !== 'master' && isSafeRefToken(mainBranch)) {
+    refPatterns.push(`refs/heads/${mainBranch}`)
+  }
+
+  const [statusRes, configuredBase, refsRes, headRevRes] = await Promise.all([
+    runGit(['status', '--porcelain'], worktreeRoot),
+    readConfiguredBiuBase(worktreeRoot, branch),
+    runGit(['for-each-ref', '--format=%(refname)\t%(symref:short)\t%(objectname)', ...refPatterns], worktreeRoot),
+    runGit(['rev-parse', 'HEAD^{commit}', 'HEAD^{tree}'], worktreeRoot),
+  ])
+
+  // Non-zero exit from `git status` indicates a mock/broken git directory; skip status cleanly.
+  if (statusRes.code !== 0) {
+    return {}
+  }
+
+  const resolvedTarget = await resolveTargetBranchAndSha({
+    gitCwd: worktreeRoot,
+    commonGitDir,
+    branch,
+    preloadedConfiguredBase: configuredBase ?? '',
+    preloadedRefsStdout: refsRes.code === 0 ? refsRes.stdout : '',
+  })
+
+  // Dirty working tree (staged, unstaged, or untracked changes).
+  if (statusRes.stdout.trim().length > 0) {
+    return {
+      worktreeStatus: 'dirty',
+      ...(resolvedTarget ? { targetBranch: resolvedTarget.targetBranch } : {}),
+    }
+  }
+
+  if (!resolvedTarget) {
+    return {}
+  }
+
+  const { targetBranch, targetSha } = resolvedTarget
+  const headLines = headRevRes.code === 0
+    ? headRevRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    : []
+  const headSha = headLines[0]
+  const headTree = headLines[1] ?? ''
+  if (!headSha) {
+    return { targetBranch }
+  }
+
+  // Identical commit: clean with 0 commits ahead.
+  if (headSha === targetSha) {
+    return { worktreeStatus: 'clean', targetBranch }
+  }
+
+  // Wave 2: compute behind/ahead counts + merge-base concurrently.
+  const [countsRes, mergeBaseRes] = await Promise.all([
+    runGit(['rev-list', '--left-right', '--count', `${targetSha}...${headSha}`], worktreeRoot),
+    runGit(['merge-base', targetSha, headSha], worktreeRoot),
+  ])
+  if (countsRes.code !== 0) {
+    return { targetBranch }
+  }
+  const [behindRaw = '0', aheadRaw = '0'] = countsRes.stdout.trim().split(/\s+/)
+  const behindCount = Number.parseInt(behindRaw, 10)
+  const aheadCount = Number.parseInt(aheadRaw, 10)
+  const mergeBase = mergeBaseRes.code === 0 ? mergeBaseRes.stdout.trim() : ''
+
+  // `ahead === 0` -> HEAD is an ancestor of targetSha (either clean-behind or ordinary merge).
+  if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
+    if (mergeBase === headSha) {
+      // Distinguish first-parent clean-behind vs merged-in branch commit.
+      const firstParentRes = await runGit(
+        ['rev-list', '--first-parent', '--parents', `${headSha}..${targetSha}`],
+        worktreeRoot,
+      )
+      if (firstParentRes.code === 0) {
+        const lines = firstParentRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+        const oldest = lines.at(-1)
+        const firstParentSha = oldest ? oldest.split(/\s+/)[1] : undefined
+        if (firstParentSha === headSha) {
+          return { worktreeStatus: 'clean', targetBranch }
+        }
+        return { worktreeStatus: 'merged', targetBranch }
+      }
+    }
+    return { worktreeStatus: 'clean', targetBranch }
+  }
+
+  // Fast path: if target has 0 commits since mergeBase, no rebase/cherry-pick/squash can exist in target.
+  // Only check whether branch has empty net tree diff (e.g. reverted commits) if needed.
+  if (Number.isFinite(behindCount) && behindCount <= 0) {
+    if (mergeBase && headTree) {
+      const baseTreeRes = await runGit(['rev-parse', '--verify', '--quiet', `${mergeBase}^{tree}`], worktreeRoot)
+      if (baseTreeRes.code === 0 && baseTreeRes.stdout.trim() === headTree) {
+        return { worktreeStatus: 'merged', targetBranch }
+      }
+    }
+    return { worktreeStatus: 'unmerged', targetBranch, aheadCount }
+  }
+
+  // Wave 3: rebase / cherry-pick check (`git cherry`) + mergeBase tree concurrently.
+  const [cherryRes, baseTreeRes] = await Promise.all([
+    runGit(['cherry', targetSha, headSha], worktreeRoot),
+    mergeBase
+      ? runGit(['rev-parse', '--verify', '--quiet', `${mergeBase}^{tree}`], worktreeRoot)
+      : Promise.resolve<GitExecResult>({ code: 1, stdout: '', stderr: '' }),
+  ])
+
+  if (cherryRes.code === 0) {
+    const lines = cherryRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    if (lines.length > 0 && lines.every((line) => line.startsWith('-'))) {
+      return { worktreeStatus: 'merged', targetBranch }
+    }
+  }
+
+  // Wave 4: squash merge check via ephemeral virtual commit (zero repo object-store pollution).
+  if (mergeBase && headTree && baseTreeRes.code === 0) {
+    const squashMerged = await isSquashMergedIntoTarget({
+      worktreeRoot,
+      commonGitDir,
+      targetSha,
+      mergeBase,
+      headTree,
+      baseTree: baseTreeRes.stdout.trim(),
+    })
+    if (squashMerged) {
+      return { worktreeStatus: 'merged', targetBranch }
+    }
+  }
+
+  return {
+    worktreeStatus: 'unmerged',
+    targetBranch,
+    aheadCount,
+  }
+}
+
+/**
+ * Pure filesystem `.git` probe (never spawns `git`).
+ */
+async function probeGitWorktreeFs(projectPath: string): Promise<FsWorktreeProbe> {
   const startAbs = resolve(projectPath)
+  try {
+    await lstat(startAbs)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { info: null, resolvedPath: startAbs, missing: true }
+    }
+  }
+
   const startReal = await safeRealpath(startAbs)
   let cur = startReal
 
@@ -106,9 +585,7 @@ async function probeGitWorktreeInfo(
 
     if (stats) {
       if (stats.isDirectory()) {
-        // Only treat direct repo root bindings as repoRoot; avoid swallowing unrelated subdirs
-        // under an accidental ancestor `.git` (e.g. home dir or monorepo subfolder bindings).
-        if (cur !== startReal) return { info: null, resolvedPath: startReal }
+        if (cur !== startReal) return { info: null, resolvedPath: startReal, missing: false }
         const branch = await readHeadBranch(dotGit)
         return {
           info: {
@@ -117,6 +594,8 @@ async function probeGitWorktreeInfo(
             ...(branch ? { branch } : {}),
           },
           resolvedPath: startReal,
+          missing: false,
+          commonGitDir: dotGit,
         }
       }
 
@@ -125,10 +604,10 @@ async function probeGitWorktreeInfo(
         try {
           content = await readFile(dotGit, 'utf8')
         } catch {
-          return { info: null, resolvedPath: startReal }
+          return { info: null, resolvedPath: startReal, missing: false }
         }
         const gitdirRaw = parseGitdirPointer(content)
-        if (!gitdirRaw) return { info: null, resolvedPath: startReal }
+        if (!gitdirRaw) return { info: null, resolvedPath: startReal, missing: false }
 
         const gitDir = resolve(cur, gitdirRaw)
         const inWorktreesDir = isWorktreesAdminDir(gitDir)
@@ -136,8 +615,7 @@ async function probeGitWorktreeInfo(
         const commonGitDir = commonFromFile ?? (inWorktreesDir ? dirname(dirname(gitDir)) : undefined)
 
         if (!commonGitDir || commonGitDir === gitDir) {
-          // Submodule or standalone gitfile: not a linked worktree of a parent repo.
-          if (cur !== startReal) return { info: null, resolvedPath: startReal }
+          if (cur !== startReal) return { info: null, resolvedPath: startReal, missing: false }
           const branch = await readHeadBranch(gitDir)
           return {
             info: {
@@ -146,6 +624,8 @@ async function probeGitWorktreeInfo(
               ...(branch ? { branch } : {}),
             },
             resolvedPath: startReal,
+            missing: false,
+            commonGitDir: gitDir,
           }
         }
 
@@ -162,6 +642,9 @@ async function probeGitWorktreeInfo(
             ...(branch ? { branch } : {}),
           },
           resolvedPath: startReal,
+          missing: false,
+          worktreeRoot: cur,
+          commonGitDir: commonReal,
         }
       }
     }
@@ -171,12 +654,55 @@ async function probeGitWorktreeInfo(
     cur = parent
   }
 
-  return { info: null, resolvedPath: startReal }
+  return { info: null, resolvedPath: startReal, missing: false }
+}
+
+async function hasGitObjectsDir(commonGitDir: string): Promise<boolean> {
+  try {
+    const stats = await lstat(join(commonGitDir, 'objects'))
+    return stats.isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function probeGitWorktreeInfo(
+  projectPath: string,
+): Promise<{ info: GitWorktreeInfo | null; resolvedPath: string; missing: boolean }> {
+  const fsProbe = await probeGitWorktreeFs(projectPath)
+  if (!fsProbe.info || !fsProbe.info.isWorktree || !fsProbe.worktreeRoot || !fsProbe.commonGitDir) {
+    return {
+      info: fsProbe.info,
+      resolvedPath: fsProbe.resolvedPath,
+      missing: fsProbe.missing,
+    }
+  }
+  if (!(await hasGitObjectsDir(fsProbe.commonGitDir))) {
+    return {
+      info: fsProbe.info,
+      resolvedPath: fsProbe.resolvedPath,
+      missing: false,
+    }
+  }
+  const delivery = await probeWorktreeDeliveryStatus({
+    worktreeRoot: fsProbe.worktreeRoot,
+    commonGitDir: fsProbe.commonGitDir,
+    branch: fsProbe.info.branch,
+  }).catch(() => ({}))
+  return {
+    info: {
+      ...fsProbe.info,
+      ...delivery,
+    },
+    resolvedPath: fsProbe.resolvedPath,
+    missing: false,
+  }
 }
 
 /**
- * Lightweight, cached Git repository / worktree detector.
- * Inspects `.git` files/directories directly via `fs/promises` without spawning `git`.
+ * Cached Git repository / worktree detector with delivery/merge status for linked worktrees.
+ * - Main repos and plain folders only inspect `.git` via `fs/promises` (never spawns `git`).
+ * - Linked worktrees additionally probe local merge/delivery status with TTL caching & inflight dedup.
  */
 export async function resolveGitWorktreeInfo(
   projectPath: string,
@@ -196,7 +722,7 @@ export async function resolveGitWorktreeInfo(
     if (realKey !== key) {
       const realCached = infoCache.get(realKey)
       if (realCached && realCached.expiresAt > Date.now()) {
-        setCache(key, realCached.value, Math.max(1, realCached.expiresAt - Date.now()))
+        setCache(key, realCached.value, realCached.missing, Math.max(1, realCached.expiresAt - Date.now()))
         return realCached.value ? { ...realCached.value } : null
       }
     }
@@ -208,13 +734,16 @@ export async function resolveGitWorktreeInfo(
   }
 
   const job = probeGitWorktreeInfo(key)
-    .then(({ info, resolvedPath }) => {
-      setCache(key, info, ttlMs)
-      if (resolvedPath !== key) setCache(resolvedPath, info, ttlMs)
+    .then(({ info, resolvedPath, missing }) => {
+      setCache(key, info, missing, ttlMs)
+      if (resolvedPath !== key) {
+        linkPathAlias(key, resolvedPath)
+        setCache(resolvedPath, info, missing, ttlMs)
+      }
       return info
     })
     .catch(() => {
-      setCache(key, null, Math.min(ttlMs, 5_000))
+      setCache(key, null, false, Math.min(ttlMs, 5_000))
       return null
     })
     .finally(() => {
@@ -229,8 +758,19 @@ export async function resolveGitWorktreeInfo(
 export function applyGitWorktreeInfo(
   project: SessionProject,
   info: GitWorktreeInfo | null,
+  opts?: { removed?: boolean },
 ): SessionProject {
-  if (!info) return project
+  if (!info) {
+    const isRemoved = Boolean(opts?.removed) || (Boolean(project.isWorktree) && isCachedPathMissing(project.path))
+    if (isRemoved && project.isWorktree) {
+      const { aheadCount: _dropAhead, ...rest } = project
+      return {
+        ...rest,
+        worktreeStatus: 'removed',
+      }
+    }
+    return project
+  }
   return {
     name: project.name,
     path: project.path,
@@ -239,6 +779,10 @@ export function applyGitWorktreeInfo(
     isWorktree: info.isWorktree,
     ...(info.worktreeName ? { worktreeName: info.worktreeName } : {}),
     ...(info.branch ? { branch: info.branch } : {}),
+    ...(project.raceId ? { raceId: project.raceId } : {}),
+    ...(info.worktreeStatus ? { worktreeStatus: info.worktreeStatus } : {}),
+    ...(info.targetBranch ? { targetBranch: info.targetBranch } : {}),
+    ...(typeof info.aheadCount === 'number' ? { aheadCount: info.aheadCount } : {}),
   }
 }
 
@@ -258,4 +802,191 @@ export async function resolveGitWorktreeInfoBatch(
     unique.map(async (p) => [p, await resolveGitWorktreeInfo(p)] as const),
   )
   return new Map(entries)
+}
+
+async function resolveGitCwdForWorktree(worktreePath?: string, repoRoot?: string): Promise<string> {
+  const candidates = [worktreePath?.trim(), repoRoot?.trim()].filter((p): p is string => Boolean(p && isAbsolute(p)))
+  for (const candidate of candidates) {
+    try {
+      await lstat(candidate)
+      return await safeRealpath(candidate)
+    } catch {
+      /* try next */
+    }
+  }
+  throw new Error('worktree or repository directory does not exist')
+}
+
+async function resolveCommonGitDirFromCwd(gitCwd: string): Promise<string | undefined> {
+  const fsProbe = await probeGitWorktreeFs(gitCwd)
+  if (fsProbe.commonGitDir) return fsProbe.commonGitDir
+  const res = await runGit(['rev-parse', '--git-common-dir'], gitCwd)
+  if (res.code !== 0 || !res.stdout.trim()) return undefined
+  return safeRealpath(resolve(gitCwd, res.stdout.trim()))
+}
+
+/**
+ * List candidate target branches for a worktree along with the active target and explicit `biuBase` config.
+ */
+export async function listGitWorktreeTargetCandidates(opts: {
+  worktreePath?: string
+  repoRoot?: string
+  branch?: string
+}): Promise<GitWorktreeTargetCandidates> {
+  const gitCwd = await resolveGitCwdForWorktree(opts.worktreePath, opts.repoRoot)
+  const fsProbe = opts.worktreePath ? await probeGitWorktreeFs(opts.worktreePath) : null
+  const branch = opts.branch?.trim() || fsProbe?.info?.branch
+  const commonGitDir = fsProbe?.commonGitDir ?? (await resolveCommonGitDirFromCwd(gitCwd))
+
+  const [configuredBase, refsRes] = await Promise.all([
+    readConfiguredBiuBase(gitCwd, branch),
+    runGit(
+      ['for-each-ref', '--format=%(refname)\t%(refname:short)\t%(symref:short)\t%(objectname)', 'refs/heads', 'refs/remotes/origin'],
+      gitCwd,
+    ),
+  ])
+
+  const allRefs = new Set<string>()
+  const targetLines: string[] = []
+  if (refsRes.code === 0) {
+    for (const rawLine of refsRes.stdout.split(/\r?\n/)) {
+      if (!rawLine) continue
+      const [fullRef = '', shortRef = '', symref = '', sha = ''] = rawLine.split('\t')
+      if (fullRef && sha) {
+        targetLines.push(`${fullRef}\t${symref}\t${sha}`)
+      }
+      const ref = shortRef.trim()
+      if (!ref || ref === 'origin' || ref === 'origin/HEAD') continue
+      allRefs.add(ref)
+    }
+  }
+
+  const resolved = await resolveTargetBranchAndSha({
+    gitCwd,
+    commonGitDir,
+    branch,
+    preloadedConfiguredBase: configuredBase ?? '',
+    preloadedRefsStdout: targetLines.join('\n'),
+  })
+  const currentTarget = resolved?.targetBranch
+  if (currentTarget) allRefs.add(currentTarget)
+  if (configuredBase) allRefs.add(configuredBase)
+
+  const priorityOrder = [configuredBase, currentTarget, 'origin/main', 'origin/master', 'main', 'master'].filter(
+    (ref): ref is string => Boolean(ref && allRefs.has(ref)),
+  )
+  const ordered: string[] = []
+  const seen = new Set<string>()
+  for (const ref of priorityOrder) {
+    if (!seen.has(ref)) {
+      seen.add(ref)
+      ordered.push(ref)
+    }
+  }
+  const rest = [...allRefs].filter((ref) => !seen.has(ref)).sort((a, b) => a.localeCompare(b))
+  for (const ref of rest) {
+    if (ordered.length >= MAX_CANDIDATE_BRANCHES) break
+    ordered.push(ref)
+  }
+
+  return {
+    branches: ordered,
+    ...(currentTarget ? { currentTarget } : {}),
+    ...(configuredBase ? { configuredBase } : {}),
+  }
+}
+
+/**
+ * Persist or clear `git config branch.<branch>.biuBase` for a linked worktree, invalidate its
+ * cache entry, and immediately re-probe fresh status.
+ */
+export async function setGitWorktreeTargetBranch(opts: {
+  worktreePath: string
+  repoRoot?: string
+  branch?: string
+  targetBranch: string | null
+}): Promise<GitWorktreeStatusSnapshot> {
+  const worktreePath = String(opts.worktreePath ?? '').trim()
+  if (!worktreePath || !isAbsolute(worktreePath)) {
+    throw new Error('worktreePath must be an absolute path')
+  }
+  const gitCwd = await resolveGitCwdForWorktree(worktreePath, opts.repoRoot)
+  const fsProbe = await probeGitWorktreeFs(worktreePath)
+  const branch = opts.branch?.trim() || fsProbe.info?.branch
+  if (!branch || !isSafeRefToken(branch)) {
+    throw new Error('cannot set target branch for detached HEAD or unknown branch')
+  }
+
+  const nextTarget = opts.targetBranch === null ? '' : String(opts.targetBranch).trim()
+  const configKey = `branch.${branch}.biuBase`
+
+  if (!nextTarget) {
+    const unsetRes = await runGit(['config', '--unset', configKey], gitCwd)
+    if (unsetRes.code !== 0 && unsetRes.code !== 5) {
+      throw new Error(unsetRes.stderr.trim() || `failed to unset ${configKey}`)
+    }
+  } else {
+    if (!isSafeRefToken(nextTarget)) {
+      throw new Error(`invalid target branch name: ${nextTarget}`)
+    }
+    const sha = await resolveCommitSha(gitCwd, nextTarget)
+    if (!sha) {
+      throw new Error(`target branch not found: ${nextTarget}`)
+    }
+    const setRes = await runGit(['config', configKey, nextTarget], gitCwd)
+    if (setRes.code !== 0) {
+      throw new Error(setRes.stderr.trim() || `failed to set ${configKey}`)
+    }
+  }
+
+  invalidateGitWorktreeCache({
+    path: worktreePath,
+    repoRoot: opts.repoRoot ?? fsProbe.info?.repoRoot,
+    branch,
+  })
+  const refreshed = await resolveGitWorktreeInfo(worktreePath, { bypassCache: true })
+  const missing = !refreshed && isCachedPathMissing(worktreePath)
+  return {
+    worktreePath,
+    ...(refreshed?.branch ?? branch ? { branch: refreshed?.branch ?? branch } : {}),
+    ...(refreshed?.targetBranch ? { targetBranch: refreshed.targetBranch } : {}),
+    ...(refreshed?.worktreeStatus
+      ? { worktreeStatus: refreshed.worktreeStatus }
+      : missing
+        ? { worktreeStatus: 'removed' }
+        : {}),
+    ...(typeof refreshed?.aheadCount === 'number' ? { aheadCount: refreshed.aheadCount } : {}),
+  }
+}
+
+/**
+ * Invalidate cache and immediately re-probe a linked worktree's git delivery status.
+ */
+export async function refreshGitWorktreeStatus(opts: {
+  worktreePath: string
+  repoRoot?: string
+  branch?: string
+}): Promise<GitWorktreeStatusSnapshot> {
+  const worktreePath = String(opts.worktreePath ?? '').trim()
+  if (!worktreePath || !isAbsolute(worktreePath)) {
+    throw new Error('worktreePath must be an absolute path')
+  }
+  invalidateGitWorktreeCache({
+    path: worktreePath,
+    repoRoot: opts.repoRoot,
+    branch: opts.branch,
+  })
+  const refreshed = await resolveGitWorktreeInfo(worktreePath, { bypassCache: true })
+  const missing = !refreshed && isCachedPathMissing(worktreePath)
+  return {
+    worktreePath,
+    ...(refreshed?.branch ?? opts.branch ? { branch: refreshed?.branch ?? opts.branch } : {}),
+    ...(refreshed?.targetBranch ? { targetBranch: refreshed.targetBranch } : {}),
+    ...(refreshed?.worktreeStatus
+      ? { worktreeStatus: refreshed.worktreeStatus }
+      : missing
+        ? { worktreeStatus: 'removed' }
+        : {}),
+    ...(typeof refreshed?.aheadCount === 'number' ? { aheadCount: refreshed.aheadCount } : {}),
+  }
 }

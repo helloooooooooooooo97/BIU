@@ -8,6 +8,8 @@ import { defineApiContract, queryInt } from './common.ts'
 const approvalModeSchema = z.enum(['auto', 'accept-edits', 'hold'])
 const goalActionSchema = z.enum(['pause', 'resume', 'clear'])
 
+const gitWorktreeStatusSchema = z.enum(['dirty', 'unmerged', 'merged', 'clean', 'removed'])
+
 const sessionProjectSchema = z.looseObject({
   name: z.string(),
   path: z.optional(z.string()),
@@ -17,6 +19,9 @@ const sessionProjectSchema = z.looseObject({
   worktreeName: z.optional(z.string()),
   branch: z.optional(z.string()),
   raceId: z.optional(z.string()),
+  worktreeStatus: z.optional(gitWorktreeStatusSchema),
+  targetBranch: z.optional(z.string()),
+  aheadCount: z.optional(z.int().check(z.minimum(0))),
 })
 
 export const agentRuntimeKindSchema = z.enum(['native', 'acp', 'terminal-cli'])
@@ -551,6 +556,62 @@ export const SESSION_CONTRACTS = {
       pattern: z.optional(z.string()),
     }),
     response: z.record(z.string(), z.unknown()),
+  }),
+
+  worktreeBranches: defineApiContract({
+    method: 'GET',
+    path: '/api/worktrees/branches',
+    query: z.object({
+      worktreePath: z.string(),
+      repoRoot: z.optional(z.string()),
+      branch: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      branches: z.array(z.string()),
+      currentTarget: z.optional(z.string()),
+      configuredBase: z.optional(z.string()),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  setWorktreeBase: defineApiContract({
+    method: 'POST',
+    path: '/api/worktrees/base',
+    body: z.object({
+      worktreePath: z.string(),
+      repoRoot: z.optional(z.string()),
+      branch: z.optional(z.string()),
+      targetBranch: z.nullable(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      worktreePath: z.optional(z.string()),
+      branch: z.optional(z.string()),
+      targetBranch: z.optional(z.string()),
+      worktreeStatus: z.optional(gitWorktreeStatusSchema),
+      aheadCount: z.optional(z.int().check(z.minimum(0))),
+      error: z.optional(z.string()),
+    }),
+  }),
+
+  refreshWorktreeStatus: defineApiContract({
+    method: 'POST',
+    path: '/api/worktrees/refresh',
+    body: z.object({
+      worktreePath: z.string(),
+      repoRoot: z.optional(z.string()),
+      branch: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.optional(z.boolean()),
+      worktreePath: z.optional(z.string()),
+      branch: z.optional(z.string()),
+      targetBranch: z.optional(z.string()),
+      worktreeStatus: z.optional(gitWorktreeStatusSchema),
+      aheadCount: z.optional(z.int().check(z.minimum(0))),
+      error: z.optional(z.string()),
+    }),
   }),
 } as const
 

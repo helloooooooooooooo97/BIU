@@ -245,6 +245,7 @@ describe('resolveWorktree & git handling (AC-15)', () => {
       if (args[0] === 'show-ref') return { code: 1, stdout: '', stderr: '' }
       if (args[0] === 'rev-parse' && args[3] === 'origin/main') return { code: 0, stdout: '', stderr: '' }
       if (args[0] === 'worktree' && args[1] === 'add') return { code: 0, stdout: '', stderr: '' }
+      if (args[0] === 'config') return { code: 0, stdout: '', stderr: '' }
       throw new Error(`unexpected git call: ${args.join(' ')}`)
     }
 
@@ -256,14 +257,19 @@ describe('resolveWorktree & git handling (AC-15)', () => {
       reused: false,
       base: 'origin/main',
     })
-    expect(calls[calls.length - 1]).toEqual({
+    expect(calls[calls.length - 2]).toEqual({
       args: ['worktree', 'add', '-b', 'feat/new-branch', join('/main-repo', '.worktrees', 'feat-new-branch'), 'origin/main'],
+      cwd: '/main-repo',
+    })
+    expect(calls[calls.length - 1]).toEqual({
+      args: ['config', 'branch.feat/new-branch.biuBase', 'origin/main'],
       cwd: '/main-repo',
     })
   })
 
   it('falls back to HEAD when origin/main is absent and honors explicit --base', async () => {
     const addArgs: string[][] = []
+    const configArgs: string[][] = []
     const runGit: GitRunner = async (args) => {
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { code: 0, stdout: '/repo\n', stderr: '' }
       if (args[0] === 'rev-parse' && args[1] === '--git-common-dir') return { code: 0, stdout: '.git\n', stderr: '' }
@@ -274,12 +280,17 @@ describe('resolveWorktree & git handling (AC-15)', () => {
         addArgs.push(args)
         return { code: 0, stdout: '', stderr: '' }
       }
+      if (args[0] === 'config') {
+        configArgs.push(args)
+        return { code: 0, stdout: '', stderr: '' }
+      }
       throw new Error(`unexpected git call: ${args.join(' ')}`)
     }
 
     const headFallback = await resolveWorktree('feat-local', { runGit })
     expect(headFallback.base).toBe('HEAD')
     expect(addArgs[0]).toEqual(['worktree', 'add', '-b', 'feat-local', join('/repo', '.worktrees', 'feat-local'), 'HEAD'])
+    expect(configArgs).toEqual([])
 
     const customBase = await resolveWorktree('feat-release', { runGit, base: 'release/v2' })
     expect(customBase.base).toBe('release/v2')
@@ -291,6 +302,7 @@ describe('resolveWorktree & git handling (AC-15)', () => {
       join('/repo', '.worktrees', 'feat-release'),
       'release/v2',
     ])
+    expect(configArgs).toEqual([['config', 'branch.feat-release.biuBase', 'release/v2']])
   })
 
   it('attaches an existing branch without -b when it has no worktree yet', async () => {

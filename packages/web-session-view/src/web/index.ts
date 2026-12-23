@@ -91,6 +91,7 @@ export {
   type SidebarSessionStarredFilter,
   type SidebarSessionStatusFilter,
 } from './session-groups.ts'
+export type { GitWorktreeStatus } from '@biu/types/session'
 export { useSidebarCollapseStore } from './sidebar-collapse-store.ts'
 export {
   useSidebarPersistStore,

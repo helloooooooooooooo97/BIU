@@ -1170,3 +1170,83 @@ test('filterSidebarSessions keeps pinned agents visible across all status, starr
     ['pin-work'],
   )
 })
+
+test('groupSessionsByProject propagates worktree delivery status, targetBranch, aheadCount, and repoRoot', async () => {
+  const { sessionsEqual } = await import('./session-state-helpers.ts')
+  const baseSessions: SessionListItem[] = [
+    {
+      id: 'wt-s1',
+      title: 'First agent in unmerged worktree',
+      eventCount: 1,
+      updatedAt: 200,
+      project: {
+        name: 'feat-merge',
+        path: '/Users/me/biu/.worktrees/feat-merge',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-merge',
+        branch: 'feat/merge-status',
+        boundAt: 1,
+      },
+    },
+    {
+      id: 'wt-s2',
+      title: 'Second agent carries live status',
+      eventCount: 2,
+      updatedAt: 300,
+      project: {
+        name: 'feat-merge',
+        path: '/Users/me/biu/.worktrees/feat-merge',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'feat-merge',
+        branch: 'feat/merge-status',
+        worktreeStatus: 'unmerged',
+        targetBranch: 'origin/main',
+        aheadCount: 3,
+        boundAt: 2,
+      },
+    },
+    {
+      id: 'wt-merged',
+      title: 'Merged worktree agent',
+      eventCount: 1,
+      updatedAt: 150,
+      project: {
+        name: 'fix-done',
+        path: '/Users/me/biu/.worktrees/fix-done',
+        repoRoot: '/Users/me/biu',
+        isWorktree: true,
+        worktreeName: 'fix-done',
+        branch: 'fix/done',
+        worktreeStatus: 'merged',
+        targetBranch: 'origin/main',
+        boundAt: 3,
+      },
+    },
+  ]
+
+  const groups = groupSessionsByProject(baseSessions)
+  assert.equal(groups.length, 1)
+  const wts = groups[0]!.worktrees!
+  assert.equal(wts.length, 2)
+
+  const unmergedWt = wts.find((w) => w.branch === 'feat/merge-status')!
+  assert.equal(unmergedWt.repoRoot, '/Users/me/biu')
+  assert.equal(unmergedWt.worktreeStatus, 'unmerged')
+  assert.equal(unmergedWt.targetBranch, 'origin/main')
+  assert.equal(unmergedWt.aheadCount, 3)
+
+  const mergedWt = wts.find((w) => w.branch === 'fix/done')!
+  assert.equal(mergedWt.worktreeStatus, 'merged')
+  assert.equal(mergedWt.targetBranch, 'origin/main')
+  assert.equal(mergedWt.aheadCount, undefined)
+
+  // sessionsEqual detects changes to worktreeStatus / targetBranch / aheadCount
+  const changed = baseSessions.map((item) =>
+    item.id === 'wt-s2'
+      ? { ...item, project: { ...item.project!, worktreeStatus: 'merged' as const, aheadCount: undefined } }
+      : item,
+  )
+  assert.equal(sessionsEqual(baseSessions, changed), false)
+})

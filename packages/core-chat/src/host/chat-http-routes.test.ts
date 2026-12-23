@@ -1699,3 +1699,132 @@ test('POST /api/agents/:id/review persists per-account monotonic cursors and GET
     await ctx.fiber.dispose()
   }
 })
+
+test('worktree HTTP routes list candidates, persist biuBase, refresh status, and reject unbound paths', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const git = (cwd: string, args: string[]) =>
+    execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 't@test.local',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 't@test.local',
+      },
+    }).trim()
+
+  const dir = await mkdtemp(join(tmpdir(), 'biu-route-wt-status-'))
+  const mainRepo = join(dir, 'repo')
+  const wtDir = join(mainRepo, '.worktrees', 'feat-status')
+  await mkdir(mainRepo, { recursive: true })
+  git(mainRepo, ['init', '-b', 'main'])
+  await writeFile(join(mainRepo, 'a.txt'), 'init\n', 'utf8')
+  git(mainRepo, ['add', '.'])
+  git(mainRepo, ['commit', '-m', 'init'])
+  git(mainRepo, ['branch', 'release/v1', 'main'])
+  git(mainRepo, ['worktree', 'add', '-b', 'feat/status', wtDir, 'main'])
+  await writeFile(join(wtDir, 'b.txt'), 'feature\n', 'utf8')
+  git(wtDir, ['add', '.'])
+  git(wtDir, ['commit', '-m', 'feat: change'])
+  // Merge into release/v1 only
+  git(mainRepo, ['checkout', 'release/v1'])
+  git(mainRepo, ['merge', '--no-ff', 'feat/status', '-m', 'merge into release'])
+  git(mainRepo, ['checkout', 'main'])
+
+  const realWt = await realpath(wtDir)
+  const routes = new Map<string, RouteHandler>()
+  const fakeCtx = {
+    http: {
+      route: (method: string, path: string, handler: RouteHandler) => {
+        routes.set(`${method} ${path}`, handler)
+      },
+    },
+    get: () => undefined,
+    sessions: {
+      ensureDefaultSession: async () => 's-wt',
+      listSummaries: async () => [
+        {
+          id: 's-wt',
+          version: 1,
+          eventCount: 1,
+          title: 'WT Agent',
+          updatedAt: 50,
+          project: { name: 'feat-status', path: realWt, boundAt: 1 },
+        },
+      ],
+    },
+  }
+
+  registerChatHttpRoutes(fakeCtx as never, {
+    activateAccount: async () => undefined,
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as never)
+
+  const callRoute = async (
+    method: string,
+    path: string,
+    opts: { query?: Record<string, string>; body?: unknown } = {},
+  ) => {
+    let status = 0
+    let body: Record<string, unknown> = {}
+    await routes.get(`${method} ${path}`)!({
+      params: {},
+      query: new URLSearchParams(opts.query ?? {}),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => opts.body ?? {},
+      bytes: async () => Buffer.alloc(0),
+      send: (s, b) => {
+        status = s
+        body = (b ?? {}) as Record<string, unknown>
+      },
+    })
+    return { status, body }
+  }
+
+  try {
+    // 1. GET /api/agents reports live unmerged status vs `main`
+    const listed = await callRoute('GET', '/api/agents')
+    assert.equal(listed.status, 200)
+    const wtSession = ((listed.body.sessions as Array<{ id: string; project?: Record<string, unknown> }>) ?? [])[0]
+    assert.equal(wtSession?.project?.worktreeStatus, 'unmerged')
+    assert.equal(wtSession?.project?.targetBranch, 'main')
+    assert.equal(wtSession?.project?.aheadCount, 1)
+
+    // 2. GET /api/worktrees/branches lists candidates
+    const branchRes = await callRoute('GET', '/api/worktrees/branches', {
+      query: { worktreePath: realWt },
+    })
+    assert.equal(branchRes.status, 200)
+    assert.equal(branchRes.body.currentTarget, 'main')
+    assert.ok((branchRes.body.branches as string[]).includes('release/v1'))
+
+    // 3. POST /api/worktrees/base switches target to `release/v1` -> `merged`
+    const setBase = await callRoute('POST', '/api/worktrees/base', {
+      body: { worktreePath: realWt, targetBranch: 'release/v1' },
+    })
+    assert.equal(setBase.status, 200)
+    assert.equal(setBase.body.targetBranch, 'release/v1')
+    assert.equal(setBase.body.worktreeStatus, 'merged')
+
+    // 4. Making worktree dirty + POST /api/worktrees/refresh reflects `dirty`
+    await writeFile(join(wtDir, 'wip.txt'), 'uncommitted\n', 'utf8')
+    const refreshed = await callRoute('POST', '/api/worktrees/refresh', {
+      body: { worktreePath: realWt },
+    })
+    assert.equal(refreshed.status, 200)
+    assert.equal(refreshed.body.worktreeStatus, 'dirty')
+    assert.equal(refreshed.body.targetBranch, 'release/v1')
+
+    // 5. Unbound host path is rejected with 403
+    const forbidden = await callRoute('POST', '/api/worktrees/refresh', {
+      body: { worktreePath: dir },
+    })
+    assert.equal(forbidden.status, 403)
+  } finally {
+    sessions.clearGitWorktreeCache()
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}, 60_000)

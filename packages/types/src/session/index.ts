@@ -153,6 +153,9 @@ export function mergeContentEditFiles<T extends { path: string; kind?: string }>
   return [...map.values()]
 }
 
+/** Linked git worktree delivery / merge status relative to its target branch. */
+export type GitWorktreeStatus = 'dirty' | 'unmerged' | 'merged' | 'clean' | 'removed'
+
 /** 对齐 dsh workspace：Session 绑定 host 本机绝对路径，Agent 工具直接以此为 cwd。 */
 export interface SessionProject {
   name: string
@@ -168,6 +171,12 @@ export interface SessionProject {
   branch?: string
   /** 可选显式赛马组标识（优先于 `race/<topic>/<variant>` 分支前缀解析）。 */
   raceId?: string
+  /** linked worktree 相对目标分支的交付/合入状态。 */
+  worktreeStatus?: GitWorktreeStatus
+  /** 用于计算 `worktreeStatus` 的目标/基准分支（如 `origin/main` / `main`）。 */
+  targetBranch?: string
+  /** 当前分支领先 `targetBranch` 的提交数（`unmerged` 时提供）。 */
+  aheadCount?: number
 }
 
 /** Per-chat Grok shape+color(+eye) role — assigned once at create and persisted. */

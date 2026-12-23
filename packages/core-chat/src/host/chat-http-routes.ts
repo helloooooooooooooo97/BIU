@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-runtime/cloud-folders'
@@ -20,7 +22,10 @@ import {
   enrichSessionProject,
   estimateTokens,
   liftToolImages,
+  listGitWorktreeTargetCandidates,
+  refreshGitWorktreeStatus,
   resolveGitWorktreeInfoBatch,
+  setGitWorktreeTargetBranch,
 } from '@biu/host-sessions'
 import {
   AgentGuardError,
@@ -1902,6 +1907,126 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       agentId: id,
       inbox: ctx.agents.listInbox(id),
     })
+  })
+
+  async function normalizeLocalPath(target: string): Promise<string> {
+    const abs = resolve(target)
+    try {
+      return await realpath(abs)
+    } catch {
+      return abs
+    }
+  }
+
+  async function assertBoundWorktreePath(
+    rawWorktreePath: string,
+    route: { send(status: number, body: unknown): void },
+  ): Promise<string | null> {
+    if (!getRuntimePolicy().allowHostPathBinding) {
+      route.send(403, { error: 'host path binding disabled' })
+      return null
+    }
+    const trimmed = String(rawWorktreePath ?? '').trim()
+    if (!trimmed || !isAbsolute(trimmed)) {
+      route.send(400, { error: 'worktreePath must be an absolute path' })
+      return null
+    }
+    const targetAbs = resolve(trimmed)
+    const targetReal = await normalizeLocalPath(trimmed)
+    const items = await liveSessionItemsAsync(ctx, await ctx.sessions.listSummaries())
+    for (const item of items) {
+      const p = item.project?.path?.trim()
+      if (!p || !isAbsolute(p)) continue
+      const pAbs = resolve(p)
+      if (pAbs === targetAbs) return trimmed
+      const pReal = await normalizeLocalPath(p)
+      if (pReal === targetReal) return trimmed
+    }
+    route.send(403, { error: 'worktree path is not bound to any visible session' })
+    return null
+  }
+
+  ctx.http.route('GET', '/api/worktrees/branches', async (route) => {
+    const rawPath = route.query.get('worktreePath') ?? ''
+    const validatedPath = await assertBoundWorktreePath(rawPath, route)
+    if (!validatedPath) return
+    const repoRoot = route.query.get('repoRoot')?.trim() || undefined
+    const branch = route.query.get('branch')?.trim() || undefined
+    try {
+      const result = await listGitWorktreeTargetCandidates({
+        worktreePath: validatedPath,
+        ...(repoRoot && isAbsolute(repoRoot) ? { repoRoot } : {}),
+        ...(branch ? { branch } : {}),
+      })
+      route.send(200, { ok: true, ...result })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/worktrees/base', async (route) => {
+    const payload = ((await route.json().catch(() => null)) ?? null) as {
+      worktreePath?: unknown
+      repoRoot?: unknown
+      branch?: unknown
+      targetBranch?: unknown
+    } | null
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const rawPath = typeof payload.worktreePath === 'string' ? payload.worktreePath : ''
+    const validatedPath = await assertBoundWorktreePath(rawPath, route)
+    if (!validatedPath) return
+    const repoRoot = typeof payload.repoRoot === 'string' && isAbsolute(payload.repoRoot.trim())
+      ? payload.repoRoot.trim()
+      : undefined
+    const branch = typeof payload.branch === 'string' && payload.branch.trim()
+      ? payload.branch.trim()
+      : undefined
+    if (payload.targetBranch !== null && typeof payload.targetBranch !== 'string') {
+      return route.send(400, { error: 'targetBranch must be a string or null' })
+    }
+    try {
+      const snapshot = await setGitWorktreeTargetBranch({
+        worktreePath: validatedPath,
+        ...(repoRoot ? { repoRoot } : {}),
+        ...(branch ? { branch } : {}),
+        targetBranch: payload.targetBranch,
+      })
+      route.send(200, { ok: true, ...snapshot })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/worktrees/refresh', async (route) => {
+    const payload = ((await route.json().catch(() => null)) ?? null) as {
+      worktreePath?: unknown
+      repoRoot?: unknown
+      branch?: unknown
+    } | null
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return route.send(400, { error: 'expected JSON object' })
+    }
+    const rawPath = typeof payload.worktreePath === 'string' ? payload.worktreePath : ''
+    const validatedPath = await assertBoundWorktreePath(rawPath, route)
+    if (!validatedPath) return
+    const repoRoot = typeof payload.repoRoot === 'string' && isAbsolute(payload.repoRoot.trim())
+      ? payload.repoRoot.trim()
+      : undefined
+    const branch = typeof payload.branch === 'string' && payload.branch.trim()
+      ? payload.branch.trim()
+      : undefined
+    try {
+      const snapshot = await refreshGitWorktreeStatus({
+        worktreePath: validatedPath,
+        ...(repoRoot ? { repoRoot } : {}),
+        ...(branch ? { branch } : {}),
+      })
+      route.send(200, { ok: true, ...snapshot })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
   })
 
   ctx.http.route('POST', '/api/chat', async (route) => {
