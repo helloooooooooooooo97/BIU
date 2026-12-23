@@ -133,7 +133,7 @@ export function RunHistory({
                   ) : null}
                 </div>
                 <div className="fsdb-auto-row">
-                  <span style={{ fontSize: 11, color: 'var(--fg-muted, #6b7280)' }}>{run.durationMs}ms</span>
+                  <span style={{ fontSize: 11, color: 'var(--biu-color-text-muted)' }}>{run.durationMs}ms</span>
                   {canReplay ? (
                     <button
                       type="button"
@@ -200,7 +200,7 @@ export function RunHistory({
                         {typeof step.output?.httpStatus === 'number' ? (
                           <div className="fsdb-auto-mono">HTTP {step.output.httpStatus}</div>
                         ) : null}
-                        {step.errorMessage ? <div style={{ color: '#dc2626' }}>{step.errorMessage}</div> : null}
+                        {step.errorMessage ? <div style={{ color: 'var(--biu-color-danger)' }}>{step.errorMessage}</div> : null}
                         {Object.keys(step.output ?? {}).length > 0 ? (
                           <pre className="fsdb-auto-pre">{JSON.stringify(step.output, null, 2)}</pre>
                         ) : null}
