@@ -203,6 +203,18 @@ export async function loadUiCommentsForRoute(
   return parsed
 }
 
+function unwrapCreatedRecord(data: unknown): Record<string, unknown> | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const payload = data as { items?: unknown[]; records?: unknown[] }
+  const first = payload.items?.[0] ?? payload.records?.[0]
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return null
+  const entry = first as Record<string, unknown>
+  if (entry.value && typeof entry.value === 'object' && !Array.isArray(entry.value)) {
+    return entry.value as Record<string, unknown>
+  }
+  return entry
+}
+
 export async function createUiComment(input: {
   title?: string
   body: string
@@ -231,8 +243,7 @@ export async function createUiComment(input: {
   })
   if (!res.ok) return null
   emitFsdbChange({ scope: 'records', path: '/comments' })
-  const data = res.data as { items?: DbRecord[]; records?: DbRecord[] }
-  const first = data?.items?.[0] ?? data?.records?.[0]
+  const first = unwrapCreatedRecord(res.data)
   const created = first ? uiCommentFromRecord(first) : null
   if (created && created.targetPath === state.routePath) {
     setState((prev) => ({
@@ -273,8 +284,7 @@ export async function replyUiComment(parent: UiCommentRecord, rawBody: string): 
   })
   if (!res.ok) return null
   emitFsdbChange({ scope: 'records', path: '/comments' })
-  const data = res.data as { items?: DbRecord[]; records?: DbRecord[] }
-  const first = data?.items?.[0] ?? data?.records?.[0]
+  const first = unwrapCreatedRecord(res.data)
   const created = first ? uiCommentFromRecord(first) : null
   if (created) {
     setState((prev) => ({

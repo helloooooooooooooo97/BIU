@@ -326,6 +326,23 @@
   display: block;
 }
 
+.ui-ann-shot-preview-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.ui-ann-shot-thumb.ui-ann-shot-preview-btn {
+  width: 68px;
+  height: 48px;
+  border: 1px solid var(--biu-color-border);
+  background: var(--biu-color-bg-subtle);
+}
+
 .ui-ann-shot-remove {
   position: absolute;
   top: 2px;

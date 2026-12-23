@@ -231,10 +231,13 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
           updatedAt: 2000,
         }
         storedComments.push(created)
-        return new Response(JSON.stringify({ items: [created] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
+        return new Response(
+          JSON.stringify({ items: [{ kind: 'record', path: `/comments/${created.id}`, value: created }] }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )
       }
       if (url.includes('/api/db/update')) {
         return new Response(JSON.stringify({ ok: true }), {
@@ -325,6 +328,20 @@ describe('Global UI annotator sidebar entry, zero-interference mode, and /commen
     assert.equal(createdAnchor.route, '/agents/s-1?tab=chat')
     assert.equal(createdAnchor.selector, '[data-testid="target-widget"]')
     assert.equal(createdAnchor.screenshotUrl, '/api/db/file/hash-shot-123.png')
+
+    // Draft popover closes cleanly without error and the new pin opens with clickable zoomable screenshot
+    assert.equal(view.queryByTestId('ui-annotator-draft-popover'), null)
+    const pinPopover = view.getByTestId('ui-annotator-pin-popover')
+    assert.ok(pinPopover)
+    const shotBtn = view.getByTestId('ui-annotator-pin-shots').querySelector('button')
+    assert.ok(shotBtn, 'expected pin screenshot to be clickable for zoom')
+    fireEvent.click(shotBtn)
+    assert.ok(document.body.querySelector('[data-testid="ui-annotator-lightbox"][role="dialog"]'))
+    // Esc closes only the lightbox without closing the pin popover or exiting annotator mode
+    fireEvent.keyDown(window, { key: 'Escape' })
+    assert.equal(document.body.querySelector('[data-testid="ui-annotator-lightbox"][role="dialog"]'), null)
+    assert.ok(view.getByTestId('ui-annotator-pin-popover'))
+    assert.ok(view.getByTestId('ui-annotator-status-bar'))
 
     // 4. Exit annotator mode -> pins & status bar disappear immediately
     await act(async () => {

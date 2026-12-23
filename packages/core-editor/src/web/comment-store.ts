@@ -185,8 +185,13 @@ async function apiCreateComment(input: {
   })
   if (!res.ok) return null
   emitFsdbChange({ scope: 'records', path: '/comments' })
-  const data = res.data as { items?: DbRecord[]; ids?: string[]; records?: DbRecord[] }
-  const first = data?.items?.[0] ?? data?.records?.[0]
+  const data = res.data as { items?: unknown[]; ids?: string[]; records?: unknown[] }
+  const raw = data?.items?.[0] ?? data?.records?.[0]
+  const entry = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  const first =
+    entry && entry.value && typeof entry.value === 'object' && !Array.isArray(entry.value)
+      ? (entry.value as Record<string, unknown>)
+      : entry
   return first ? commentItemFromRecord(first) : null
 }
 

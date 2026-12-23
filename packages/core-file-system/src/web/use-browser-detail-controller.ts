@@ -642,10 +642,22 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     setDraft((prev) => (prev[bodyKey] === formatted ? prev : { ...prev, [bodyKey]: formatted }))
   }, [bodyKey, detailBody, detailId, schema, setDraft])
 
+  const hasContentField = dataPath === DATA_COLLECTION_PATH || !schema || Boolean(schema.contentField)
+
   useEffect(() => {
     if (!detailId) {
       bumpContentGen()
       setDetailBody(null)
+      setDetailDoc(null)
+      setDetailYjsSnapshot?.(null)
+      setDetailConflict(null)
+      setDetailBodyStatus('ready')
+      setDetailBodyError('')
+      return
+    }
+    if (!hasContentField) {
+      bumpContentGen()
+      setDetailBody(bodyKey ? (detailRowRef.current?.[bodyKey] ?? null) : null)
       setDetailDoc(null)
       setDetailYjsSnapshot?.(null)
       setDetailConflict(null)
@@ -698,6 +710,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
       cancelled = true
     }
   }, [
+    bodyKey,
     bumpContentGen,
     collectionPath,
     contentBaseDocs,
@@ -707,6 +720,7 @@ export function useBrowserDetailController(opts: UseBrowserDetailControllerOptio
     dataPath,
     detailId,
     detailRowRef,
+    hasContentField,
     pullDetailBody,
     setDetailBody,
     setDetailBodyError,
