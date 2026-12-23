@@ -8,6 +8,7 @@ import {
   type HostAgentStateSnapshot,
 } from '@biu/web-client/agent-status'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
+import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import * as sessionView from './index.ts'
 import { SessionViewService, resetSessionsListGet, type SessionListItem } from './index.ts'
 
@@ -2956,4 +2957,75 @@ test('PERF-06: background session events skip GET /api/agents polling, active ag
     else localStorage.setItem('biu.account.token', prevToken)
   }
   assert.deepEqual(subEvents, ['+s-active', '-s-active'])
+})
+
+test('SessionViewService automatically re-fetches sessions when workspace endpoint scope changes mid-boot', async () => {
+  const prevFetch = globalThis.fetch
+  const prevToken = typeof localStorage !== 'undefined' ? localStorage.getItem('biu.account.token') : null
+  if (typeof localStorage !== 'undefined') localStorage.setItem('biu.account.token', 'tok-boot-sync')
+  const firstFetchDeferred: { resolve?: (res: Response) => void } = {}
+  let agentsCalls = 0
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/api/agents') {
+      agentsCalls += 1
+      if (agentsCalls === 1) {
+        return new Promise<Response>((resolve) => {
+          firstFetchDeferred.resolve = resolve
+        })
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            sessions: [{ id: 's-after-sync', title: 'Synced Agent', eventCount: 1, updatedAt: 5000 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ approvalMode: 'confirm', approvals: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+  }) as typeof fetch
+
+  const ctx = new Context()
+  let fiber: { dispose: () => Promise<void> } | null = null
+  try {
+    resetWorkspaceEndpoint()
+    fiber = await ctx.plugin(sessionView)
+    const view = ctx.sessionView as SessionViewService
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(agentsCalls, 1)
+
+    setWorkspaceEndpoint({ mode: 'local', origin: '', workspaceId: 'ws-boot-resolved' })
+
+    firstFetchDeferred.resolve?.(
+      new Response(
+        JSON.stringify({
+          sessions: [{ id: 's-stale', title: 'Stale', eventCount: 1, updatedAt: 1000 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    for (let i = 0; i < 40; i += 1) {
+      if (view.get().sessions.some((item) => item.id === 's-after-sync')) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.deepEqual(
+      view.get().sessions.map((item) => item.id),
+      ['s-after-sync'],
+    )
+  } finally {
+    await fiber?.dispose()
+    resetWorkspaceEndpoint()
+    if (typeof localStorage !== 'undefined') {
+      if (prevToken === null) localStorage.removeItem('biu.account.token')
+      else localStorage.setItem('biu.account.token', prevToken)
+    }
+    globalThis.fetch = prevFetch
+  }
 })

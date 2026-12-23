@@ -420,6 +420,11 @@ export class PipelineLoopStore {
     return hit ? structuredClone(hit) : null
   }
 
+  isHydrated(override?: PipelineLoopScopeOverride): boolean {
+    const ws = this.resolveWorkspaceId(override)
+    return this.hydratedWorkspaces.has(ws)
+  }
+
   async hydrateAsync(override?: PipelineLoopScopeOverride): Promise<PipelineLoopRun[]> {
     const ws = this.resolveWorkspaceId(override)
     const rows = await this.readAllFromStorageAsync(ws)

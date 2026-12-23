@@ -18,6 +18,7 @@ import {
 } from '@biu/web-client/agent-status'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { getWorkspaceEndpoint, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { Service, type Context } from 'cordis'
 import type { HostAgentStateSnapshot, SessionInspectorBind } from '@biu/types/session'
 import { ensureSessionViewLocales } from '../locales/index.ts'
@@ -260,6 +261,24 @@ export class SessionViewService extends Service {
       }
     })
     this.ctx.effect(() => unregisterCache)
+
+    // If `syncWorkspaceEndpoint()` resolves a different workspace scope during cold boot / hard
+    // refresh, `setWorkspaceEndpoint()` invokes `resetWorkspaceClientCaches()` which bumps
+    // `workspaceGen` and discards the in-flight boot `refreshSessions()`. Re-trigger `start()` so
+    // the sidebar Agents list never stays stranded empty until an unrelated WS event arrives.
+    const endpointScopeOf = (ep: ReturnType<typeof getWorkspaceEndpoint>) =>
+      `${ep.mode}|${ep.origin}|${ep.workspaceId}`
+    let lastEndpointScope = endpointScopeOf(getWorkspaceEndpoint())
+    const offEndpoint = subscribeWorkspaceEndpoint((ep) => {
+      if (this.disposed) return
+      const nextScope = endpointScopeOf(ep)
+      if (nextScope === lastEndpointScope) return
+      lastEndpointScope = nextScope
+      if (typeof window === 'undefined' || hasAccountToken()) {
+        start()
+      }
+    })
+    this.ctx.effect(() => offEndpoint)
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       const onVisibilityChange = () => {

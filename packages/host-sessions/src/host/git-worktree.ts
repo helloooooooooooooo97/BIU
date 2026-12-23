@@ -51,6 +51,11 @@ export interface ResolveGitWorktreeOptions {
   staleTtlMs?: number
   mode?: GitWorktreeProbeMode
   nonBlocking?: boolean
+  /**
+   * Invoked asynchronously when a background worktree delivery probe (cold non-blocking or SWR)
+   * completes with updated delivery metadata after `resolveGitWorktreeInfo` already returned.
+   */
+  onBackgroundUpdated?: () => void
 }
 
 export interface GitWorktreeCacheStats {
@@ -297,13 +302,16 @@ function runGit(
   if (subcmd === 'for-each-ref') forEachRefCount += 1
   else if (subcmd === 'cherry') cherryCount += 1
   else if (subcmd === 'commit-tree') commitTreeCount += 1
+  const effectiveEnv: NodeJS.ProcessEnv = env
+    ? { GIT_OPTIONAL_LOCKS: '0', ...env }
+    : { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
   return new Promise((resolvePromise) => {
     execFile(
       'git',
       args as string[],
       {
         cwd,
-        env: env ?? process.env,
+        env: effectiveEnv,
         timeout: GIT_CMD_TIMEOUT_MS,
         maxBuffer: GIT_CMD_MAX_BUFFER,
       },
@@ -1119,6 +1127,24 @@ export async function resolveGitWorktreeInfo(
   const nonBlocking = Boolean(opts?.nonBlocking) && swrEnabled && !opts?.bypassCache
   const now = Date.now()
 
+  const onBg = opts?.onBackgroundUpdated
+  const notifyOnCompletion = (job: Promise<GitWorktreeInfo | null>, baseline: GitWorktreeInfo | null) => {
+    if (!onBg) return
+    void job.then(
+      (next) => {
+        if (
+          baseline?.worktreeStatus !== next?.worktreeStatus ||
+          baseline?.targetBranch !== next?.targetBranch ||
+          baseline?.aheadCount !== next?.aheadCount ||
+          baseline?.branch !== next?.branch
+        ) {
+          onBg()
+        }
+      },
+      () => undefined,
+    )
+  }
+
   let staleCandidate: GitWorktreeInfo | null = null
 
   if (!opts?.bypassCache) {
@@ -1129,7 +1155,8 @@ export async function resolveGitWorktreeInfo(
       }
       if (swrEnabled && cached.staleUntil > now && !cached.missing && cached.value !== null && cacheSatisfiesMode(cached, mode)) {
         if (!inflight.has(key)) {
-          void startWorktreeProbe(key, ttlMs, staleTtlMs, cached.value, mode)
+          const job = startWorktreeProbe(key, ttlMs, staleTtlMs, cached.value, mode)
+          notifyOnCompletion(job, cached.value)
         }
         return { ...cached.value }
       }
@@ -1153,7 +1180,8 @@ export async function resolveGitWorktreeInfo(
         }
         if (swrEnabled && realCached.staleUntil > now && !realCached.missing && realCached.value !== null && cacheSatisfiesMode(realCached, mode)) {
           if (!inflight.has(key) && !inflight.has(realKey)) {
-            void startWorktreeProbe(key, ttlMs, staleTtlMs, realCached.value, mode)
+            const job = startWorktreeProbe(key, ttlMs, staleTtlMs, realCached.value, mode)
+            notifyOnCompletion(job, realCached.value)
           }
           return { ...realCached.value }
         }
@@ -1163,8 +1191,12 @@ export async function resolveGitWorktreeInfo(
     const pending = inflight.get(key) ?? (realKey !== key ? inflight.get(realKey) : undefined)
     if (pending) {
       if (nonBlocking) {
-        if (staleCandidate) return { ...staleCandidate }
+        if (staleCandidate) {
+          notifyOnCompletion(pending, staleCandidate)
+          return { ...staleCandidate }
+        }
         const fsProbe = await probeGitWorktreeFs(key)
+        notifyOnCompletion(pending, fsProbe.info)
         return fsProbe.info ? { ...fsProbe.info } : null
       }
       const hit = await pending
@@ -1183,7 +1215,8 @@ export async function resolveGitWorktreeInfo(
         return fsProbe.info ? { ...fsProbe.info } : null
       }
       if (!inflight.has(key) && (fsProbe.resolvedPath === key || !inflight.has(fsProbe.resolvedPath))) {
-        void startWorktreeProbe(key, ttlMs, staleTtlMs, staleCandidate, mode, false, fsProbe)
+        const job = startWorktreeProbe(key, ttlMs, staleTtlMs, staleCandidate, mode, false, fsProbe)
+        notifyOnCompletion(job, fsProbe.info)
       }
       return { ...fsProbe.info }
     }

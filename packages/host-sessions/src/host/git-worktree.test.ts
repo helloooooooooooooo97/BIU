@@ -589,7 +589,13 @@ test('PERF-03: nonBlocking cold miss returns pure-fs info with 0 git forks and p
   git(mainRepo, ['worktree', 'add', '-b', 'feat/nb', wt, 'main'])
 
   clearGitWorktreeCache()
-  const coldMap = await resolveGitWorktreeInfoBatch([wt], { nonBlocking: true })
+  let bgNotified = 0
+  const coldMap = await resolveGitWorktreeInfoBatch([wt], {
+    nonBlocking: true,
+    onBackgroundUpdated: () => {
+      bgNotified += 1
+    },
+  })
   const coldInfo = coldMap.get(wt)
   assert.equal(coldInfo?.isWorktree, true)
   assert.equal(coldInfo?.branch, 'feat/nb')
@@ -602,13 +608,14 @@ test('PERF-03: nonBlocking cold miss returns pure-fs info with 0 git forks and p
   for (let i = 0; i < 40; i += 1) {
     await new Promise((r) => setTimeout(r, 50))
     const hit = (await resolveGitWorktreeInfoBatch([wt], { nonBlocking: true })).get(wt)
-    if (hit?.worktreeStatus === 'clean') {
+    if (hit?.worktreeStatus === 'clean' && bgNotified > 0) {
       warmed = hit
       break
     }
   }
   assert.equal(warmed?.worktreeStatus, 'clean')
   assert.equal(warmed?.targetBranch, 'main')
+  assert.ok(bgNotified >= 1, 'expected background probe completion to invoke onBackgroundUpdated')
 
   // Rollback switch BIU_GIT_WORKTREE_SWR=0 forces blocking probe even when nonBlocking: true
   const prevSwr = process.env.BIU_GIT_WORKTREE_SWR
