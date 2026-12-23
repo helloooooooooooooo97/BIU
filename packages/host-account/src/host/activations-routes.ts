@@ -149,8 +149,13 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   }
 
   const broadcastCollection = (collection: string) => {
+    const db = getDatabasePort(ctx)
+    if (typeof db?.bump === 'function') {
+      db.bump(collection)
+      return
+    }
     const http = getHttpPort(ctx)
-    http?.broadcast?.('database', { ts: Date.now(), collection })
+    http?.broadcast?.('database', { scope: 'records', path: collection, ts: Date.now(), collection })
   }
 
   // 1. 单个资源启用范围详情（供 /plugins、/mcp、/skills 表格的启用范围浮窗使用）
@@ -363,6 +368,18 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
 
       if (scopeKind === 'account') {
         const wantsEnabled = body.enabled !== false
+        if (kind === 'mcp' && resourceId === 'echo') {
+          route.send(403, { error: '内置 MCP 服务器不可修改启用状态', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
+          return
+        }
+        if (kind === 'skill') {
+          const skills = getSkillsPort(ctx)
+          const list = skills?.listAsync ? await skills.listAsync() : (skills?.list?.() ?? [])
+          if (list.find((s) => s.id === resourceId)?.builtin) {
+            route.send(403, { error: '内置只读技能不可修改启用状态', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
+            return
+          }
+        }
         if (kind === 'plugin') {
           await account.store.setPluginLoadAsync(actor.accountId, actor.workspaceId, resourceId, wantsEnabled)
         } else {

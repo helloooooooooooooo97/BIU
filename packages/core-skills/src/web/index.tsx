@@ -45,12 +45,15 @@ export function SkillActivationCell({ value, record }: FsCellProps) {
       kind="skill"
       resourceId={String(record?.id ?? '')}
       summary={String(value ?? '')}
+      builtin={record?.builtin === true || record?.builtin === 'true'}
     />
   )
 }
 
 export function SkillActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
   if (action.id === 'enable' || action.id === 'disable') {
+    const isBuiltin = record?.builtin === true || record?.builtin === 'true'
+    if (isBuiltin) return null
     return (
       <span className="fsdb-action-split">
         {renderDefault?.()}
@@ -58,6 +61,7 @@ export function SkillActivationAction({ action, record, busy, renderDefault }: F
           kind="skill"
           resourceId={String(record?.id ?? '')}
           summary={String(record?.activationScope ?? '')}
+          builtin={false}
           disabled={busy}
           variant="shield"
           tone={actionTone(action.id, action.tone)}

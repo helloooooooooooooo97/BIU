@@ -6,8 +6,10 @@ import {
   AGENTS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
+  MCP_COLLECTION_PATH,
   NOTICES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   normalizeCollectionPath,
@@ -210,12 +212,15 @@ export class DatabaseQueryEngine {
         sorts,
         overlay,
       )
-    // /views、/channels、/notices、/agents 均在各自实时存储或内存态内变动，不走 visibleCache 避免脏读
+    // /views、/channels、/notices、/agents、/mcp、/skills、/plugins 均在各自实时存储、内存态或启用规则内变动，不走 visibleCache 避免脏读
     if (
       spec.path === VIEWS_COLLECTION_PATH ||
       spec.path === CHANNELS_COLLECTION_PATH ||
       spec.path === NOTICES_COLLECTION_PATH ||
-      spec.path === AGENTS_COLLECTION_PATH
+      spec.path === AGENTS_COLLECTION_PATH ||
+      spec.path === MCP_COLLECTION_PATH ||
+      spec.path === SKILLS_COLLECTION_PATH ||
+      spec.path === PLUGINS_COLLECTION_PATH
     ) {
       return runNow()
     }

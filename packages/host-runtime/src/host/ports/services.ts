@@ -82,8 +82,8 @@ export interface McpPort {
 }
 
 export interface SkillsPort {
-  list?(): Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>
-  listAsync?(): Promise<Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>>
+  list?(): Array<{ id: string; name: string; description: string; source: string; enabled: boolean; builtin?: boolean }>
+  listAsync?(): Promise<Array<{ id: string; name: string; description: string; source: string; enabled: boolean; builtin?: boolean }>>
 }
 
 export interface HttpBroadcastPort {

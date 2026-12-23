@@ -239,7 +239,8 @@ export function schemaFingerprint(schema?: CollectionSchema) {
   }
   for (const action of schema.actions ?? []) {
     const places = (action.placement ?? []).join(',')
-    out += `\0a:${action.id}:${places}:${action.for ?? ''}`
+    const when = action.when ? JSON.stringify(action.when) : ''
+    out += `\0a:${action.id}:${places}:${action.for ?? ''}:${when}`
   }
   return out
 }

@@ -582,4 +582,96 @@ describe('RecordActions activation popover & unified share action', () => {
     assert.ok(screen.getByRole('button', { name: '移除副本 代码工厂' }))
     assert.equal(screen.queryByTestId('fsdb-row-share-code-factory'), null)
   })
+
+  it('matches action.when strictly for MCP and Skills records (enabled/disabled/builtin)', () => {
+    const mcpSchema: CollectionSchema = {
+      labelField: 'title',
+      fields: {
+        ...baseFields,
+        enabled: { type: 'boolean', label: '已启用' },
+        builtin: { type: 'boolean', label: '内置' },
+        status: { type: 'select', label: '状态', enum: ['idle', 'connecting', 'ready', 'error'] },
+      },
+      actions: [
+        { id: 'enable', label: '启用', when: { builtin: false, enabled: false } },
+        { id: 'disable', label: '停用', when: { builtin: false, enabled: true } },
+        { id: 'uninstall', label: '删除', tone: 'danger', when: { builtin: false } },
+      ],
+    }
+
+    const onRun = vi.fn()
+    const { rerender } = render(
+      <RecordActions
+        row={{ id: 'safety-agent-os', title: 'safety-agent-os', enabled: true, builtin: false, status: 'error' }}
+        paintSchema={mcpSchema}
+        chrome={skillChrome}
+        useChrome
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        onRunAction={onRun}
+      />,
+    )
+    assert.equal(screen.queryByRole('button', { name: '启用 safety-agent-os' }), null)
+    fireEvent.click(screen.getByRole('button', { name: '停用 safety-agent-os' }))
+    assert.equal(onRun.mock.calls[0]?.[1]?.id, 'disable')
+
+    rerender(
+      <RecordActions
+        row={{ id: 'safety-agent-os', title: 'safety-agent-os', enabled: false, builtin: false, status: 'idle' }}
+        paintSchema={mcpSchema}
+        chrome={skillChrome}
+        useChrome
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        onRunAction={onRun}
+      />,
+    )
+    assert.equal(screen.queryByRole('button', { name: '停用 safety-agent-os' }), null)
+    fireEvent.click(screen.getByRole('button', { name: '启用 safety-agent-os' }))
+    assert.equal(onRun.mock.calls[1]?.[1]?.id, 'enable')
+
+    rerender(
+      <RecordActions
+        row={{ id: 'echo', title: 'echo', enabled: true, builtin: true, status: 'ready' }}
+        paintSchema={mcpSchema}
+        chrome={skillChrome}
+        useChrome
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        onRunAction={onRun}
+      />,
+    )
+    assert.equal(screen.queryByRole('button', { name: /启用|停用|删除/ }), null)
+
+    const builtinSkillSchema: CollectionSchema = {
+      labelField: 'title',
+      fields: {
+        ...baseFields,
+        enabled: { type: 'boolean', label: '已启用' },
+        builtin: { type: 'boolean', label: '内置' },
+      },
+      actions: [
+        { id: 'enable', label: '启用', when: { enabled: false, builtin: false } },
+        { id: 'disable', label: '停用', when: { enabled: true, builtin: false } },
+        { id: 'delete', label: '删除', tone: 'danger', when: { builtin: false } },
+      ],
+    }
+
+    rerender(
+      <RecordActions
+        row={{ id: 'biu-orchestrate', title: 'BIU 多代理编排指南', enabled: true, builtin: true }}
+        paintSchema={builtinSkillSchema}
+        chrome={skillChrome}
+        useChrome
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        onRunAction={onRun}
+      />,
+    )
+    assert.equal(screen.queryByRole('button', { name: /启用|停用|删除/ }), null)
+  })
 })
