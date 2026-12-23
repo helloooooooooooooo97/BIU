@@ -52,7 +52,11 @@ function createMockSessionView(
     ensureTrajectory: async () => undefined,
   } as unknown as SessionViewService
 
-  return { state, useSessionView, sessionView, loadCalls }
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+
+  return { state, useSessionView, sessionView, loadCalls, emit }
 }
 
 function LocationProbe() {
@@ -288,5 +292,84 @@ describe('pin agent to sidebar navigation below settings', () => {
 
     sessionStorage.setItem('biu.workspaceId', 'ws-one')
     assert.deepEqual([...getNavPinnedAgentIds()], ['a1'])
+  })
+
+  it('keeps nav-pinned agents visible regardless of agent section status/starred/quick filters, and still filters deleted agents', () => {
+    localStorage.setItem(
+      'biu.sidebar.agents.view',
+      JSON.stringify({
+        groupBy: 'none',
+        orderBy: 'updated',
+        status: 'busy',
+        starred: 'starred',
+        showTime: true,
+        showTreeGuides: false,
+      }),
+    )
+
+    const idleUnstarredPinned = makeSession('pinned-idle', '空闲主控代理', { pinned: false })
+    const workingStarred = makeSession('working-1', '运行中代理', { pinned: true })
+    const mock = createMockSessionView(
+      [idleUnstarredPinned, workingStarred],
+      'working-1',
+      { 'pinned-idle': 'idle', 'working-1': 'working' },
+    )
+
+    act(() => {
+      setAgentNavPinned('pinned-idle', true)
+    })
+
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/working-1']}>
+        <ShellSidebarFrame
+          visible
+          onSettings={() => undefined}
+          navPinnedSlot={
+            <ShellNavPinnedAgents
+              routeAgentId="working-1"
+              useSessionView={mock.useSessionView}
+              sessionView={mock.sessionView}
+            />
+          }
+        >
+          <ChatSidebar
+            routeAgentId="working-1"
+            useSessionView={mock.useSessionView}
+            sessionView={mock.sessionView}
+          />
+        </ShellSidebarFrame>
+      </MemoryRouter>,
+    )
+
+    // Pinned idle unstarred agent stays visible below Settings
+    const pinnedNav = view.getByTestId('shell-nav-pinned')
+    assert.deepEqual(
+      [...pinnedNav.querySelectorAll('[data-testid="shell-nav-pinned-item"]')].map((el) =>
+        el.getAttribute('data-biu-id'),
+      ),
+      ['pinned-idle'],
+    )
+
+    // Meanwhile, it IS hidden inside the filtered Agents section
+    const scrollArea = view.container.querySelector('[data-chat-scroll]')!
+    assert.equal(scrollArea.querySelector('[data-biu-id="pinned-idle"]'), null)
+    assert.ok(scrollArea.querySelector('[data-biu-id="working-1"]'))
+
+    // Clicking the working quick-filter pill keeps the idle pinned agent visible in nav
+    fireEvent.click(view.getByTestId('sidebar-working-filter'))
+    assert.deepEqual(
+      [...view.getByTestId('shell-nav-pinned').querySelectorAll('[data-testid="shell-nav-pinned-item"]')].map((el) =>
+        el.getAttribute('data-biu-id'),
+      ),
+      ['pinned-idle'],
+    )
+    assert.equal(scrollArea.querySelector('[data-biu-id="pinned-idle"]'), null)
+
+    // Deleting the pinned agent safely removes it from the nav section without throwing
+    act(() => {
+      mock.state.sessions = [workingStarred]
+      mock.emit()
+    })
+    assert.equal(view.queryByTestId('shell-nav-pinned'), null)
   })
 })
