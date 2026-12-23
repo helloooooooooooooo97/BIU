@@ -30,6 +30,260 @@ ensureSessionViewLocales()
 
 export const UNGROUPED_PROJECT_KEY = '__ungrouped__'
 
+export const MAX_SPAWN_VISUAL_DEPTH = 4
+
+export function spawnGroupKey(agentId: string): string {
+  return `spawn:${agentId}`
+}
+
+export interface SessionSpawnTreeNode {
+  session: SessionListItem
+  /** 0-indexed logical spawn depth within this visible tree (root = 0). */
+  depth: number
+  /** Capped visual indentation depth (0..MAX_SPAWN_VISUAL_DEPTH). */
+  visualDepth: number
+  /** Visible direct spawned children. */
+  children: SessionSpawnTreeNode[]
+  /** Total visible descendants across all nested levels. */
+  descendantCount: number
+  /** Latest activity timestamp across this node and its descendants. */
+  subtreeUpdatedAt: number
+  /** Concise worktree/branch badge when this child runs in a different linked worktree than its parent. */
+  worktreeBadge?: string
+  /** Full tooltip text for worktreeBadge. */
+  worktreeTooltip?: string
+}
+
+export interface FlattenedSpawnTreeRow {
+  node: SessionSpawnTreeNode
+  collapsed: boolean
+}
+
+/**
+ * 解析会话的派生父代理 ID：
+ * 1. 优先读取 `createdByAgent`（`kind === 'agent'`）与 `spawnedBy`；
+ * 2. 兼容直接传入 `PersonValue` 形态的 `createdBy` 对象（`{ kind: 'agent', agentId }`）；
+ * 3. 过滤指向自身的自环引用。
+ */
+export function resolveSpawnParentId(item: SessionListItem): string | undefined {
+  const fromCreatedByAgent =
+    item.createdByAgent?.kind === 'agent' && typeof item.createdByAgent.agentId === 'string'
+      ? item.createdByAgent.agentId.trim()
+      : ''
+  if (fromCreatedByAgent && fromCreatedByAgent !== item.id) return fromCreatedByAgent
+  const fromSpawnedBy = typeof item.spawnedBy === 'string' ? item.spawnedBy.trim() : ''
+  if (fromSpawnedBy && fromSpawnedBy !== item.id) return fromSpawnedBy
+  const rawCreatedBy = item.createdBy as unknown
+  if (
+    rawCreatedBy &&
+    typeof rawCreatedBy === 'object' &&
+    !Array.isArray(rawCreatedBy) &&
+    (rawCreatedBy as { kind?: unknown }).kind === 'agent'
+  ) {
+    const aid = String((rawCreatedBy as { agentId?: unknown }).agentId ?? '').trim()
+    if (aid && aid !== item.id) return aid
+  }
+  return undefined
+}
+
+/**
+ * 计算给定可见会话集合内无环的 `childId -> parentId` 映射：
+ * - 父代理不在可见集合中（已删除 / 不可见 / 被筛选隐藏）时自动忽略，子代理退化为顶层节点；
+ * - 若持久化数据存在环路（自环、双向环、多节点环或套索环），按列表优先级确定性断开环内最靠前节点的出边，
+ *   确保所有节点恰好保留一次且无死循环。
+ */
+function resolveAcyclicSpawnParents(sessions: readonly SessionListItem[]): Map<string, string> {
+  const indexById = new Map<string, number>()
+  for (let i = 0; i < sessions.length; i += 1) {
+    const id = sessions[i]!.id
+    if (!indexById.has(id)) indexById.set(id, i)
+  }
+
+  const parentOf = new Map<string, string>()
+  for (const s of sessions) {
+    const pid = resolveSpawnParentId(s)
+    if (pid && pid !== s.id && indexById.has(pid)) {
+      parentOf.set(s.id, pid)
+    }
+  }
+
+  // 0 = unvisited, 1 = visiting, 2 = visited
+  const state = new Map<string, number>()
+  for (const s of sessions) {
+    if (state.get(s.id) === 2) continue
+    const path: string[] = []
+    const pathPos = new Map<string, number>()
+    let cur: string | undefined = s.id
+    while (cur && state.get(cur) !== 2) {
+      if (state.get(cur) === 1) {
+        const cycleStart = pathPos.get(cur) ?? 0
+        const cycle = path.slice(cycleStart)
+        let rootId = cycle[0]!
+        let bestIdx = indexById.get(rootId) ?? Number.MAX_SAFE_INTEGER
+        for (let i = 1; i < cycle.length; i += 1) {
+          const cid = cycle[i]!
+          const idx = indexById.get(cid) ?? Number.MAX_SAFE_INTEGER
+          if (idx < bestIdx) {
+            bestIdx = idx
+            rootId = cid
+          }
+        }
+        parentOf.delete(rootId)
+        break
+      }
+      state.set(cur, 1)
+      pathPos.set(cur, path.length)
+      path.push(cur)
+      cur = parentOf.get(cur)
+    }
+    for (const id of path) {
+      state.set(id, 2)
+    }
+  }
+
+  return parentOf
+}
+
+/**
+ * 将同作用域内的可见会话构建为按派生归属嵌套的森林：
+ * - 父代理存在时，子代理挂在其下方缩进；
+ * - 父代理缺失或被筛选隐藏时，子代理自动退化为顶层节点；
+ * - 防环路保护、视觉深度上限 (`MAX_SPAWN_VISUAL_DEPTH`)、跨 worktree 分支标注。
+ */
+export function buildSessionSpawnTree(
+  sessions: readonly SessionListItem[],
+  opts?: {
+    sortMode?: 'updated' | 'preserve'
+    maxVisualDepth?: number
+  },
+): SessionSpawnTreeNode[] {
+  if (!sessions.length) return []
+  const maxVisualDepth =
+    typeof opts?.maxVisualDepth === 'number' && Number.isFinite(opts.maxVisualDepth) && opts.maxVisualDepth >= 0
+      ? Math.floor(opts.maxVisualDepth)
+      : MAX_SPAWN_VISUAL_DEPTH
+  const sortMode = opts?.sortMode ?? 'updated'
+
+  const parentOf = resolveAcyclicSpawnParents(sessions)
+  const childrenByParent = new Map<string, SessionListItem[]>()
+  const roots: SessionListItem[] = []
+
+  const seen = new Set<string>()
+  for (const session of sessions) {
+    if (seen.has(session.id)) continue
+    seen.add(session.id)
+    const pid = parentOf.get(session.id)
+    if (pid) {
+      const list = childrenByParent.get(pid) ?? []
+      list.push(session)
+      childrenByParent.set(pid, list)
+    } else {
+      roots.push(session)
+    }
+  }
+
+  const compareNodes = (a: SessionSpawnTreeNode, b: SessionSpawnTreeNode) => {
+    const pin = Number(Boolean(b.session.pinned)) - Number(Boolean(a.session.pinned))
+    if (pin) return pin
+    return b.subtreeUpdatedAt - a.subtreeUpdatedAt || a.session.id.localeCompare(b.session.id)
+  }
+
+  const buildNode = (
+    session: SessionListItem,
+    depth: number,
+    parentMeta: ResolvedSessionWorktreeMeta | null,
+  ): SessionSpawnTreeNode => {
+    const selfMeta = resolveSessionWorktreeMeta(session.project)
+    const rawChildren = childrenByParent.get(session.id) ?? []
+    const children = rawChildren.map((child) => buildNode(child, depth + 1, selfMeta))
+    if (sortMode === 'updated' && children.length > 1) {
+      children.sort(compareNodes)
+    }
+    let descendantCount = 0
+    let subtreeUpdatedAt = sessionActivityAt(session)
+    for (const child of children) {
+      descendantCount += 1 + child.descendantCount
+      if (child.subtreeUpdatedAt > subtreeUpdatedAt) {
+        subtreeUpdatedAt = child.subtreeUpdatedAt
+      }
+    }
+    let worktreeBadge: string | undefined
+    let worktreeTooltip: string | undefined
+    if (depth > 0 && selfMeta?.isWorktree && selfMeta.worktreePath !== parentMeta?.worktreePath) {
+      worktreeBadge = selfMeta.worktreeLabel || selfMeta.worktreeName || folderNameFromPath(selfMeta.worktreePath)
+      worktreeTooltip =
+        selfMeta.branch && selfMeta.worktreeName && selfMeta.branch !== selfMeta.worktreeName
+          ? `${selfMeta.branch} (${selfMeta.worktreeName}) · ${selfMeta.worktreePath}`
+          : `${worktreeBadge} · ${selfMeta.worktreePath}`
+    }
+    return {
+      session,
+      depth,
+      visualDepth: Math.min(maxVisualDepth, depth),
+      children,
+      descendantCount,
+      subtreeUpdatedAt,
+      ...(worktreeBadge ? { worktreeBadge } : {}),
+      ...(worktreeTooltip ? { worktreeTooltip } : {}),
+    }
+  }
+
+  const tree = roots.map((root) => buildNode(root, 0, null))
+  if (sortMode === 'updated' && tree.length > 1) {
+    tree.sort(compareNodes)
+  }
+  return tree
+}
+
+export function flattenSessionSpawnTree(
+  nodes: readonly SessionSpawnTreeNode[],
+  collapsed?: Readonly<Record<string, boolean>>,
+): FlattenedSpawnTreeRow[] {
+  const out: FlattenedSpawnTreeRow[] = []
+  const visit = (list: readonly SessionSpawnTreeNode[]) => {
+    for (const node of list) {
+      const isCollapsed = node.children.length > 0 && Boolean(collapsed?.[spawnGroupKey(node.session.id)])
+      out.push({ node, collapsed: isCollapsed })
+      if (node.children.length > 0 && !isCollapsed) {
+        visit(node.children)
+      }
+    }
+  }
+  visit(nodes)
+  return out
+}
+
+export function collectSpawnAncestorIds(
+  nodes: readonly SessionSpawnTreeNode[],
+  targetId: string,
+): string[] {
+  const path: string[] = []
+  const dfs = (list: readonly SessionSpawnTreeNode[]): boolean => {
+    for (const node of list) {
+      if (node.session.id === targetId) return true
+      if (node.children.length > 0) {
+        path.push(node.session.id)
+        if (dfs(node.children)) return true
+        path.pop()
+      }
+    }
+    return false
+  }
+  return dfs(nodes) ? path : []
+}
+
+export function collectSpawnDescendantSessions(node: SessionSpawnTreeNode): SessionListItem[] {
+  const out: SessionListItem[] = []
+  const visit = (children: readonly SessionSpawnTreeNode[]) => {
+    for (const child of children) {
+      out.push(child.session)
+      if (child.children.length > 0) visit(child.children)
+    }
+  }
+  visit(node.children)
+  return out
+}
+
 export type SidebarGroupKind = 'project' | 'ungrouped'
 
 export interface SessionPipelineStep {
@@ -625,7 +879,85 @@ function sortWorktreeGroup(wt: SessionWorktreeGroup): number {
   return wt.updatedAt
 }
 
+/**
+ * 在同一个仓库分组内，将普通 linked worktree（非赛马、非流水线/Loop）中被同仓库父代理 spawn 的独立子代理
+ * 归并到其根祖先所在容器（通常是主仓 `group.sessions` 或父代理所在 worktree），以便前端直接按父子缩进展示；
+ * 被移空的 worktree 分组自动隐藏，不留空壳，且同一代理绝不重复出现。
+ */
+function hoistSameRepoSpawnedWorktreeSessions(group: SessionSidebarGroup): void {
+  if (!group.worktrees?.length) return
+
+  const eligibleSessions: SessionListItem[] = []
+  const containerOf = new Map<string, 'main' | SessionWorktreeGroup>()
+
+  for (const s of group.sessions) {
+    eligibleSessions.push(s)
+    containerOf.set(s.id, 'main')
+  }
+  for (const wt of group.worktrees) {
+    if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
+    for (const s of wt.sessions) {
+      eligibleSessions.push(s)
+      containerOf.set(s.id, wt)
+    }
+  }
+  if (eligibleSessions.length < 2) return
+
+  const sortedEligible = [...eligibleSessions].sort(compareSessionRows)
+  const parentOf = resolveAcyclicSpawnParents(sortedEligible)
+  if (!parentOf.size) return
+
+  const rootContainerOf = (id: string): 'main' | SessionWorktreeGroup | undefined => {
+    let cur = id
+    const seen = new Set<string>([cur])
+    while (parentOf.has(cur)) {
+      const next = parentOf.get(cur)!
+      if (seen.has(next)) break
+      seen.add(next)
+      cur = next
+    }
+    return containerOf.get(cur)
+  }
+
+  let movedAny = false
+  for (const wt of group.worktrees) {
+    if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
+    const kept: SessionListItem[] = []
+    for (const s of wt.sessions) {
+      const target = rootContainerOf(s.id)
+      if (target && target !== wt) {
+        if (target === 'main') group.sessions.push(s)
+        else target.sessions.push(s)
+        movedAny = true
+      } else {
+        kept.push(s)
+      }
+    }
+    wt.sessions = kept
+  }
+
+  if (movedAny) {
+    const remainingWorktrees = group.worktrees.filter((wt) => countWorktreeGroupSessions(wt) > 0)
+    for (const wt of remainingWorktrees) {
+      if (wt.raceTopic || wt.isPipeline || wt.pipeline || wt.pipelineLoop) continue
+      wt.sessions.sort(compareSessionRows)
+      wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+    }
+    if (remainingWorktrees.length > 0) {
+      group.worktrees = remainingWorktrees
+    } else {
+      delete group.worktrees
+    }
+  }
+}
+
 function sortGroupSessions(group: SessionSidebarGroup) {
+  if (group.worktrees?.length) {
+    for (const wt of group.worktrees) {
+      sortWorktreeGroup(wt)
+    }
+    hoistSameRepoSpawnedWorktreeSessions(group)
+  }
   group.sessions.sort(compareSessionRows)
   let updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
   if (group.races?.length) {
@@ -643,8 +975,7 @@ function sortGroupSessions(group: SessionSidebarGroup) {
   }
   if (group.worktrees?.length) {
     for (const wt of group.worktrees) {
-      const wtUpdatedAt = sortWorktreeGroup(wt)
-      if (wtUpdatedAt > updatedAt) updatedAt = wtUpdatedAt
+      if (wt.updatedAt > updatedAt) updatedAt = wt.updatedAt
     }
     group.worktrees.sort(compareWorktreeGroups)
   }

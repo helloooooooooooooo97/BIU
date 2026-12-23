@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { runWithAccount } from '@biu/host-runtime/data-paths'
+import { currentAgentId, runWithAccount, runWithAgent, runWithAgentTokenContext } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from './index.ts'
@@ -1317,6 +1317,61 @@ test('getLastTurnEnd tracks latest turn/end across append, cache eviction, turn/
     reason: 'rate_limit',
   })
   await ctx2.fiber.dispose()
+  await ctx.fiber.dispose()
+})
+
+test('sessions.create and fork persist spawnedBy/spawnDepth from agent context and stamp actor as parent agent', async () => {
+  const ctx = new Context()
+  const stamped: Array<{ collection: string; recordId: string; actorAgentId?: string }> = []
+  class DatabaseTouch extends Service {
+    constructor(c: Context) {
+      super(c, 'database')
+    }
+    touchActor(collection: string, recordId: string) {
+      stamped.push({ collection, recordId, actorAgentId: currentAgentId() })
+      return Promise.resolve()
+    }
+  }
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(DatabaseTouch)
+  await ctx.plugin(sessions)
+
+  // Human creates root agent
+  const root = await ctx.sessions.create('root-1', { title: 'Root' })
+  assert.equal(root.config?.spawnedBy, undefined)
+  assert.equal(root.config?.spawnDepth, undefined)
+  assert.equal(stamped.at(-1)?.actorAgentId, undefined)
+
+  // Agent creates child via AgentTokenContext
+  const child = await runWithAgentTokenContext(
+    { callerAgentId: 'root-1', spawnDepth: 0, callChain: ['root-1'] },
+    () => ctx.sessions.create('child-1', { title: 'Child' }),
+  )
+  assert.equal(child.config?.spawnedBy, 'root-1')
+  assert.equal(child.config?.spawnDepth, 1)
+
+  // Explicit spawnedBy outside ALS still stamps actor under spawning agent
+  const explicitChild = await ctx.sessions.create('child-2', {
+    title: 'Explicit Child',
+    config: { spawnedBy: 'root-1' },
+  })
+  assert.equal(explicitChild.config?.spawnedBy, 'root-1')
+  assert.equal(explicitChild.config?.spawnDepth, 1)
+  assert.equal(stamped.at(-1)?.recordId, 'child-2')
+  assert.equal(stamped.at(-1)?.actorAgentId, 'root-1')
+
+  // Human fork does NOT inherit spawnedBy / spawnDepth from source
+  const humanFork = await ctx.sessions.fork('child-1', 'human-fork-1')
+  assert.equal(humanFork.config?.spawnedBy, undefined)
+  assert.equal(humanFork.config?.spawnDepth, undefined)
+  assert.equal(stamped.at(-1)?.actorAgentId, undefined)
+
+  // Agent fork records the forking agent as spawnedBy
+  const agentFork = await runWithAgent('child-1', () => ctx.sessions.fork('child-1', 'agent-fork-1'))
+  assert.equal(agentFork.config?.spawnedBy, 'child-1')
+  assert.equal(agentFork.config?.spawnDepth, 2)
+  assert.equal(stamped.at(-1)?.actorAgentId, 'child-1')
+
   await ctx.fiber.dispose()
 })
 

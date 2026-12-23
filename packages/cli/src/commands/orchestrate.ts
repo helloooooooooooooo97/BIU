@@ -586,10 +586,17 @@ export async function cmdSpawn(ctx: CommandContext, deps: SpawnDeps = {}): Promi
     modelResolution.displayModel ??
     (typeof created.config?.model === 'string' ? created.config.model : undefined)
 
+  const effectiveSpawnedBy =
+    (typeof created.spawnedBy === 'string' && created.spawnedBy.trim()) ||
+    (typeof created.config?.spawnedBy === 'string' && created.config.spawnedBy.trim()) ||
+    undefined
+
   if (asJson) {
     const output: Record<string, unknown> = {
       agentId,
       title: created.title ?? title,
+      ...(effectiveSpawnedBy ? { spawnedBy: effectiveSpawnedBy } : {}),
+      ...(created.createdByAgent ? { createdByAgent: created.createdByAgent } : {}),
       ...(effectiveProjectPath ? { projectPath: effectiveProjectPath } : {}),
       ...(effectiveBranch ? { branch: effectiveBranch } : {}),
       ...(worktreeReused !== undefined ? { worktreeReused } : {}),

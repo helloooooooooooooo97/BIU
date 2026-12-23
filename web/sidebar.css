@@ -1047,6 +1047,149 @@ html.dark .fsdb-views {
   padding-left: 0;
 }
 
+/* 派生子代理归属树：按有效深度严格 16px 步进（上限 5 级 = 80px），带轻量 1px 竖向引导线与可折叠切换按钮 */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-session-window .sidebar-spawn-row.is-spawn-indent-1 > .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row.is-spawn-indent-1 > .chat-session-row > .chat-session-row-main {
+  padding-left: 16px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-session-window .sidebar-spawn-row.is-spawn-indent-2 > .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row.is-spawn-indent-2 > .chat-session-row > .chat-session-row-main {
+  padding-left: 32px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-session-window .sidebar-spawn-row.is-spawn-indent-3 > .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row.is-spawn-indent-3 > .chat-session-row > .chat-session-row-main {
+  padding-left: 48px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-session-window .sidebar-spawn-row.is-spawn-indent-4 > .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row.is-spawn-indent-4 > .chat-session-row > .chat-session-row-main {
+  padding-left: 64px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-session-window .sidebar-spawn-row.is-spawn-indent-5 > .chat-session-row > .chat-session-row-main,
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row.is-spawn-indent-5 > .chat-session-row > .chat-session-row-main {
+  padding-left: 80px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch > .sidebar-fold-inner {
+  position: relative;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-open > .sidebar-fold-inner::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 4px;
+  left: 15.5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--biu-color-text) 12%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-2.is-open > .sidebar-fold-inner::before {
+  left: 31.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-3.is-open > .sidebar-fold-inner::before {
+  left: 47.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-4.is-open > .sidebar-fold-inner::before {
+  left: 63.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-spawn-branch.is-spawn-guide-5.is-open > .sidebar-fold-inner::before {
+  left: 79.5px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 20px;
+  min-width: 24px;
+  flex-shrink: 0;
+  margin: 0 0 0 4px;
+  padding: 0 5px 0 3px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--biu-color-text-subtle);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1;
+  cursor: pointer;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle:hover,
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle.is-collapsed {
+  background: color-mix(in srgb, var(--biu-color-text) 7%, transparent);
+  color: var(--biu-color-text-muted);
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .chat-session-row > button.sidebar-spawn-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--biu-focus-ring);
+}
+
+.sidebar-spawn-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.sidebar-spawn-status-dot.is-waiting {
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.sidebar-spawn-status-dot.is-error {
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.sidebar-spawn-status-dot.is-working {
+  color: var(--biu-color-accent, #38bdf8);
+}
+
+.sidebar-spawn-status-dot.is-review {
+  color: var(--biu-color-success, #22c55e);
+}
+
+.sidebar-spawn-worktree-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 72px;
+  flex-shrink: 1;
+  min-width: 0;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text-subtle);
+  font-size: 10.5px;
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1;
+}
+
+.app-side-bar.is-narrow .sidebar-spawn-branch > .sidebar-fold-inner::before,
+.app-side-bar.is-narrow .sidebar-spawn-toggle,
+.app-side-bar.is-narrow .sidebar-spawn-worktree-badge {
+  display: none;
+}
+
+.app-side-bar.is-narrow .sidebar-session-window .sidebar-spawn-row > .chat-session-row > .chat-session-row-main,
+.app-side-bar.is-narrow .sidebar-tree-branch > .sidebar-fold-inner .sidebar-spawn-row > .chat-session-row > .chat-session-row-main {
+  padding-left: 0;
+}
+
 /* 流水线节点拓扑层号：极淡小胶囊置于右侧引擎图标紧邻左侧，不挤占 240px 侧栏且保持右侧引擎列对齐 */
 .sidebar-pipeline-step-badge,
 button.sidebar-pipeline-step-badge {

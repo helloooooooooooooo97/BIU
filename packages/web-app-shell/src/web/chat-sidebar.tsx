@@ -23,18 +23,27 @@ import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   aggregateRaceGroupStatus,
+  aggregateSessionsStatus,
   bindSessionView,
+  buildSessionSpawnTree,
+  collectSpawnAncestorIds,
+  collectSpawnDescendantSessions,
   countRaceGroupSessions,
   countSidebarGroupSessions,
   countWorktreeGroupSessions,
+  flattenSessionSpawnTree,
+  resolveSpawnParentId,
   sessionAppPath,
+  spawnGroupKey,
   summarizePipelineLoopProgress,
   summarizePipelineProgress,
   useSessionViewValue,
   useSidebarCollapseStore,
+  type FlattenedSpawnTreeRow,
   type SessionListItem,
   type SessionPipelineLoopGroup,
   type SessionPipelineLoopIteration,
+  type SessionSpawnTreeNode,
   type SessionViewService,
   type SessionWorktreeGroup,
   type SidebarSection,
@@ -71,6 +80,7 @@ import {
   SessionRow,
   WorktreeFoldGlyph,
   type SessionRowPipelineStepMeta,
+  type SessionRowSpawnMeta,
 } from './chat-sidebar-session-row.tsx'
 import {
   WorktreeActionMenu,
@@ -113,6 +123,10 @@ type WindowedSessionListProps = {
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
+  baseDepth?: number
+  sortMode?: 'updated' | 'preserve'
+  collapsedProjects?: Readonly<Record<string, boolean>>
+  onToggleSpawn?: (agentId: string) => void
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
@@ -123,8 +137,38 @@ type WindowedSessionListProps = {
   iconRail?: boolean
 }
 
+function buildRowSpawnMeta(
+  node: SessionSpawnTreeNode,
+  baseDepth: number,
+  collapsed: boolean,
+  agentStates?: Record<string, AgentActivityState>,
+  onToggleSpawn?: (agentId: string) => void,
+): SessionRowSpawnMeta | undefined {
+  if (node.depth === 0 && node.descendantCount === 0) return undefined
+  const effectiveDepth = Math.min(5, baseDepth + node.visualDepth)
+  const parentId = node.depth > 0 ? resolveSpawnParentId(node.session) : undefined
+  const collapsedStatus =
+    collapsed && node.descendantCount > 0
+      ? aggregateSessionsStatus(collectSpawnDescendantSessions(node), agentStates)
+      : undefined
+  return {
+    depth: node.depth,
+    visualDepth: node.visualDepth,
+    effectiveDepth,
+    ...(parentId ? { parentId } : {}),
+    descendantCount: node.descendantCount,
+    collapsed,
+    ...(collapsedStatus && collapsedStatus !== 'idle' ? { collapsedStatus } : {}),
+    ...(node.descendantCount > 0 && onToggleSpawn
+      ? { onToggleChildren: () => onToggleSpawn(node.session.id) }
+      : {}),
+    ...(node.worktreeBadge ? { worktreeBadge: node.worktreeBadge } : {}),
+    ...(node.worktreeTooltip ? { worktreeTooltip: node.worktreeTooltip } : {}),
+  }
+}
+
 const VirtualizedSessionList = memo(function VirtualizedSessionList({
-  sessions,
+  rows,
   rowKey,
   highlightId,
   agentStates,
@@ -132,6 +176,8 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   dancing,
   creatorOf,
   showTime = true,
+  baseDepth = 0,
+  onToggleSpawn,
   onDelete,
   onPin,
   onOpen,
@@ -140,7 +186,7 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   onAutoName,
   namingIds,
   iconRail,
-}: WindowedSessionListProps) {
+}: Omit<WindowedSessionListProps, 'sessions'> & { rows: FlattenedSpawnTreeRow[] }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
@@ -149,7 +195,7 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
     setScrollEl(node?.closest('[data-chat-scroll]') as HTMLElement | null)
     setScrollMargin(node?.offsetTop ?? 0)
   }, [])
-  const count = sessions.length
+  const count = rows.length
 
   useLayoutEffect(() => {
     const next = hostRef.current?.offsetTop ?? 0
@@ -161,7 +207,7 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
   const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
     count,
     getScrollElement: () => scrollEl,
-    getItemKey: (index) => sessions[index]?.id ?? index,
+    getItemKey: (index) => rows[index]?.node.session.id ?? index,
     estimateSize: () => (iconRail ? SESSION_RAIL_ROW_PX : SESSION_ROW_PX),
     overscan: SESSION_WINDOW_OVERSCAN,
     scrollMargin,
@@ -184,8 +230,12 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
       style={{ height: totalSize, position: 'relative' }}
     >
       {items.map((row) => {
-        const item = sessions[row.index]
-        if (!item) return null
+        const entry = rows[row.index]
+        if (!entry) return null
+        const item = entry.node.session
+        const spawnMeta = iconRail
+          ? undefined
+          : buildRowSpawnMeta(entry.node, baseDepth, entry.collapsed, agentStates, onToggleSpawn)
         return (
           <div
             key={`${rowKey}:${item.id}`}
@@ -208,6 +258,7 @@ const VirtualizedSessionList = memo(function VirtualizedSessionList({
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
+              spawnMeta={spawnMeta}
               rowMainProps={sessionRowMainProps}
               onDelete={onDelete}
               onPin={onPin}
@@ -234,6 +285,10 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     dancing,
     creatorOf,
     showTime = true,
+    baseDepth = 0,
+    sortMode = 'updated',
+    collapsedProjects,
+    onToggleSpawn,
     onDelete,
     onPin,
     onOpen,
@@ -244,22 +299,86 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
     iconRail,
   } = props
 
-  const count = sessions.length
+  const hasAnySpawnLink = useMemo(
+    () => !iconRail && sessions.some((item) => Boolean(resolveSpawnParentId(item))),
+    [iconRail, sessions],
+  )
+  const spawnTree = useMemo(
+    () => (hasAnySpawnLink ? buildSessionSpawnTree(sessions, { sortMode }) : []),
+    [hasAnySpawnLink, sessions, sortMode],
+  )
+  const hasNested = useMemo(
+    () => hasAnySpawnLink && spawnTree.some((node) => node.children.length > 0),
+    [hasAnySpawnLink, spawnTree],
+  )
+  const flatRows = useMemo<FlattenedSpawnTreeRow[]>(() => {
+    if (!hasNested) {
+      return sessions.map((session) => ({
+        node: {
+          session,
+          depth: 0,
+          visualDepth: 0,
+          children: [],
+          descendantCount: 0,
+          subtreeUpdatedAt: session.updatedAt,
+        },
+        collapsed: false,
+      }))
+    }
+    return flattenSessionSpawnTree(spawnTree, collapsedProjects)
+  }, [collapsedProjects, hasNested, sessions, spawnTree])
+
+  const count = flatRows.length
 
   if (count > SESSION_WINDOW_DIRECT_LIMIT) {
-    return <VirtualizedSessionList {...props} />
+    return <VirtualizedSessionList {...props} rows={flatRows} />
   }
 
-  return (
-    <div
-      className="sidebar-session-window"
-      data-session-window=""
-      data-session-window-mode="direct"
-      data-session-window-start={0}
-      data-session-window-end={count}
-      data-session-window-count={count}
-    >
-      {sessions.map((item) => (
+  if (!hasNested) {
+    return (
+      <div
+        className="sidebar-session-window"
+        data-session-window=""
+        data-session-window-mode="direct"
+        data-session-window-start={0}
+        data-session-window-end={count}
+        data-session-window-count={count}
+      >
+        {flatRows.map(({ node }) => {
+          const item = node.session
+          return (
+            <SessionRow
+              key={`${rowKey}:${item.id}`}
+              item={item}
+              active={item.id === highlightId}
+              iconRail={iconRail}
+              status={agentStates?.[item.id]}
+              statusSummary={statusSummaries?.[item.id]}
+              busy={isAgentStateActive(agentStates?.[item.id])}
+              dancing={dancing}
+              creator={creatorOf?.(item) ?? null}
+              showTime={showTime}
+              rowMainProps={sessionRowMainProps}
+              onDelete={onDelete}
+              onPin={onPin}
+              onOpen={onOpen}
+              onConfig={onConfig}
+              onRename={onRename}
+              onAutoName={onAutoName}
+              autoNaming={Boolean(namingIds?.[item.id])}
+            />
+          )
+        })}
+      </div>
+    )
+  }
+
+  const renderTreeNodes = (nodes: readonly SessionSpawnTreeNode[]): ReactNode =>
+    nodes.map((node) => {
+      const item = node.session
+      const collapsed = node.children.length > 0 && Boolean(collapsedProjects?.[spawnGroupKey(item.id)])
+      const spawnMeta = buildRowSpawnMeta(node, baseDepth, collapsed, agentStates, onToggleSpawn)
+      const rowEl = (
         <SessionRow
           key={`${rowKey}:${item.id}`}
           item={item}
@@ -271,6 +390,7 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           dancing={dancing}
           creator={creatorOf?.(item) ?? null}
           showTime={showTime}
+          spawnMeta={spawnMeta}
           rowMainProps={sessionRowMainProps}
           onDelete={onDelete}
           onPin={onPin}
@@ -280,7 +400,38 @@ const WindowedSessionList = memo(function WindowedSessionList(props: WindowedSes
           onAutoName={onAutoName}
           autoNaming={Boolean(namingIds?.[item.id])}
         />
-      ))}
+      )
+      if (!node.children.length) return rowEl
+      const guideDepth = Math.min(5, Math.max(1, baseDepth + node.visualDepth + 1))
+      return (
+        <div
+          key={`${rowKey}:spawn:${item.id}`}
+          className="sidebar-spawn-node min-w-0"
+          data-testid="sidebar-spawn-node"
+          data-spawn-agent-id={item.id}
+          data-spawn-depth={node.depth}
+        >
+          {rowEl}
+          <SidebarFold
+            open={!collapsed}
+            className={`sidebar-spawn-branch is-spawn-guide-${guideDepth} min-w-0`}
+          >
+            {!collapsed ? renderTreeNodes(node.children) : null}
+          </SidebarFold>
+        </div>
+      )
+    })
+
+  return (
+    <div
+      className="sidebar-session-window"
+      data-session-window=""
+      data-session-window-mode="direct"
+      data-session-window-start={0}
+      data-session-window-end={count}
+      data-session-window-count={count}
+    >
+      {renderTreeNodes(spawnTree)}
     </div>
   )
 })
@@ -569,13 +720,27 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
   }, [])
 
-  // 仅在「切到」另一会话时展开其所在组（含所属 race / worktree / loop 轮次）；列表刷新不会顶开用户刚折叠的组
+  // 仅在「切到」另一会话时展开其所在组（含所属 race / worktree / loop 轮次 / 派生父代理）；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
     const prev = prevRouteSessionRef.current
     prevRouteSessionRef.current = routeAgentId
     if (!routeAgentId || prev === routeAgentId) return
+    const expandSpawnAncestors = (rows: readonly SessionListItem[]) => {
+      if (!rows.some((row) => Boolean(resolveSpawnParentId(row)))) return
+      const ancestors = collectSpawnAncestorIds(buildSessionSpawnTree(rows), routeAgentId)
+      for (const ancestorId of ancestors) {
+        expandProjectGroup(spawnGroupKey(ancestorId))
+      }
+    }
+    for (const section of sections) {
+      if (section.sessions?.some((row) => row.id === routeAgentId)) {
+        expandSpawnAncestors(section.sessions)
+        return
+      }
+    }
     const findInWorktree = (wt: SessionWorktreeGroup) => {
       if (wt.sessions.some((row) => row.id === routeAgentId)) {
+        expandSpawnAncestors(wt.sessions)
         return { hit: true, iterKey: undefined }
       }
       if (wt.pipeline?.steps.some((step) => step.session.id === routeAgentId)) {
@@ -592,6 +757,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     for (const group of sections.flatMap((section) => section.groups ?? [])) {
       if (group.sessions.some((row) => row.id === routeAgentId)) {
         expandProjectGroup(group.key)
+        expandSpawnAncestors(group.sessions)
         return
       }
       for (const race of group.races ?? []) {
@@ -752,7 +918,14 @@ export const ChatSidebar = memo(function ChatSidebar({
     [isCloudSpace, myAccountId, membersById],
   )
 
-  const list = (_section: SidebarSection, rowKey: string, rows: SessionListItem[]) => (
+  const toggleSpawnNode = useCallback(
+    (parentAgentId: string) => {
+      toggleProjectGroup(spawnGroupKey(parentAgentId))
+    },
+    [toggleProjectGroup],
+  )
+
+  const list = (_section: SidebarSection, rowKey: string, rows: SessionListItem[], baseDepth = 0) => (
     <WindowedSessionList
       sessions={rows}
       rowKey={rowKey}
@@ -762,6 +935,10 @@ export const ChatSidebar = memo(function ChatSidebar({
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
+      baseDepth={baseDepth}
+      sortMode={agentPrefs.orderBy === 'name' ? 'preserve' : 'updated'}
+      collapsedProjects={collapsedProjects}
+      onToggleSpawn={toggleSpawnNode}
       onDelete={deleteChat}
       onPin={pinChat}
       onOpen={popover ? openSession : undefined}
@@ -1231,7 +1408,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     })}
                   </div>
                 ) : null}
-                {wt.sessions.length > 0 ? list(section, wt.key, wt.sessions) : null}
+                {wt.sessions.length > 0 ? list(section, wt.key, wt.sessions, depth) : null}
               </>
             ) : null}
           </SidebarFold>
@@ -1301,7 +1478,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           open={!wtCollapsed}
           className={`sidebar-session-list sidebar-tree-branch is-depth-${depth} min-w-0`}
         >
-          {!wtCollapsed && wt.sessions.length > 0 ? list(section, wt.key, wt.sessions) : null}
+          {!wtCollapsed && wt.sessions.length > 0 ? list(section, wt.key, wt.sessions, depth) : null}
         </SidebarFold>
       </div>
     )
@@ -1478,10 +1655,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                             }`}
                             data-testid="sidebar-pinned-agents"
                           >
-                            {list(section, 'pinned', section.sessions)}
+                            {list(section, 'pinned', section.sessions, 0)}
                           </div>
                         ) : (
-                          list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions)
+                          list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions, 0)
                         )
                       ) : null}
                       {section.groups?.map((group) => {
@@ -1549,7 +1726,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                             >
                               {!sectionCollapsed && !collapsed ? (
                                 <>
-                                  {group.sessions.length > 0 ? list(section, group.key, group.sessions) : null}
+                                  {group.sessions.length > 0 ? list(section, group.key, group.sessions, 1) : null}
                                   {group.races?.map((race) => {
                                     const raceCollapsed = Boolean(collapsedProjects[race.key])
                                     const raceTotalCount = countRaceGroupSessions(race)

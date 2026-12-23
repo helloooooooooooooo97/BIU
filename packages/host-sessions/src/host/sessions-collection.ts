@@ -511,7 +511,11 @@ function applyAcpModelAndConfigOptions(
   return next
 }
 
-function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbRecord {
+function asRecord(
+  row: SessionSummary,
+  hooks?: SessionLiveActivityHooks,
+  peekSummary?: (id: string) => SessionSummary | null | undefined,
+): DbRecord {
   const mascot =
     row.mascot && isSessionMascot(row.mascot) ? ensureSessionMascot(row.id, row.mascot) : mascotFromSessionId(row.id)
   const isAcp = row.config?.runtime === 'acp'
@@ -526,6 +530,27 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     isAcp && row.config?.acp?.configOptions && Object.keys(row.config.acp.configOptions).length > 0
       ? { ...row.config.acp.configOptions }
       : undefined
+  const spawnedBy =
+    typeof row.config?.spawnedBy === 'string' && row.config.spawnedBy.trim() && row.config.spawnedBy.trim() !== row.id
+      ? row.config.spawnedBy.trim()
+      : ''
+  const spawnDepth =
+    typeof row.config?.spawnDepth === 'number' && Number.isFinite(row.config.spawnDepth) && row.config.spawnDepth > 0
+      ? Math.floor(row.config.spawnDepth)
+      : 0
+  const parentSummary = spawnedBy ? peekSummary?.(spawnedBy) : null
+  const parentMascot =
+    parentSummary?.mascot && isSessionMascot(parentSummary.mascot)
+      ? ensureSessionMascot(parentSummary.id, parentSummary.mascot)
+      : undefined
+  const spawnedByPerson = spawnedBy
+    ? {
+        kind: 'agent' as const,
+        agentId: spawnedBy,
+        name: parentSummary?.title?.trim() || spawnedBy.slice(0, 8),
+        ...(parentMascot ? { mascot: parentMascot } : {}),
+      }
+    : undefined
   const base: DbRecord = {
     id: row.id,
     title: row.title,
@@ -541,6 +566,8 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     systemPrompt: row.config?.systemPrompt ?? '',
     agentMode: row.config?.agentMode ?? '',
     templateId: row.config?.templateId ?? '',
+    spawnedBy,
+    spawnDepth,
     extraTools: Array.isArray(row.config?.extraTools) ? row.config.extraTools.map(String) : [],
     autoCompactInputTokens: row.config?.autoCompactInputTokens ?? 0,
     maxSteps: row.config?.maxSteps ?? 0,
@@ -564,6 +591,7 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
       emoji: row.config?.emoji,
       tag: row.config?.tag,
       dependsOn: row.config?.dependsOn ?? [],
+      ...(spawnedByPerson ? { createdBy: spawnedByPerson } : {}),
     }),
   }
   return applyLiveActivityFields(base, hooks, row.config)
@@ -814,6 +842,10 @@ export async function queryAgentsListPageAsync(
         addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'templateId')} = ?`, rawVal)
         continue
       }
+      if (key === 'spawnedBy' && typeof rawVal === 'string') {
+        addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'spawnedBy')} = ?`, rawVal)
+        continue
+      }
       if (key === 'projectPath' && typeof rawVal === 'string') {
         addWhere(`COALESCE(${jsonFieldTextSql(dialect, 'a.project_json', 'path')}, '') = ?`, rawVal)
         continue
@@ -913,7 +945,7 @@ function summarySortValue(row: SessionSummary, field: string): number | string {
 }
 
 export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { peek: (id: string) => DbRecord | undefined } {
-  const toRecord = (row: SessionSummary) => asRecord(row, sessions)
+  const toRecord = (row: SessionSummary) => asRecord(row, sessions, sessions.peekSummary)
   const list = async () => {
     const summaries = await sessions.listSummaries()
     if (!summaries.length) return []
@@ -993,6 +1025,8 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         systemPrompt: { type: 'string', label: '系统提示', writable: true },
         agentMode: { type: 'select', label: '模式', enum: ['standard', 'file', 'minimal'], writable: true },
         templateId: { type: 'string', label: '模板', writable: true },
+        spawnedBy: { type: 'string', label: '派生来源代理', computed: true, writable: false },
+        spawnDepth: { type: 'number', label: '派生深度', computed: true, writable: false },
         extraTools: { type: 'multi-select', label: '额外工具', writable: true },
         autoCompactInputTokens: { type: 'number', label: '自动压缩上限', writable: true },
         maxSteps: { type: 'number', label: '单回合最大步数', writable: true },
@@ -1042,6 +1076,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               'model',
               'agentMode',
               'templateId',
+              'spawnedBy',
               'projectPath',
               'eventCount',
             ].includes(key)
@@ -1078,6 +1113,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
             if (key === 'agentMode' && (item.config?.agentMode ?? '') !== String(val)) return false
             if (key === 'templateId' && (item.config?.templateId ?? '') !== String(val)) return false
+            if (key === 'spawnedBy' && (item.config?.spawnedBy ?? '') !== String(val)) return false
             if (key === 'projectPath' && (item.project?.path ?? '') !== String(val)) return false
             if (key === 'eventCount' && Number(item.eventCount) !== Number(val)) return false
           }

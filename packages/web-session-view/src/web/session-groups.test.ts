@@ -1,14 +1,18 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
+  MAX_SPAWN_VISUAL_DEPTH,
   UNGROUPED_PROJECT_KEY,
   aggregateRaceGroupStatus,
   aggregateSessionsStatus,
+  buildSessionSpawnTree,
   buildSidebarSections,
+  collectSpawnAncestorIds,
   countRaceGroupSessions,
   countSidebarGroupSessions,
   countWorktreeGroupSessions,
   filterSidebarSessions,
+  flattenSessionSpawnTree,
   folderNameFromPath,
   groupSessionsByProject,
   mostRecentAgentId,
@@ -16,6 +20,8 @@ import {
   pipelineGroupKey,
   raceGroupKey,
   resolveSessionWorktreeMeta,
+  resolveSpawnParentId,
+  spawnGroupKey,
   summarizePipelineProgress,
   worktreeGroupKey,
 } from './session-groups.ts'
@@ -1249,4 +1255,168 @@ test('groupSessionsByProject propagates worktree delivery status, targetBranch, 
       : item,
   )
   assert.equal(sessionsEqual(baseSessions, changed), false)
+})
+
+test('buildSessionSpawnTree nests single and multi-level spawned children, caps visual depth, and falls back when parent is missing', () => {
+  const sessions: SessionListItem[] = [
+    item({ id: 'root', title: 'Root', updatedAt: 10 }),
+    item({
+      id: 'c1',
+      title: 'Child 1',
+      updatedAt: 20,
+      createdByAgent: { kind: 'agent', agentId: 'root', name: 'Root' },
+    }),
+    item({ id: 'c2', title: 'Child 2', updatedAt: 30, spawnedBy: 'c1' }),
+    item({ id: 'c3', title: 'Child 3', updatedAt: 40, spawnedBy: 'c2' }),
+    item({ id: 'c4', title: 'Child 4', updatedAt: 50, spawnedBy: 'c3' }),
+    item({ id: 'c5', title: 'Child 5', updatedAt: 60, spawnedBy: 'c4' }),
+    item({
+      id: 'orphan',
+      title: 'Orphan',
+      updatedAt: 25,
+      createdByAgent: { kind: 'agent', agentId: 'deleted-parent', name: 'Gone' },
+    }),
+  ]
+
+  const tree = buildSessionSpawnTree(sessions)
+  assert.deepEqual(
+    tree.map((n) => n.session.id),
+    ['root', 'orphan'],
+    'root bubbles above orphan because its spawned descendant c5 is newer (60 > 25)',
+  )
+  assert.equal(tree[0]!.descendantCount, 5)
+  assert.equal(tree[0]!.depth, 0)
+  assert.equal(tree[0]!.visualDepth, 0)
+
+  const flat = flattenSessionSpawnTree(tree)
+  assert.deepEqual(
+    flat.map((r) => ({ id: r.node.session.id, depth: r.node.depth, visualDepth: r.node.visualDepth })),
+    [
+      { id: 'root', depth: 0, visualDepth: 0 },
+      { id: 'c1', depth: 1, visualDepth: 1 },
+      { id: 'c2', depth: 2, visualDepth: 2 },
+      { id: 'c3', depth: 3, visualDepth: 3 },
+      { id: 'c4', depth: 4, visualDepth: MAX_SPAWN_VISUAL_DEPTH },
+      { id: 'c5', depth: 5, visualDepth: MAX_SPAWN_VISUAL_DEPTH },
+      { id: 'orphan', depth: 0, visualDepth: 0 },
+    ],
+  )
+  assert.deepEqual(collectSpawnAncestorIds(tree, 'c3'), ['root', 'c1', 'c2'])
+
+  // Collapsing c1 hides c2..c5 from flattened output
+  const collapsed = flattenSessionSpawnTree(tree, { [spawnGroupKey('c1')]: true })
+  assert.deepEqual(
+    collapsed.map((r) => r.node.session.id),
+    ['root', 'c1', 'orphan'],
+  )
+})
+
+test('buildSessionSpawnTree breaks self-loops, mutual cycles, and lasso cycles without dropping sessions', () => {
+  const selfLoop = item({ id: 'self', spawnedBy: 'self', updatedAt: 100 })
+  assert.equal(resolveSpawnParentId(selfLoop), undefined)
+
+  const cyclicSessions: SessionListItem[] = [
+    selfLoop,
+    item({ id: 'a', spawnedBy: 'b', updatedAt: 50 }),
+    item({ id: 'b', spawnedBy: 'a', updatedAt: 40 }),
+    item({ id: 'x', spawnedBy: 'y', updatedAt: 30 }),
+    item({ id: 'y', spawnedBy: 'z', updatedAt: 20 }),
+    item({ id: 'z', spawnedBy: 'x', updatedAt: 10 }),
+    item({ id: 'tail', spawnedBy: 'y', updatedAt: 5 }),
+  ]
+
+  const tree = buildSessionSpawnTree(cyclicSessions)
+  const flatIds = flattenSessionSpawnTree(tree).map((r) => r.node.session.id)
+  assert.equal(flatIds.length, cyclicSessions.length, 'every cyclic node must appear exactly once')
+  assert.deepEqual(new Set(flatIds), new Set(cyclicSessions.map((s) => s.id)))
+})
+
+test('groupSessionsByProject hoists same-repo regular worktree spawned children under parent without duplicating or touching race/pipeline groups', () => {
+  const mainProj = { name: 'biu', path: '/repo/biu', repoRoot: '/repo/biu', isWorktree: false, branch: 'main', boundAt: 1 }
+  const wtChildOnly = {
+    name: 'feat-indent',
+    path: '/repo/biu/.worktrees/feat-indent',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-indent',
+    branch: 'feat/sidebar-indent',
+    boundAt: 2,
+  }
+  const wtMixed = {
+    name: 'feat-mixed',
+    path: '/repo/biu/.worktrees/feat-mixed',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'feat-mixed',
+    branch: 'feat/mixed',
+    boundAt: 3,
+  }
+  const wtRace = {
+    name: 'race-ui-a',
+    path: '/repo/biu/.worktrees/race-ui-a',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'race-ui-a',
+    branch: 'race/ui/a',
+    boundAt: 4,
+  }
+  const wtPipe = {
+    name: 'pipe-ci',
+    path: '/repo/biu/.worktrees/pipe-ci',
+    repoRoot: '/repo/biu',
+    isWorktree: true,
+    worktreeName: 'pipe-ci',
+    branch: 'pipeline/ci',
+    boundAt: 5,
+  }
+
+  const sessions: SessionListItem[] = [
+    item({ id: 'lead', title: 'Lead', project: mainProj, updatedAt: 10 }),
+    item({ id: 'child-wt', title: 'Child WT', project: wtChildOnly, spawnedBy: 'lead', updatedAt: 50 }),
+    item({ id: 'child-mixed', title: 'Child Mixed', project: wtMixed, spawnedBy: 'lead', updatedAt: 40 }),
+    item({ id: 'human-mixed', title: 'Human Mixed', project: wtMixed, updatedAt: 35 }),
+    item({ id: 'race-a', title: 'Race A', project: wtRace, spawnedBy: 'lead', updatedAt: 45 }),
+    item({ id: 'pipe-1', title: 'Pipe 1', project: wtPipe, spawnedBy: 'lead', updatedAt: 30 }),
+    item({ id: 'pipe-2', title: 'Pipe 2', project: wtPipe, dependsOn: ['pipe-1'], spawnedBy: 'lead', updatedAt: 32 }),
+  ]
+
+  const groups = groupSessionsByProject(sessions)
+  assert.equal(groups.length, 1)
+  const biu = groups[0]!
+  assert.equal(countSidebarGroupSessions(biu), sessions.length, 'total count must match without duplication')
+
+  // Hoisted children sit in main sessions alongside lead
+  assert.deepEqual(
+    new Set(biu.sessions.map((s) => s.id)),
+    new Set(['lead', 'child-wt', 'child-mixed']),
+  )
+  // Spawn tree over biu.sessions nests both worktree children under lead with concise branch badges
+  const spawnTree = buildSessionSpawnTree(biu.sessions)
+  assert.equal(spawnTree.length, 1)
+  assert.equal(spawnTree[0]!.session.id, 'lead')
+  assert.deepEqual(
+    spawnTree[0]!.children.map((c) => ({ id: c.session.id, badge: c.worktreeBadge })),
+    [
+      { id: 'child-wt', badge: 'feat/sidebar-indent' },
+      { id: 'child-mixed', badge: 'feat/mixed' },
+    ],
+  )
+
+  // wtChildOnly became empty and was pruned; wtMixed kept only human-mixed; wtPipe kept pipeline
+  assert.deepEqual(
+    biu.worktrees?.map((wt) => ({
+      branch: wt.branch,
+      standalone: wt.sessions.map((s) => s.id),
+      pipeline: wt.pipeline?.steps.map((s) => s.session.id),
+    })),
+    [
+      { branch: 'feat/mixed', standalone: ['human-mixed'], pipeline: undefined },
+      { branch: 'pipeline/ci', standalone: [], pipeline: ['pipe-1', 'pipe-2'] },
+    ],
+  )
+  // Race session stays inside race group
+  assert.deepEqual(
+    biu.races?.map((r) => r.worktrees.flatMap((w) => w.sessions.map((s) => s.id))),
+    [['race-a']],
+  )
 })

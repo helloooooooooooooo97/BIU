@@ -377,11 +377,18 @@ describe('AC-16 & AC-17: spawn depth, fan-out, self-send, and cycle guards', () 
     const updated = await spec.update!('A', { templateId: 'minimal' })
     assert.equal(updated.templateId, 'minimal')
 
-    // A (depth 0) spawns B -> B gets spawnDepth=1, spawnedBy='A'
+    // A (depth 0) spawns B -> B gets spawnDepth=1, spawnedBy='A', and agent createdBy record value
     const tokA = { callerAgentId: 'A', spawnDepth: 0, callChain: ['A'] }
-    await runWithAgentTokenContext(tokA, () => spec.create!([{ id: 'B', title: 'Child B' }]))
+    const [bRec] = await runWithAgentTokenContext(tokA, () => spec.create!([{ id: 'B', title: 'Child B' }]))
     assert.equal(records.get('B')?.config?.spawnDepth, 1)
     assert.equal(records.get('B')?.config?.spawnedBy, 'A')
+    assert.equal(bRec?.spawnedBy, 'A')
+    assert.equal(bRec?.spawnDepth, 1)
+    assert.deepEqual(bRec?.createdBy, { kind: 'agent', agentId: 'A', name: 'Root' })
+    // Human-created root A has no spawnedBy and null fallback createdBy (overlaid as user by DB)
+    assert.equal(aRec?.spawnedBy, '')
+    assert.equal(aRec?.spawnDepth, 0)
+    assert.equal(aRec?.createdBy, null)
 
     // B (depth 1, callChain: ['A', 'B']) spawns C -> depth 2
     const tokB = { callerAgentId: 'B', spawnDepth: 1, callChain: ['A', 'B'] }

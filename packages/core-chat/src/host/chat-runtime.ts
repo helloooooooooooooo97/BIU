@@ -115,6 +115,22 @@ export function databaseOf(ctx: Context) {
           isDeletedAsync?: (collection: string, id: string) => Promise<boolean>
           deletedIds: (collection: string) => Set<string>
           deletedIdsAsync?: (collection: string) => Promise<Set<string>>
+          recordMetasBatchAsync?: (
+            collection: string,
+            ids: ReadonlyArray<string>,
+          ) => Promise<
+            Map<
+              string,
+              {
+                createdBy?: {
+                  kind?: string
+                  agentId?: string
+                  name?: string
+                  mascot?: { shape: string; color: string; eye?: number }
+                } | null
+              }
+            >
+          >
         }
         remove: (path: string, query: { ids: string[] }) => Promise<unknown>
       }
