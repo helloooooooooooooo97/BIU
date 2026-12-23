@@ -537,6 +537,43 @@ export const SessionRow = memo(function SessionRow({
       </span>
     </button>
   ) : null
+  const canClickToRename =
+    active && canEdit && Boolean(onRename) && !autoNaming && !iconRail && !renaming
+
+  const isPlainPrimaryClick = (event: MouseEvent<HTMLElement>) =>
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.defaultPrevented
+
+  const handleMainLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (canClickToRename && event.button === 0 && !event.defaultPrevented) {
+      event.preventDefault()
+      event.stopPropagation()
+      startRename()
+      return
+    }
+    if (shouldKeepWorkbenchUrl(window.location.pathname)) {
+      event.preventDefault()
+      emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
+    } else {
+      emitAppEvent('biu:expand-chat')
+    }
+  }
+
+  const handleMainOpenClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (canClickToRename && isPlainPrimaryClick(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      startRename()
+      return
+    }
+    onOpen?.(item)
+  }
+
   const main = renaming ? (
     <div
       className={rowMainProps.className}
@@ -586,7 +623,7 @@ export const SessionRow = memo(function SessionRow({
         <button
           type="button"
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-          onClick={() => onOpen(item)}
+          onClick={handleMainOpenClick}
         >
           {label}
           {timeNode}
@@ -595,15 +632,7 @@ export const SessionRow = memo(function SessionRow({
         <Link
           to={sessionAppPath(item.id)}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
-          onClick={(event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-            if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-              event.preventDefault()
-              emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-            } else {
-              emitAppEvent('biu:expand-chat')
-            }
-          }}
+          onClick={handleMainLinkClick}
         >
           {label}
           {timeNode}
@@ -611,7 +640,7 @@ export const SessionRow = memo(function SessionRow({
       )}
     </div>
   ) : onOpen ? (
-    <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
+    <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={handleMainOpenClick}>
       {leadingGlyph}
       {label}
       {timeNode}
@@ -620,15 +649,7 @@ export const SessionRow = memo(function SessionRow({
     <Link
       to={sessionAppPath(item.id)}
       {...rowMainProps}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-          event.preventDefault()
-          emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-        } else {
-          emitAppEvent('biu:expand-chat')
-        }
-      }}
+      onClick={handleMainLinkClick}
       data-dock-tip={displayTitle}
     >
       {leadingGlyph}
