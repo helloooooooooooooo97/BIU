@@ -1,5 +1,11 @@
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { emptySchemaValue, getRecordWarnings, type DbRecord } from '@biu/type-file-system'
+import {
+  emptySchemaValue,
+  extractUiAnchorAssetNames,
+  getRecordWarnings,
+  isUiElementCommentAnchor,
+  type DbRecord,
+} from '@biu/type-file-system'
 import type { PageBanner } from '../../page-banner.ts'
 import {
   COMMENTS_COLLECTION_PATH,
@@ -127,6 +133,12 @@ export async function createRecordsNow(
   if (spec.path === COMMENTS_COLLECTION_PATH && authorization && actor) {
     for (const payload of payloads) {
       const targetPath = String(payload.targetPath ?? '').trim()
+      if (isUiElementCommentAnchor(payload.anchor)) {
+        if (!targetPath || !targetPath.startsWith('/')) {
+          throw new Error('permission denied: INVALID_COMMENT_TARGET')
+        }
+        continue
+      }
       const parsed = targetPath ? splitResourcePath(targetPath) : null
       if (!parsed?.collection || !parsed.recordId || parsed.collection === COMMENTS_COLLECTION_PATH) {
         throw new Error('permission denied: INVALID_COMMENT_TARGET')
@@ -160,6 +172,12 @@ export async function createRecordsNow(
         }
       }
       await host.stampActor(spec.path, record.id)
+      if (spec.path === COMMENTS_COLLECTION_PATH) {
+        const uiAssets = extractUiAnchorAssetNames(record.anchor)
+        for (const assetName of uiAssets) {
+          await host.tags.linkContentRefAsync(COMMENTS_COLLECTION_PATH, record.id, assetName, 'asset')
+        }
+      }
       const sourceIndex = selected[index]?.index ?? index
       const banner = banners[sourceIndex]
       if (banner !== undefined) await host.tags.writeRecordBannerAsync(spec.path, record.id, banner)

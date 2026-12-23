@@ -85,6 +85,15 @@ export const zhCN = {
   'comment.aiReplyLine': '回复（{author}）：{body}',
   'comment.aiLabelPrefix': '批注：{body}',
   'comment.aiLabelFallback': '批注',
+  'comment.ui.contextHeading': '批注上下文',
+  'comment.ui.screenshotAlt': '元素批注截图',
+  'comment.ui.route': '路由',
+  'comment.ui.selector': 'CSS 选择器',
+  'comment.ui.element': '目标元素',
+  'comment.ui.rect': '位置与尺寸',
+  'comment.ui.quote': '引用片段',
+  'comment.ui.copyJson': '复制结构化上下文',
+  'comment.ui.copied': '已复制',
 
   // Content views & detail tools
   'view.doc': '文档',

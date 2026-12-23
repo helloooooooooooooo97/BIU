@@ -5,6 +5,7 @@ import type { AccountStorePort, AuthorizationPort, PermissionAction } from '@biu
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { CollectionSpec } from '@biu/type-file-system'
 import {
+  COMMENTS_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
@@ -80,6 +81,9 @@ export class DatabaseAccessGuards {
       const actor = authorization ? await authorization.currentActorAsync() : null
       if (authorization && !actor) throw new Error('permission denied: UNAUTHENTICATED')
       if (authorization) {
+        if (spec.path === COMMENTS_COLLECTION_PATH && action === 'resource:update') {
+          return
+        }
         await authorization.requireCurrentAsync(action, {
           type: 'collection',
           workspaceId: actor!.workspaceId,
@@ -130,6 +134,22 @@ export class DatabaseAccessGuards {
     const refs = await this.host.tags.recordsReferencingAssetAsync(name)
     let allowed = false
     for (const ref of refs) {
+      if (ref.collection === COMMENTS_COLLECTION_PATH) {
+        const spec = this.host.collection(COMMENTS_COLLECTION_PATH)
+        if (spec) {
+          try {
+            const rec = await spec.get(ref.record_id)
+            if (rec) {
+              await this.host.access.assertLiveRecordAsync(spec, rec.id, action, rec)
+              allowed = true
+              break
+            }
+          } catch {
+            /* fall through */
+          }
+        }
+        continue
+      }
       const resource = {
         type: 'record' as const,
         workspaceId: actor.workspaceId,

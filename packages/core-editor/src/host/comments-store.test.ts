@@ -33,7 +33,7 @@ test('CommentsStore persists threads, replies, status updates, and cascades root
     assert.equal(isAllocatedRecordId(root.id), true)
     assert.equal(root.threadId, root.id)
     assert.equal(root.status, 'open')
-    assert.equal(root.anchor?.quote, '按天分组')
+    assert.equal(root.anchor && 'quote' in root.anchor ? root.anchor.quote : undefined, '按天分组')
 
     const reply = await store.createAsync({
       body: '好的，我来补上',
@@ -78,6 +78,45 @@ test('commentsCollection hides from sidebar by default and filters by targetPath
   const listA = await col.list!({ filter: { targetPath: '/pages/a' } })
   assert.equal(listA.length, 1)
   assert.equal(listA[0]!.body, '批注 A')
+  store.dispose()
+})
+
+test('CommentsStore and commentsCollection persist ui-element anchors and optional titles', async () => {
+  const store = new CommentsStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const col = commentsCollection(store)
+  const uiAnchor = {
+    kind: 'ui-element' as const,
+    route: '/agents/s-1?tab=chat',
+    selector: '[data-testid="chrome-settings"]',
+    testId: 'chrome-settings',
+    tagName: 'button',
+    textPreview: '设置',
+    rect: { x: 10, y: 20, width: 180, height: 32, viewportW: 1440, viewportH: 900 },
+    computedStyles: { fontSize: '14px', padding: '8px', display: 'flex' },
+    screenshotUrl: '/api/db/file/ui-shot-1.png',
+  }
+  const [created] = await col.create!([
+    {
+      title: '侧栏按钮间距偏大',
+      body: '建议将左右内边距从 8px 调整为 6px',
+      targetPath: '/agents/s-1',
+      status: 'open',
+      anchor: JSON.stringify(uiAnchor),
+    },
+  ])
+  assert.ok(created)
+  assert.equal(created.title, '侧栏按钮间距偏大')
+  assert.equal(created.targetPath, '/agents/s-1')
+  assert.equal(created.status, 'open')
+  const parsed = JSON.parse(String(created.anchor)) as typeof uiAnchor
+  assert.equal(parsed.kind, 'ui-element')
+  assert.equal(parsed.selector, '[data-testid="chrome-settings"]')
+  assert.equal(parsed.screenshotUrl, '/api/db/file/ui-shot-1.png')
+  assert.equal(parsed.computedStyles.fontSize, '14px')
+
+  const updated = await col.update!(created.id, { status: 'resolved' })
+  assert.equal(updated.status, 'resolved')
+  assert.equal(updated.title, '侧栏按钮间距偏大')
   store.dispose()
 })
 

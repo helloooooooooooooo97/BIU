@@ -1,3 +1,4 @@
+import { isUiElementCommentAnchor } from '@biu/type-file-system'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { AuthorizationPort, PermissionAction } from '@biu/host-runtime/ports'
 import {
@@ -45,6 +46,16 @@ export function canActOnComment(
     return false
   }
   if (targetResource.collection === COMMENTS_COLLECTION_PATH) {
+    if (isUiElementCommentAnchor(targetResource.record?.anchor)) {
+      if (action === 'resource:read' || action === 'resource:list' || action === 'resource:comment' || action === 'resource:update') {
+        return Boolean(actor.accountId)
+      }
+      if (action === 'resource:delete') {
+        const authorId = host.tags.recordMeta(COMMENTS_COLLECTION_PATH, commentId)?.createdBy?.accountId
+        if (!authorId || authorId === actor.accountId) return true
+        return Boolean(host.collabStore()?.isSuperAdmin?.(actor.accountId))
+      }
+    }
     return false
   }
   if (!authorization.authorize) return false
@@ -158,6 +169,23 @@ export async function canActOnCommentAsync(
     return false
   }
   if (targetResource.collection === COMMENTS_COLLECTION_PATH) {
+    if (isUiElementCommentAnchor(targetResource.record?.anchor)) {
+      if (action === 'resource:read' || action === 'resource:list' || action === 'resource:comment' || action === 'resource:update') {
+        return Boolean(actor.accountId)
+      }
+      if (action === 'resource:delete') {
+        const meta =
+          typeof host.tags.recordMetaAsync === 'function'
+            ? await host.tags.recordMetaAsync(COMMENTS_COLLECTION_PATH, commentId)
+            : host.tags.recordMeta(COMMENTS_COLLECTION_PATH, commentId)
+        const authorId = meta?.createdBy?.accountId
+        if (!authorId || authorId === actor.accountId) return true
+        const collabStore = host.collabStore()
+        return collabStore?.isSuperAdminAsync
+          ? await collabStore.isSuperAdminAsync(actor.accountId)
+          : Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
+      }
+    }
     return false
   }
   const primary = await authorization.authorizeAsync(actor, action, targetResource)

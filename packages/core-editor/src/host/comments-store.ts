@@ -1,4 +1,11 @@
-import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
+import {
+  allocateRecordId,
+  isAssignableRecordId,
+  parseUiElementCommentAnchor,
+  recordBuiltinValues,
+  type DbRecord,
+  type UiElementCommentAnchor,
+} from '@biu/type-file-system'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
@@ -27,7 +34,7 @@ export type CommentAnchorEndpoint = {
   offset: number
 }
 
-export type CommentAnchor = {
+export type TextCommentAnchor = {
   blockId: string
   quote: string
   startQuote?: string
@@ -37,6 +44,8 @@ export type CommentAnchor = {
   offset: number
   end?: CommentAnchorEndpoint
 }
+
+export type CommentAnchor = TextCommentAnchor | UiElementCommentAnchor
 
 export type CommentRow = {
   id: string
@@ -55,6 +64,7 @@ export type CommentRow = {
 
 export type CommentInput = {
   id?: string
+  title?: string
   body: string
   targetPath: string
   threadId?: string
@@ -108,6 +118,9 @@ export function normalizeCommentAnchor(value: unknown): CommentAnchor | null {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
+  if (obj.kind === 'ui-element') {
+    return parseUiElementCommentAnchor(obj)
+  }
   const quote = String(obj.quote ?? '')
   const startQuote = typeof obj.startQuote === 'string' && obj.startQuote ? obj.startQuote : undefined
   const originalQuote = typeof obj.originalQuote === 'string' && obj.originalQuote ? obj.originalQuote : undefined
@@ -136,6 +149,12 @@ export function normalizeCommentStatus(value: unknown): CommentStatus {
 function summarizeBody(body: string) {
   const line = body.replace(/\s+/g, ' ').trim()
   return line.length > 60 ? `${line.slice(0, 60)}…` : line || '批注'
+}
+
+function normalizeCommentTitle(title: unknown, body: string): string {
+  const explicit = String(title ?? '').replace(/\s+/g, ' ').trim()
+  if (explicit) return explicit.length > 120 ? `${explicit.slice(0, 119)}…` : explicit
+  return summarizeBody(body)
 }
 
 function rowFromSql(row: SqlCommentRow): CommentRow {
@@ -389,7 +408,7 @@ export class CommentsStore {
     const threadId = String(input.threadId ?? '').trim() || parentId || id
     const row: CommentRow = {
       id,
-      title: summarizeBody(body),
+      title: normalizeCommentTitle(input.title, body),
       body,
       targetPath,
       threadId,
@@ -428,6 +447,7 @@ export class CommentsStore {
   async updateAsync(
     id: string,
     patch: {
+      title?: string
       body?: string
       status?: CommentStatus
       anchor?: CommentAnchor | string | null
@@ -442,9 +462,15 @@ export class CommentsStore {
     const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
     const status = patch.status !== undefined ? normalizeCommentStatus(patch.status) : cur.status
     const anchor = patch.anchor !== undefined ? normalizeCommentAnchor(patch.anchor) : cur.anchor
+    const title =
+      patch.title !== undefined
+        ? normalizeCommentTitle(patch.title, body)
+        : patch.body !== undefined && cur.title === summarizeBody(cur.body)
+          ? summarizeBody(body)
+          : cur.title
     const next: CommentRow = {
       ...cur,
-      title: summarizeBody(body),
+      title,
       body,
       status,
       anchor,

@@ -1,5 +1,5 @@
 import { isRegisteredBuiltinPlugin } from '@biu/host-runtime/ports'
-import type { CollectionSpec } from '@biu/type-file-system'
+import { isUiElementCommentAnchor, type CollectionSpec } from '@biu/type-file-system'
 import {
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
@@ -42,6 +42,9 @@ export function resolveScopeTarget(
     }
   }
   if (collection === COMMENTS_COLLECTION_PATH) {
+    if (isUiElementCommentAnchor(row?.anchor)) {
+      return { collection, id }
+    }
     const targetPath = String(row?.targetPath ?? '').trim()
     const parsed = targetPath ? splitResourcePath(targetPath) : null
     if (parsed?.collection && parsed.recordId && parsed.collection !== COMMENTS_COLLECTION_PATH) {
