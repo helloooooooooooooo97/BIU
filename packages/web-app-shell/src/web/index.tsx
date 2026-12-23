@@ -74,6 +74,7 @@ import {
   useShellEventBridges,
   useShellSearchState,
 } from './use-shell-workspace-sync.ts'
+import { GlobalUiAnnotatorOverlay } from './ui-annotator/ui-annotator-overlay.tsx'
 import {
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
@@ -790,6 +791,7 @@ function Shell(props: SlotProps) {
           onClose={closeSearch}
         />
       ) : null}
+      <GlobalUiAnnotatorOverlay />
       {props.renderSlot('root-overlays')}
     </div>
   )

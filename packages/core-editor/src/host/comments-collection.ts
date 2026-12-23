@@ -199,15 +199,15 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
       sidebar: false,
       icon: 'chat',
       blurb:
-        '编辑器文档批注与回复。按 targetPath（如 /pages/xxx）关联记录；threadId 标识同一批注串，parentId 非空表示回复。status=open|resolved。anchor 为 JSON（blockId/quote/prefix/suffix/offset）。',
+        '编辑器文档批注、全局 UI 样式批注与回复。按 targetPath（如 /pages/xxx 或 UI 路由）关联目标；threadId 标识同一批注串，parentId 非空表示回复。status=open|resolved。anchor 为 JSON（文档批注含 blockId/quote/prefix/suffix/offset；UI 批注含 kind="ui-element"/route/selector/rect/computedStyles/screenshotUrl）。',
       order: 19,
     },
     records: { update: true, create: true, delete: true, allocateId: true },
     schema: {
       labelField: 'title',
-      columns: ['title', 'targetPath', 'status', 'author', 'updatedAt'],
+      columns: ['title', 'targetPath', 'anchor', 'status', 'author', 'updatedAt'],
       fields: {
-        title: { type: 'string', label: '摘要' },
+        title: { type: 'string', label: '摘要', writable: true },
         body: { type: 'string', label: '内容', writable: true },
         targetPath: { type: 'string', label: '目标文档', writable: true },
         threadId: { type: 'string', label: '批注串', writable: true },
@@ -234,6 +234,7 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
       for (const fields of rows) {
         const created = await store.createAsync({
           id: typeof fields.id === 'string' ? fields.id : undefined,
+          title: typeof fields.title === 'string' && fields.title.trim() ? fields.title.trim() : undefined,
           body: String(fields.body ?? fields.title ?? ''),
           targetPath: String(fields.targetPath ?? ''),
           threadId: typeof fields.threadId === 'string' ? fields.threadId : undefined,
@@ -248,6 +249,7 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
     },
     update: async (id, patch) => {
       const updated = await store.updateAsync(id, {
+        ...(patch.title !== undefined ? { title: String(patch.title) } : {}),
         ...(patch.body !== undefined ? { body: String(patch.body) } : {}),
         ...(patch.status !== undefined ? { status: normalizeCommentStatus(patch.status) } : {}),
         ...(patch.anchor !== undefined ? { anchor: normalizeCommentAnchor(patch.anchor) } : {}),

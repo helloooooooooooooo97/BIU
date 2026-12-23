@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { ShellSidePlaces } from '../shell-notices.tsx'
+import {
+  buildStableSelector,
+  captureUiElementAnchor,
+  locateUiAnchorElement,
+  sampleElementStyles,
+} from './dom-sampler.ts'
+import {
+  GlobalUiAnnotatorOverlay,
+  isAnnotatorToggleShortcut,
+} from './ui-annotator-overlay.tsx'
+import { resetUiAnnotatorStoreForTests, setUiAnnotatorActive } from './store.ts'
+
+describe('Global UI annotator DOM sampling utilities', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('builds stable selectors prioritizing data-testid, id, and semantic classes', () => {
+    const root = document.createElement('div')
+    root.innerHTML = `
+      <section class="panel-card flex gap-2">
+        <button data-testid="primary-cta">保存</button>
+        <div id="custom-header">标题</div>
+        <span class="badge-pill text-sm">标签</span>
+      </section>
+    `
+    document.body.appendChild(root)
+
+    const cta = root.querySelector('[data-testid="primary-cta"]') as HTMLElement
+    const header = root.querySelector('#custom-header') as HTMLElement
+    const badge = root.querySelector('.badge-pill') as HTMLElement
+
+    assert.equal(buildStableSelector(cta), '[data-testid="primary-cta"]')
+    assert.equal(buildStableSelector(header), '#custom-header')
+    assert.match(buildStableSelector(badge), /span\.badge-pill/)
+  })
+
+  it('samples key computed visual styles and captures a structured ui-element anchor', () => {
+    const btn = document.createElement('button')
+    btn.setAttribute('data-testid', 'sample-target')
+    btn.textContent = '发布版本'
+    btn.style.fontSize = '14px'
+    btn.style.fontWeight = '600'
+    btn.style.lineHeight = '20px'
+    btn.style.color = 'rgb(17, 24, 39)'
+    btn.style.backgroundColor = 'rgb(243, 244, 246)'
+    btn.style.padding = '6px 12px'
+    btn.style.margin = '4px'
+    btn.style.gap = '8px'
+    btn.style.borderRadius = '8px'
+    btn.style.display = 'inline-flex'
+    btn.style.width = '120px'
+    btn.style.height = '32px'
+    btn.getBoundingClientRect = () =>
+      ({ left: 40, top: 80, right: 160, bottom: 112, width: 120, height: 32, x: 40, y: 80, toJSON: () => ({}) }) as DOMRect
+    document.body.appendChild(btn)
+
+    const styles = sampleElementStyles(btn)
+    assert.equal(styles.fontSize, '14px')
+    assert.equal(styles.fontWeight, '600')
+    assert.equal(styles.lineHeight, '20px')
+    assert.equal(styles.color, 'rgb(17, 24, 39)')
+    assert.equal(styles.backgroundColor, 'rgb(243, 244, 246)')
+    assert.equal(styles.padding, '6px 12px')
+    assert.equal(styles.margin, '4px')
+    assert.equal(styles.gap, '8px')
+    assert.equal(styles.borderRadius, '8px')
+    assert.equal(styles.display, 'inline-flex')
+    assert.equal(styles.width, '120px')
+    assert.equal(styles.height, '32px')
+
+    const anchor = captureUiElementAnchor(btn, '/agents/s-1?view=full', 100, 96)
+    assert.equal(anchor.kind, 'ui-element')
+    assert.equal(anchor.route, '/agents/s-1?view=full')
+    assert.equal(anchor.selector, '[data-testid="sample-target"]')
+    assert.equal(anchor.testId, 'sample-target')
+    assert.equal(anchor.tagName, 'button')
+    assert.equal(anchor.textPreview, '发布版本')
+    assert.equal(anchor.rect.x, 40)
+    assert.equal(anchor.rect.y, 80)
+    assert.equal(anchor.rect.width, 120)
+    assert.equal(anchor.rect.height, 32)
+    assert.equal(anchor.offsetRatioX, 0.5)
+    assert.equal(anchor.offsetRatioY, 0.5)
+    assert.equal(locateUiAnchorElement(anchor), btn)
+  })
+})
+
+describe('Global UI annotator sidebar entry, zero-interference mode, and /comments persistence', () => {
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    resetUiAnnotatorStoreForTests()
+  })
+
+  afterEach(() => {
+    cleanup()
+    resetUiAnnotatorStoreForTests()
+    globalThis.fetch = originalFetch
+    vi.restoreAllMocks()
+  })
+
+  it('places 批注 directly above 设置 in ShellSidePlaces, opens /comments on main click, and toggles mode via right icon', () => {
+    const reveals: unknown[] = []
+    const onReveal = (event: Event) => {
+      reveals.push((event as CustomEvent).detail)
+    }
+    window.addEventListener('biu:inspector-reveal', onReveal)
+
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/agents/s-1']}>
+          <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
+        </MemoryRouter>,
+      )
+
+      const places = view.getByTestId('shell-side-places')
+      const navButtons = Array.from(places.querySelectorAll('button.app-side-actions-item'))
+      const commentsBtn = view.getByTestId('chrome-comments')
+      const settingsBtn = view.getByTestId('chrome-settings')
+      const toggleBtn = view.getByTestId('chrome-annotator-toggle')
+
+      // 批注 sits directly above 设置
+      assert.equal(navButtons.indexOf(commentsBtn) + 1, navButtons.indexOf(settingsBtn))
+
+      // Primary click opens /comments workbench view
+      fireEvent.click(commentsBtn)
+      assert.equal(reveals.length, 1)
+      assert.deepEqual(reveals[0], { collection: '/comments', unique: true })
+
+      // Right-side icon toggles annotator mode without triggering navigation
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false')
+      fireEvent.click(toggleBtn)
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true')
+      assert.equal(reveals.length, 1)
+
+      fireEvent.click(toggleBtn)
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false')
+    } finally {
+      window.removeEventListener('biu:inspector-reveal', onReveal)
+    }
+  })
+
+  it('hides all pins and overlays when annotator mode is OFF, shows open pins when ON, and creates /comments records', async () => {
+    const requests: Array<{ url: string; method: string; body?: string }> = []
+    const storedComments: Array<Record<string, unknown>> = [
+      {
+        id: 'cmt-open-1',
+        title: '按钮圆角不统一',
+        body: '圆角需要改为 8px',
+        targetPath: '/agents/s-1',
+        threadId: 'cmt-open-1',
+        parentId: '',
+        status: 'open',
+        author: 'Alice',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/agents/s-1',
+          selector: '[data-testid="target-widget"]',
+          testId: 'target-widget',
+          tagName: 'button',
+          rect: { x: 20, y: 20, width: 120, height: 36, viewportW: 1280, viewportH: 800 },
+          computedStyles: { borderRadius: '4px', fontSize: '14px' },
+          offsetRatioX: 0.5,
+          offsetRatioY: 0.5,
+        }),
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: 'cmt-resolved-2',
+        title: '已修复的问题',
+        body: '已处理',
+        targetPath: '/agents/s-1',
+        threadId: 'cmt-resolved-2',
+        parentId: '',
+        status: 'resolved',
+        author: 'Bob',
+        anchor: JSON.stringify({
+          kind: 'ui-element',
+          route: '/agents/s-1',
+          selector: '[data-testid="target-widget"]',
+          testId: 'target-widget',
+          tagName: 'button',
+          rect: { x: 20, y: 20, width: 120, height: 36, viewportW: 1280, viewportH: 800 },
+          computedStyles: { borderRadius: '8px' },
+        }),
+        createdAt: 900,
+        updatedAt: 950,
+      },
+    ]
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const bodyStr = typeof init?.body === 'string' ? init.body : undefined
+      requests.push({ url, method, body: bodyStr })
+
+      if (url.includes('/api/db/list')) {
+        return new Response(JSON.stringify({ items: storedComments }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/db/file/hash/')) {
+        return new Response(
+          JSON.stringify({ ok: true, name: 'hash-shot-123.png', href: '/api/db/file/hash-shot-123.png' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/db/create')) {
+        const parsed = JSON.parse(bodyStr ?? '{}') as { path: string; records: Array<Record<string, unknown>> }
+        const rec = parsed.records[0]!
+        const created = {
+          id: 'cmt-new-3',
+          title: rec.title || rec.body,
+          body: rec.body,
+          targetPath: rec.targetPath,
+          threadId: rec.threadId || 'cmt-new-3',
+          parentId: rec.parentId || '',
+          status: rec.status || 'open',
+          anchor: rec.anchor,
+          author: 'Tester',
+          createdAt: 2000,
+          updatedAt: 2000,
+        }
+        storedComments.push(created)
+        return new Response(JSON.stringify({ items: [created] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/db/update')) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/s-1?tab=chat']}>
+        <button data-testid="target-widget" type="button">
+          测试按钮
+        </button>
+        <GlobalUiAnnotatorOverlay />
+      </MemoryRouter>,
+    )
+
+    const targetWidget = view.getByTestId('target-widget')
+    targetWidget.getBoundingClientRect = () =>
+      ({ left: 20, top: 20, right: 140, bottom: 56, width: 120, height: 36, x: 20, y: 20, toJSON: () => ({}) }) as DOMRect
+
+    // 1. Inactive mode: ZERO pins, ZERO status bar, ZERO overlays
+    assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
+    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-resolved-2'), null)
+
+    // 2. Enable via Mod+Shift+. shortcut
+    assert.equal(
+      isAnnotatorToggleShortcut(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'Period', key: '>' })),
+      true,
+    )
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { metaKey: true, shiftKey: true, code: 'Period', key: '>' }))
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+
+    // Status bar & open pin appear; resolved comment stays hidden
+    assert.ok(view.getByTestId('ui-annotator-status-bar'))
+    assert.ok(view.getByTestId('ui-annotator-pin-cmt-open-1'))
+    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-resolved-2'), null)
+
+    // 3. Click element to sample & submit a new UI comment into /comments
+    await act(async () => {
+      fireEvent.click(targetWidget, { clientX: 60, clientY: 38 })
+      await Promise.resolve()
+    })
+    assert.ok(view.getByTestId('ui-annotator-draft-popover'))
+
+    fireEvent.change(view.getByTestId('ui-annotator-draft-title'), { target: { value: '按钮对比度不足' } })
+    fireEvent.change(view.getByTestId('ui-annotator-draft-body'), { target: { value: '深色模式下文字对比度偏低' } })
+
+    // Paste an image into the draft popover
+    const pastedFile = new File(['png-bytes'], 'paste.png', { type: 'image/png' })
+    fireEvent.paste(view.getByTestId('ui-annotator-draft-popover'), {
+      clipboardData: {
+        files: [pastedFile],
+        items: [],
+        getData: () => '',
+      },
+    })
+
+    await act(async () => {
+      fireEvent.click(view.getByTestId('ui-annotator-draft-submit'))
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 10))
+    })
+
+    const uploadReq = requests.find((r) => r.url.includes('/api/db/file/hash/'))
+    assert.ok(uploadReq, 'expected pasted screenshot to be uploaded via /api/db/file/hash/')
+    assert.equal(uploadReq.method, 'PUT')
+
+    const createReq = requests.find((r) => r.url.includes('/api/db/create'))
+    assert.ok(createReq, 'expected comment to be created via /api/db/create')
+    const createPayload = JSON.parse(createReq.body ?? '{}') as {
+      path: string
+      records: Array<{ title?: string; body: string; targetPath: string; status: string; anchor: string }>
+    }
+    assert.equal(createPayload.path, '/comments')
+    assert.equal(createPayload.records[0]?.title, '按钮对比度不足')
+    assert.equal(createPayload.records[0]?.body, '深色模式下文字对比度偏低')
+    assert.equal(createPayload.records[0]?.targetPath, '/agents/s-1')
+    assert.equal(createPayload.records[0]?.status, 'open')
+    const createdAnchor = JSON.parse(createPayload.records[0]!.anchor) as Record<string, unknown>
+    assert.equal(createdAnchor.kind, 'ui-element')
+    assert.equal(createdAnchor.route, '/agents/s-1?tab=chat')
+    assert.equal(createdAnchor.selector, '[data-testid="target-widget"]')
+    assert.equal(createdAnchor.screenshotUrl, '/api/db/file/hash-shot-123.png')
+
+    // 4. Exit annotator mode -> pins & status bar disappear immediately
+    await act(async () => {
+      setUiAnnotatorActive(false)
+      await Promise.resolve()
+    })
+    assert.equal(view.queryByTestId('ui-annotator-status-bar'), null)
+    assert.equal(view.queryByTestId('ui-annotator-pin-cmt-open-1'), null)
+  })
+})

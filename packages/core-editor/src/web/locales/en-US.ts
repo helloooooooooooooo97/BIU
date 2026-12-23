@@ -85,6 +85,15 @@ export const enUS = {
   'comment.aiReplyLine': 'Reply ({author}): {body}',
   'comment.aiLabelPrefix': 'Comment: {body}',
   'comment.aiLabelFallback': 'Comment',
+  'comment.ui.contextHeading': 'Annotation Context',
+  'comment.ui.screenshotAlt': 'UI element screenshot',
+  'comment.ui.route': 'Route',
+  'comment.ui.selector': 'CSS Selector',
+  'comment.ui.element': 'Target Element',
+  'comment.ui.rect': 'Rect & Viewport',
+  'comment.ui.quote': 'Quoted Text',
+  'comment.ui.copyJson': 'Copy JSON Context',
+  'comment.ui.copied': 'Copied',
 
   // Content views & detail tools
   'view.doc': 'Document',

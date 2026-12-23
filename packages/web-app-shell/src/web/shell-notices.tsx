@@ -8,7 +8,16 @@ import { emitAppEvent, onAppEvent, onAppEvents, type UiToastEventDetail } from '
 import { apiFetch } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import {
+  BellIcon,
+  ChatBubbleLeftEllipsisIcon,
+  CheckIcon,
+  Cog6ToothIcon,
+  HomeIcon,
+  MagnifyingGlassIcon,
+  ViewfinderCircleIcon,
+  XMarkIcon,
+} from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'
@@ -26,6 +35,9 @@ import {
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import { getAccountMe, isLandingPreview, readAccountToken } from './shell-account-api.ts'
 import { openDefaultWorkbench, useWorkbenchState } from './workbench-store.ts'
+import { toggleUiAnnotatorActive, useUiAnnotatorState } from './ui-annotator/store.ts'
+import { openAllCommentsWorkbench } from './ui-annotator/ui-annotator-overlay.tsx'
+import { ANNOTATOR_IGNORE_ATTR } from './ui-annotator/dom-sampler.ts'
 
 function SideAction({
   title,
@@ -813,6 +825,7 @@ export function ShellSidePlaces({
   const t = useT('shell')
   const [notifyOpen, setNotifyOpen] = useState(false)
   const workbenchState = useWorkbenchState()
+  const { active: annotating } = useUiAnnotatorState()
   const exploreActive = inspectorOpen && workbenchState.mode === 'independent'
 
   return (
@@ -842,6 +855,34 @@ export function ShellSidePlaces({
           onExplore?.()
         }}
       />
+      <div className="shell-side-action-row" data-testid="chrome-comments-row">
+        <SideAction
+          title={t('notices.comments')}
+          testId="chrome-comments"
+          icon={<ChatBubbleLeftEllipsisIcon {...chromeIcon} />}
+          onClick={() => {
+            setNotifyOpen(false)
+            openAllCommentsWorkbench()
+            onExplore?.()
+          }}
+        />
+        <button
+          type="button"
+          className={`shell-side-action-toggle${annotating ? ' is-active' : ''}`}
+          data-testid="chrome-annotator-toggle"
+          aria-pressed={annotating}
+          aria-label={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
+          title={annotating ? t('notices.annotatorDisable') : t('notices.annotatorEnable')}
+          {...{ [ANNOTATOR_IGNORE_ATTR]: '1' }}
+          onClick={(event) => {
+            event.stopPropagation()
+            setNotifyOpen(false)
+            toggleUiAnnotatorActive()
+          }}
+        >
+          <ViewfinderCircleIcon {...chromeIcon} />
+        </button>
+      </div>
       <SideAction
         title={t('notices.settings')}
         testId="chrome-settings"

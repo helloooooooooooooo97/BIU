@@ -55,6 +55,7 @@ export * from './schema/collection.ts'
 export * from './schema/content-jump.ts'
 export * from './schema/record-patch.ts'
 export * from './record-templates.ts'
+export * from './comment-anchor.ts'
 
 declare module 'cordis' {
   interface Context {

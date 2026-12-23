@@ -23,9 +23,14 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
   }
   decorate(path: string, chrome: CollectionChrome) {
     this.paths.push(path)
-    assert.equal(chrome.Content, RecordEditor)
-    assert.equal(chrome.DetailTools, undefined)
-    assert.ok(chrome.DetailBar)
+    if (path === DEFAULT_CHROME_PATH) {
+      assert.equal(chrome.Content, RecordEditor)
+      assert.equal(chrome.DetailTools, undefined)
+      assert.ok(chrome.DetailBar)
+    } else if (path === '/comments') {
+      assert.ok(chrome.cells?.anchor)
+      assert.ok(chrome.panes?.length)
+    }
     return { dispose() {} }
   }
   registerView(path: string, view: CollectionViewType) {
@@ -68,7 +73,7 @@ test('core-editor paints Content as the default for every file body', async () =
   const ctx = new Context()
   const ui = new FakeDatabaseUi(ctx)
   await ctx.plugin(editorUi)
-  assert.deepEqual(ui.paths, [DEFAULT_CHROME_PATH])
+  assert.deepEqual(ui.paths, [DEFAULT_CHROME_PATH, '/comments'])
   assert.deepEqual(ui.registered, [])
   assert.deepEqual(ui.content.map((item) => item.id), ['doc', 'outline', 'source'])
   assert.equal(ui.content.every((item) => item.path === DEFAULT_CHROME_PATH), true)

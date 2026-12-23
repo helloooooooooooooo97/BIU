@@ -15,7 +15,8 @@
     "./editor-schema": "./src/editor-schema.ts",
     "./mention-markup": "./src/mention-markup.ts",
     "./page-block-fence": "./src/page-block-fence.ts",
-    "./yjs-wire": "./src/yjs-wire.ts"
+    "./yjs-wire": "./src/yjs-wire.ts",
+    "./comment-anchor": "./src/comment-anchor.ts"
   },
   "dependencies": {
     "@tiptap/pm": "3.30.5",
