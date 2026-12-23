@@ -2,6 +2,7 @@ import './comments-chrome.css'
 import './locales/index.ts'
 import { useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
+import { ImageLightbox } from '@biu/biu-ui'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import {
   formatUiAnchorSummary,
@@ -33,7 +34,9 @@ function parseTextAnchorQuote(raw: unknown): { quote: string; blockId: string } 
   return { quote, blockId }
 }
 
-function CommentAnchorCell({ value, fallback }: FsCellProps) {
+export function CommentAnchorCell({ value, fallback }: FsCellProps) {
+  const t = useT(EDITOR_I18N_NS)
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const ui = parseUiElementCommentAnchor(value)
   if (ui) {
     const summary = formatUiAnchorSummary(ui)
@@ -42,18 +45,41 @@ function CommentAnchorCell({ value, fallback }: FsCellProps) {
       .map((item) => `${item.key}: ${item.value}`)
       .join(' · ')
     const tip = [ui.route, ui.selector, styles].filter(Boolean).join('\n')
+    const screenshots = listUiAnchorScreenshots(ui)
+    const thumbSrc = ui.screenshotUrl ?? screenshots[0]
     return (
       <span className="comment-anchor-cell" data-testid="comment-ui-anchor-cell" title={tip}>
-        {ui.screenshotUrl ? (
-          <img
-            className="comment-anchor-thumb"
-            src={ui.screenshotUrl}
-            alt=""
-            data-testid="comment-ui-anchor-thumb"
-          />
+        {thumbSrc ? (
+          <button
+            type="button"
+            className="comment-anchor-thumb-btn"
+            aria-label={t('image.zoom')}
+            onClick={(event) => {
+              event.stopPropagation()
+              setLightboxSrc(thumbSrc)
+            }}
+          >
+            <img
+              className="comment-anchor-thumb"
+              src={thumbSrc}
+              alt={t('comment.ui.screenshotAlt')}
+              data-testid="comment-ui-anchor-thumb"
+            />
+          </button>
         ) : null}
         <span className="comment-anchor-badge">UI</span>
         <span className="comment-anchor-code">{summary}</span>
+        {lightboxSrc ? (
+          <ImageLightbox
+            src={lightboxSrc}
+            alt={t('comment.ui.screenshotAlt')}
+            items={screenshots.length > 1 ? screenshots : [lightboxSrc]}
+            zIndex={1300}
+            testId="comment-image-lightbox"
+            onActive={setLightboxSrc}
+            onClose={() => setLightboxSrc(null)}
+          />
+        ) : null}
       </span>
     )
   }
@@ -68,11 +94,12 @@ function CommentAnchorCell({ value, fallback }: FsCellProps) {
   return <span>{fallback}</span>
 }
 
-function CommentContextDetailPane({ record }: FsDetailPaneProps) {
+export function CommentContextDetailPane({ record }: FsDetailPaneProps) {
   const t = useT(EDITOR_I18N_NS)
   const [status, setStatus] = useState<'open' | 'resolved'>(record.status === 'resolved' ? 'resolved' : 'open')
   const [updating, setUpdating] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
 
   const ui = parseUiElementCommentAnchor(record.anchor)
   const textAnchor = ui ? null : parseTextAnchorQuote(record.anchor)
@@ -125,21 +152,32 @@ function CommentContextDetailPane({ record }: FsDetailPaneProps) {
           {screenshots.length ? (
             <div className="comment-detail-shots" data-testid="comment-detail-screenshots">
               {screenshots.map((url) => (
-                <a
+                <button
                   key={url}
-                  href={url}
-                  target="_blank"
-                  rel="noreferrer noopener"
+                  type="button"
                   className="comment-detail-shot-link"
+                  aria-label={t('image.zoom')}
+                  onClick={() => setLightboxSrc(url)}
                 >
                   <img
                     className="comment-detail-shot-img"
                     src={url}
                     alt={t('comment.ui.screenshotAlt')}
                   />
-                </a>
+                </button>
               ))}
             </div>
+          ) : null}
+          {lightboxSrc ? (
+            <ImageLightbox
+              src={lightboxSrc}
+              alt={t('comment.ui.screenshotAlt')}
+              items={screenshots}
+              zIndex={1300}
+              testId="comment-image-lightbox"
+              onActive={setLightboxSrc}
+              onClose={() => setLightboxSrc(null)}
+            />
           ) : null}
 
           <div className="comment-detail-meta-grid" data-testid="comment-detail-ui-meta">
