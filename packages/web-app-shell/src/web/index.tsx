@@ -41,6 +41,10 @@ import {
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
+import { ChatSplitStage } from './chat-split-pane.tsx'
+import { chatSplitStore } from './chat-split-store.ts'
+import { ROOT_LEAF_ID, isSplitTree } from './workbench-split-tree.ts'
+import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { AuthGate } from './shell-auth-gate.tsx'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
@@ -446,6 +450,30 @@ function Shell(props: SlotProps) {
     })
   }, [location.pathname, navigate])
 
+  const chatIsSplit = useStore(chatSplitStore, (s) => isSplitTree(s.splitTree))
+  const handleChatSplitRight = useCallback(() => {
+    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'row', agentId)
+  }, [agentId])
+  const handleChatSplitDown = useCallback(() => {
+    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'column', agentId)
+  }, [agentId])
+  const handleChatCollapseSplits = useCallback(() => {
+    chatSplitStore.getState().collapseAll()
+  }, [])
+  const handleOpenSplitAgentInMain = useCallback(
+    (targetAgentId: string) => {
+      if (!targetAgentId) return
+      applyChatCollapsed(false)
+      if (isWorkbenchAppPath(location.pathname)) {
+        setActiveChatTarget({ kind: 'session', id: targetAgentId })
+        void sessionView.load(targetAgentId)
+      } else {
+        navigate(sessionAppPath(targetAgentId))
+      }
+    },
+    [applyChatCollapsed, location.pathname, navigate, sessionView, setActiveChatTarget],
+  )
+
   const chatHeader = (
     <header className="chat-view-header" data-biu-ignore>
       <div className="chat-view-header-left min-w-0">
@@ -509,6 +537,10 @@ function Shell(props: SlotProps) {
           useSessionView={useSessionView}
           sessionView={sessionView}
           localOnly={workspaceLocation === 'device'}
+          isSplit={chatIsSplit}
+          onSplitRight={agentId ? handleChatSplitRight : undefined}
+          onSplitDown={agentId ? handleChatSplitDown : undefined}
+          onCollapseSplits={chatIsSplit ? handleChatCollapseSplits : undefined}
           onStartRename={() => setRenamingTitle(true)}
           onOpenConfig={() => {
             setConfigTargetAgentId(null)
@@ -690,7 +722,13 @@ function Shell(props: SlotProps) {
               renderSlot={props.renderSlot}
             />
           ) : (
-            <>
+            <ChatSplitStage
+              store={chatSplitStore}
+              sessionSource={sessionSource}
+              primaryAgentId={routeAgentId ?? agentId}
+              slots={slots}
+              onOpenInMain={handleOpenSplitAgentInMain}
+            >
               {chatHeader}
               <AgentMainPanels
                 renderSlot={props.renderSlot}
@@ -698,7 +736,7 @@ function Shell(props: SlotProps) {
                 showCenter={activeModule === 'agent'}
                 agentView={activeAgentView}
               />
-            </>
+            </ChatSplitStage>
           )}
         </div>
         <PluginModuleStage
@@ -829,6 +867,7 @@ export function apply(ctx: Context) {
         dock: { kind: 'list' },
         stage: { kind: 'list' },
         'stage-aside': { kind: 'single' },
+        'chat-split-pane': { kind: 'single' },
         trajectory: { kind: 'list' },
         usage: { kind: 'list' },
         project: { kind: 'single' },

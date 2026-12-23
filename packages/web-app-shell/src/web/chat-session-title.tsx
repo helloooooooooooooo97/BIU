@@ -40,6 +40,7 @@ import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
 import { BiuImportTrigger, getPagePrefs, LayoutPrefsMenu, ShareButton } from './data-bridge.ts'
+import { MergePanesIcon, SplitDownIcon, SplitRightIcon } from './workbench-split-view.tsx'
 
 export async function requestModelSessionRename(
   agentId: string,
@@ -674,12 +675,20 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
   localOnly,
   onStartRename,
   onOpenConfig,
+  isSplit = false,
+  onSplitRight,
+  onSplitDown,
+  onCollapseSplits,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
   localOnly: boolean
   onStartRename: () => void
   onOpenConfig: () => void
+  isSplit?: boolean
+  onSplitRight?: () => void
+  onSplitDown?: () => void
+  onCollapseSplits?: () => void
 }) {
   const t = useT('shell')
   const sessionSource = sessionView ?? useSessionView
@@ -871,6 +880,41 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
               <AdjustmentsHorizontalIcon className="size-3.5" aria-hidden />
               <span>{t('shell.config')}</span>
             </DropdownMenu.Item>
+            {onSplitRight || onSplitDown || (isSplit && onCollapseSplits) ? (
+              <>
+                <DropdownMenu.Separator className="inspector-tab-context-sep" />
+                {onSplitRight ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid="chat-more-split-right"
+                    onSelect={() => onSplitRight()}
+                  >
+                    <SplitRightIcon className="size-3.5" />
+                    <span>{t('workbench.tabMenu.splitRight')}</span>
+                  </DropdownMenu.Item>
+                ) : null}
+                {onSplitDown ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid="chat-more-split-down"
+                    onSelect={() => onSplitDown()}
+                  >
+                    <SplitDownIcon className="size-3.5" />
+                    <span>{t('workbench.tabMenu.splitDown')}</span>
+                  </DropdownMenu.Item>
+                ) : null}
+                {isSplit && onCollapseSplits ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid="chat-more-collapse-splits"
+                    onSelect={() => onCollapseSplits()}
+                  >
+                    <MergePanesIcon className="size-3.5" />
+                    <span>{t('workbench.tabMenu.collapseAll')}</span>
+                  </DropdownMenu.Item>
+                ) : null}
+              </>
+            ) : null}
             <DropdownMenu.Separator className="inspector-tab-context-sep" />
             <div className="inspector-pane-layout-prefs" data-testid="chat-more-layout-prefs">
               <LayoutPrefsMenu prefs={getPagePrefs()} className="is-anchored" />
