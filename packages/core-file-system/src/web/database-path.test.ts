@@ -56,6 +56,7 @@ test('views catalog source is a query filter', () => {
 test('members and views are system collections; blocks and comments are index data while tags are shareable public data', () => {
   assert.equal(isSystemCollection('/workspace-members'), true)
   assert.equal(isSystemCollection('/views'), true)
+  assert.equal(isSystemCollection('/automations'), true)
   assert.equal(isSystemCollection('/tags'), false)
   assert.equal(isIndexCollection('/tags'), false)
   assert.equal(isIndexCollection('/editor-blocks'), true)

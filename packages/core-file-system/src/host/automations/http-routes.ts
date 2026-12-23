@@ -1,8 +1,11 @@
-import { currentAccountId } from '@biu/host-runtime/data-paths'
-import { getAccountPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { normalizeAutomationCollectionPath, type AutomationRuleView } from '@biu/type-file-system'
 import { databaseHttpFailure, type DatabaseHttpRouteContext } from '../http-routes-shared.ts'
+import {
+  canManageAutomationRule as canManageRule,
+  canSeeAutomationRule as canSeeRule,
+  resolveAutomationActorAsync,
+} from './auth.ts'
 import type { AutomationEngine } from './engine.ts'
 import { validateCronMinimumInterval } from './scheduler.ts'
 import type { AutomationsStore, StoredAutomationRule } from './store.ts'
@@ -10,49 +13,8 @@ import type { AutomationsStore, StoredAutomationRule } from './store.ts'
 const MAX_ENABLED_RULES_PER_WORKSPACE = 50
 const MAX_PERSONAL_RULES_PER_USER = 15
 
-async function resolveActorRoleAsync(routeCtx: DatabaseHttpRouteContext) {
-  const workspaceId = resolveScopedWorkspaceId(routeCtx.ctx)
-  const accountId = currentAccountId()
-  const isDevice = routeCtx.activeDataLocation() !== 'cloud'
-  if (isDevice) {
-    return { workspaceId, accountId: accountId || 'local', isAdmin: true, isGuest: false, isDevice: true }
-  }
-  const account = getAccountPort(routeCtx.ctx)
-  if (!account?.store || !workspaceId) {
-    return { workspaceId, accountId, isAdmin: true, isGuest: false, isDevice: false }
-  }
-  if (!accountId) {
-    return { workspaceId, accountId: '', isAdmin: false, isGuest: true, isDevice: false }
-  }
-  const [ownerId, role, member] = await Promise.all([
-    account.store.workspaceOwnerIdAsync?.(workspaceId) ?? Promise.resolve(null),
-    account.store.memberRoleAsync?.(accountId, workspaceId) ?? Promise.resolve(null),
-    account.store.memberByIdAsync?.(workspaceId, accountId) ?? Promise.resolve(null),
-  ])
-  const isGuest = !member || member.member_kind !== 'member'
-  const isAdmin = !isGuest && (ownerId === accountId || role === 'owner' || role === 'admin')
-  return { workspaceId, accountId, isAdmin, isGuest, isDevice: false }
-}
-
-function canSeeRule(
-  rule: StoredAutomationRule,
-  actor: { accountId: string; isAdmin: boolean; isGuest: boolean },
-): boolean {
-  if (actor.isGuest) return false
-  if (actor.isAdmin) return true
-  if (rule.scope === 'workspace') return true
-  return rule.createdBy === actor.accountId || rule.createdBy === '' || actor.accountId === 'local'
-}
-
-function canManageRule(
-  rule: StoredAutomationRule,
-  actor: { accountId: string; isAdmin: boolean; isGuest: boolean },
-): boolean {
-  if (actor.isGuest) return false
-  if (actor.isAdmin) return true
-  if (rule.scope === 'workspace') return false
-  return rule.createdBy === actor.accountId || rule.createdBy === '' || actor.accountId === 'local'
-}
+const resolveActorRoleAsync = (routeCtx: DatabaseHttpRouteContext) =>
+  resolveAutomationActorAsync(routeCtx.ctx, routeCtx.activeDataLocation)
 
 async function readRawRequestBodyAsync(route: {
   req?: AsyncIterable<Buffer | string>

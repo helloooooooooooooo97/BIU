@@ -1,6 +1,7 @@
 import { isRegisteredBuiltinPlugin } from '@biu/host-runtime/ports'
 import { isUiElementCommentAnchor, type CollectionSpec } from '@biu/type-file-system'
 import {
+  AUTOMATIONS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
@@ -116,6 +117,7 @@ export function isBuiltinReadOnlyRecord(
 
 export function isNonPushdownCollection(collection: string): boolean {
   return (
+    collection === AUTOMATIONS_COLLECTION_PATH ||
     collection === COMMENTS_COLLECTION_PATH ||
     collection === EDITOR_BLOCKS_COLLECTION_PATH ||
     collection === TRASH_COLLECTION_PATH ||

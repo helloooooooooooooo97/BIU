@@ -2,11 +2,13 @@ import { isUiElementCommentAnchor } from '@biu/type-file-system'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { AuthorizationPort, PermissionAction } from '@biu/host-runtime/ports'
 import {
+  AUTOMATIONS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
 } from '../../paths.ts'
+import { canActOnAutomationRecord } from '../automations/auth.ts'
 import type { AccessPolicyCacheStore } from './cache-store.ts'
 import { isBuiltinReadOnlyRow, isRecordInWorkspace, resolveScopeTarget } from './scope-helpers.ts'
 import {
@@ -31,6 +33,30 @@ export function indexTagVisible(host: AccessPolicyHost, id: string, accountId: s
   if (createdBy) return createdBy === accountId
   if (getRuntimePolicy().authzMode === 'rbac') return false
   return Boolean(host.tags.get(id))
+}
+
+export async function resolveAutomationActorFromHostAsync(
+  host: AccessPolicyHost,
+  actor: CacheableActor,
+): Promise<{ accountId: string; isAdmin: boolean; isGuest: boolean }> {
+  if (host.deviceWorkspace()) {
+    return { accountId: actor.accountId || 'local', isAdmin: true, isGuest: false }
+  }
+  const collabStore = host.collabStore()
+  if (!collabStore || !actor.workspaceId) {
+    return { accountId: actor.accountId, isAdmin: true, isGuest: false }
+  }
+  if (!actor.accountId) {
+    return { accountId: '', isAdmin: false, isGuest: true }
+  }
+  const [ownerId, role, member] = await Promise.all([
+    collabStore.workspaceOwnerIdAsync?.(actor.workspaceId) ?? Promise.resolve(null),
+    collabStore.memberRoleAsync?.(actor.accountId, actor.workspaceId) ?? Promise.resolve(null),
+    collabStore.memberByIdAsync?.(actor.workspaceId, actor.accountId) ?? Promise.resolve(null),
+  ])
+  const isGuest = !member || member.member_kind !== 'member'
+  const isAdmin = !isGuest && (ownerId === actor.accountId || role === 'owner' || role === 'admin')
+  return { accountId: actor.accountId, isAdmin, isGuest }
 }
 
 /** 批注为文档衍生数据：禁止独立分享；读/改/删跟随源文档，且批注作者本人在仍有批注权时可修改/删除自己的批注。 */
@@ -81,6 +107,9 @@ export function visibleRecords<T extends ScopedRecordRow>(
   if (collection === '/views' && (action === 'resource:read' || action === 'resource:list')) {
     return rows
   }
+  if (collection === AUTOMATIONS_COLLECTION_PATH && (action === 'resource:share' || action === 'resource:manage-permissions')) {
+    return []
+  }
   const authorization = asSyncAuthz(host.authorization())
   const actor = authorization?.currentActor?.()
   if (authorization?.authorize && actor) {
@@ -120,6 +149,13 @@ export function visibleRecords<T extends ScopedRecordRow>(
       }
       if (collection === COMMENTS_COLLECTION_PATH) {
         return canActOnComment(host, authorization, actor, rowId, action, resource)
+      }
+      if (collection === AUTOMATIONS_COLLECTION_PATH) {
+        return canActOnAutomationRecord(action, row as Record<string, unknown>, {
+          accountId: actor.accountId,
+          isAdmin: isSuperAdmin,
+          isGuest: cache.isCurrentActorExternal(),
+        })
       }
       if (collection === TAGS_COLLECTION_PATH && !String(row.sourceId ?? '') && !String(row.tablePath ?? '')) {
         if (authorization.authorize!(actor, action, resource).allowed) return true
@@ -271,9 +307,18 @@ export async function visibleRecordsAsync<T extends ScopedRecordRow>(
   if (collection === '/views' && (action === 'resource:read' || action === 'resource:list')) {
     return rows
   }
+  if (collection === AUTOMATIONS_COLLECTION_PATH && (action === 'resource:share' || action === 'resource:manage-permissions')) {
+    return []
+  }
   const authorization = host.authorization()
   const actor = await cache.currentActorAsync(authorization)
   if (authorization && actor) {
+    if (collection === AUTOMATIONS_COLLECTION_PATH) {
+      const autoActor = await resolveAutomationActorFromHostAsync(host, actor)
+      return rows.filter((row) =>
+        canActOnAutomationRecord(action, row as Record<string, unknown>, autoActor),
+      )
+    }
     const collabStore = host.collabStore()
     const isSuperAdmin = collabStore?.isSuperAdminAsync
       ? await collabStore.isSuperAdminAsync(actor.accountId)

@@ -2,6 +2,7 @@ export const AGENTS_COLLECTION_PATH = '/agents'
 export const DATA_COLLECTION_PATH = '/data'
 export const VIEWS_COLLECTION_PATH = '/views'
 export const TAGS_COLLECTION_PATH = '/tags'
+export const AUTOMATIONS_COLLECTION_PATH = '/automations'
 export const NOTICES_COLLECTION_PATH = '/notices'
 export const CHANNELS_COLLECTION_PATH = '/channels'
 export const EDITOR_BLOCKS_COLLECTION_PATH = '/editor-blocks'
@@ -19,6 +20,7 @@ export const DATA_MODULE_ID = 'database'
 const SYSTEM_COLLECTION_ORDER = [
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
+  AUTOMATIONS_COLLECTION_PATH,
   NOTICES_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
 ] as const

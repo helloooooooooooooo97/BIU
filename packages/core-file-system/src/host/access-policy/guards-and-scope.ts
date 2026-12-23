@@ -3,11 +3,13 @@ import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { PermissionAction } from '@biu/host-runtime/ports'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import {
+  AUTOMATIONS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
 } from '../../paths.ts'
+import { canActOnAutomationRecord } from '../automations/auth.ts'
 import { accessLabel } from '../../shared/authz-labels.ts'
 import type { AccessPolicyCacheStore } from './cache-store.ts'
 import {
@@ -31,6 +33,7 @@ import {
   canActOnCommentAsync,
   indexTagVisible,
   indexTagVisibleAsync,
+  resolveAutomationActorFromHostAsync,
 } from './visibility.ts'
 
 function builtinReadOnlyForbiddenError(specPath: string, id: string): Error & { status: number; code: string } {
@@ -65,6 +68,11 @@ export function scopeBucketFor(
     return { personal: true, workspace: true, shared: true }
   }
   const id = String(row.id ?? '')
+  if (collection === AUTOMATIONS_COLLECTION_PATH) {
+    return row.scope === 'workspace'
+      ? { personal: false, workspace: true, shared: false }
+      : { personal: true, workspace: false, shared: false }
+  }
   if (cache.isDeviceWorkspace()) {
     // 本机空间没有云端多成员「空间/私人」边界，所有记录都归属当前本机空间；
     // 保留 personal / shared 区分，同时让历史或跨端带来的 $scope: 'workspace' 视图正常命中本机全部数据。
@@ -268,6 +276,17 @@ export function assertLiveRecord(
       }
       return
     }
+    if (spec.path === AUTOMATIONS_COLLECTION_PATH) {
+      const isAdmin = Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
+      if (!canActOnAutomationRecord(action, record as Record<string, unknown> | undefined, {
+        accountId: actor.accountId,
+        isAdmin,
+        isGuest: cache.isCurrentActorExternal(),
+      })) {
+        throw new Error(`unknown record: ${spec.path}/${id}`)
+      }
+      return
+    }
     const decision = authorization.authorize(actor, action, resource)
     if (!decision.allowed) {
       if (
@@ -361,6 +380,13 @@ export async function assertLiveRecordAsync(
     }
     if (spec.path === COMMENTS_COLLECTION_PATH) {
       if (!(await canActOnCommentAsync(host, authorization, actor, id, action, resource))) {
+        throw new Error(`unknown record: ${spec.path}/${id}`)
+      }
+      return
+    }
+    if (spec.path === AUTOMATIONS_COLLECTION_PATH) {
+      const autoActor = await resolveAutomationActorFromHostAsync(host, actor)
+      if (!canActOnAutomationRecord(action, record as Record<string, unknown> | undefined, autoActor)) {
         throw new Error(`unknown record: ${spec.path}/${id}`)
       }
       return

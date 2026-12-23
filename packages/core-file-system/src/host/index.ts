@@ -57,6 +57,7 @@ import { RecordViewsStore, wrapCollectionRecordViews } from './record-views.ts'
 import { SavedViewsStore, viewsCollection, type StoredView } from './saved-views.ts'
 import { SharesStore } from './shares-store.ts'
 import { AutomationsStore } from './automations/store.ts'
+import { automationsCollection } from './automations/collection.ts'
 import { AutomationEngine } from './automations/engine.ts'
 import { AutomationScheduler } from './automations/scheduler.ts'
 import { tagsCollection } from './tags-collection.ts'
@@ -404,6 +405,14 @@ export function apply(ctx: Context) {
     ),
   )
 
+  const activeDataLocation = () => resolveActiveDataLocation(ctx)
+  db.register(
+    automationsCollection(ctx, db.automations, db.automationEngine, {
+      getSavedViews: () => db.savedViews,
+      activeDataLocation,
+    }),
+  )
+
   const { gcHooks, recycleAssets } = setupAssetGc(ctx, db.tags, db.assets)
   db.register(trashCollection(db, gcHooks))
   db.recycleAssets = recycleAssets
@@ -411,7 +420,6 @@ export function apply(ctx: Context) {
   const contentTurns = new ContentTurnService(ctx)
   registerDatabaseTools(ctx, db)
 
-  const activeDataLocation = () => resolveActiveDataLocation(ctx)
   ctx.inject(['http'], (httpCtx) => {
     registerContentTurnsHttpRoute(httpCtx, contentTurns, (path, action) => db.requirePath(path, action))
     registerDatabaseHttpRoutes(httpCtx, db, {
