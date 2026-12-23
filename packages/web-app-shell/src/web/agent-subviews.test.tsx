@@ -408,16 +408,16 @@ describe('sidebar ACP session row layout', () => {
       assert.ok(title.includes('2026'))
       assert.ok(title.includes('12:29:45'))
 
-      // Pipeline step badge replaces the left avatar inside mainEl; runtime icon remains trailing
+      // Circular pipeline step badge sits in endTrail right before the runtime icon; mascot stays intact
       const row = view.container.querySelector('.chat-session-row')!
       const mainEl = row.querySelector('.chat-session-row-main')!
       const stepBadge = view.getByTestId('sidebar-pipeline-step-badge')
       const runtimeBadge = view.getByTestId('sidebar-session-native-badge')
       assert.ok(mainEl.contains(timeEl))
-      assert.ok(mainEl.contains(stepBadge))
-      assert.equal(mainEl.firstElementChild, stepBadge)
-      assert.equal(mainEl.querySelector('.sidebar-mascot'), null)
+      assert.ok(mainEl.querySelector('.sidebar-mascot'))
+      assert.equal(mainEl.contains(stepBadge), false)
       const children = [...row.children]
+      assert.equal(children.indexOf(stepBadge) + 1, children.indexOf(runtimeBadge))
       assert.equal(children.at(-1), runtimeBadge)
 
       // Switching locale updates the compact label

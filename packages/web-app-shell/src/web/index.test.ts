@@ -237,7 +237,7 @@ test('settings nav lists core tabs, omits deprecated tabs, and theme toggles lig
   )
   assert.match(
     css,
-    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*16px;[^}]*height:\s*16px;[^}]*margin:\s*0;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*10px;[^}]*line-height:\s*1;/s,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*20px;[^}]*height:\s*20px;[^}]*margin:\s*0 2px;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*11px;[^}]*line-height:\s*1;/s,
   )
   assert.doesNotMatch(css, /\.sidebar-pipeline-step-zap\s*\{/)
   const channelSidebarRowSrc = readFileSync(

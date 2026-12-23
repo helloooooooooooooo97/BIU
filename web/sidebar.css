@@ -1253,23 +1253,23 @@ html.dark .fsdb-views {
   padding-left: 0;
 }
 
-/* 流水线节点拓扑层号：直接替代左侧头像位置，极简圆形包裹数字（无文字、无图标） */
+/* 流水线节点拓扑层号：紧邻右侧引擎图标的 24px 轨道内居中，极简圆形包裹数字（无文字、无图标） */
 .sidebar-pipeline-step-badge,
 button.sidebar-pipeline-step-badge {
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;
-  min-width: 16px;
-  height: 16px;
+  min-width: 20px;
+  height: 20px;
   flex-shrink: 0;
-  margin: 0;
+  margin: 0 2px;
   padding: 0;
   border: 0;
   border-radius: 9999px;
   background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
   color: var(--biu-color-text-muted);
   font-family: inherit;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: var(--biu-font-weight-semibold, 600);
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -1318,6 +1318,10 @@ button.sidebar-pipeline-step-badge.is-auto:hover:not(:disabled) {
   background: color-mix(in srgb, var(--biu-color-emphasis) 12%, transparent);
   color: color-mix(in srgb, var(--biu-color-emphasis) 82%, var(--biu-color-text-subtle));
   opacity: 0.78;
+}
+
+.app-side-bar.is-narrow .sidebar-pipeline-step-badge {
+  display: none;
 }
 
 .is-pipeline-blocked .chat-session-row {

@@ -1292,11 +1292,13 @@ test('ChatSidebar promotes worktrees with same-worktree dependsOn (pipeline/ and
 
     const badges = stepRows.map((row) => {
       const mainEl = row.querySelector('.chat-session-row-main')!
-      assert.equal(mainEl.querySelector('.sidebar-mascot'), null, 'pipeline step row replaces Mascot with circular number badge')
-      const badge = mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
+      assert.ok(mainEl.querySelector('.sidebar-mascot'), 'pipeline step row must render Mascot on left')
+      assert.equal(mainEl.querySelector('[data-testid="sidebar-pipeline-step-badge"]'), null)
+      const badge = row.querySelector('[data-testid="sidebar-pipeline-step-badge"]')!
       assert.ok(badge)
-      assert.equal(mainEl.firstElementChild, badge)
       assert.equal(badge.querySelector('svg'), null)
+      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
+      assert.equal(badge.nextElementSibling, engineBtn)
       return badge.textContent
     })
     assert.deepEqual(badges, ['1', '2', '2', '3'])
@@ -1495,13 +1497,14 @@ test('ChatSidebar distinguishes downstream manual/auto handoffMode badges, keeps
     assert.equal(b3.querySelector('svg'), null)
     assert.equal(b3.getAttribute('title'), '第 3 层 · 全自动：上游完成后自动接棒 · 待前置 (1/2)')
 
-    // Circular step badge replaces the left mascot on every row
+    // Mascot remains on the left; circular step badge sits immediately before engine icon on every row
     for (const id of ['m-1', 'm-2a', 'm-2b', 'm-3']) {
       const row = pipeEl.querySelector(`[data-biu-id="${id}"]`)!
       const mainEl = row.querySelector('.chat-session-row-main')!
       const badge = badgeOf(id)
-      assert.equal(mainEl.firstElementChild, badge)
-      assert.equal(mainEl.querySelector('.sidebar-mascot'), null)
+      const engineBtn = row.querySelector('[data-testid="sidebar-session-native-badge"], [data-testid="sidebar-session-acp-badge"]')
+      assert.ok(mainEl.querySelector('.sidebar-mascot'))
+      assert.equal(badge.nextElementSibling, engineBtn)
     }
 
     // Check en-US tooltips and header summary (en-US namespace is lazy-loaded)
@@ -2790,7 +2793,7 @@ test('web/sidebar.css aligns right-side 24px action columns across section head,
   assert.doesNotMatch(css, /\.sidebar-group-head:hover:has\(> \.sidebar-add\) \.sidebar-chat-count[^}]*margin-right:\s*2px/s)
   assert.match(
     css,
-    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*16px;[^}]*height:\s*16px;[^}]*margin:\s*0;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*10px;[^}]*line-height:\s*1;/s,
+    /\.sidebar-pipeline-step-badge,\s*\nbutton\.sidebar-pipeline-step-badge\s*\{[^}]*box-sizing:\s*border-box;[^}]*display:\s*inline-grid;[^}]*place-items:\s*center;[^}]*min-width:\s*20px;[^}]*height:\s*20px;[^}]*margin:\s*0 2px;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*9999px;[^}]*font-family:\s*inherit;[^}]*font-size:\s*11px;[^}]*line-height:\s*1;/s,
   )
   assert.doesNotMatch(css, /\.sidebar-pipeline-step-zap\s*\{/)
 })

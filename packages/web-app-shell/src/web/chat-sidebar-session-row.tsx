@@ -455,49 +455,49 @@ export const SessionRow = memo(function SessionRow({
   const isInteractivePipelineBadge = Boolean(
     pipelineStep && !iconRail && isDownstreamStep && pipelineStep.onToggleHandoffMode,
   )
-  const pipelineStepBadge = pipelineStep ? (
-    isInteractivePipelineBadge ? (
-      <button
-        type="button"
-        className={pipelineStepClassName}
-        data-testid="sidebar-pipeline-step-badge"
-        data-pipeline-layer={pipelineStep.layer}
-        data-handoff-mode={stepHandoffMode}
-        aria-label={pipelineStepTitle}
-        aria-pressed={isAutoStep}
-        disabled={Boolean(pipelineStep.togglingHandoffMode)}
-        title={pipelineStepTitle}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          pipelineStep.onToggleHandoffMode?.()
-        }}
-      >
-        {pipelineStep.layer}
-      </button>
-    ) : (
-      <span
-        className={pipelineStepClassName}
-        data-testid="sidebar-pipeline-step-badge"
-        data-pipeline-layer={pipelineStep.layer}
-        {...(stepHandoffMode ? { 'data-handoff-mode': stepHandoffMode } : {})}
-        title={pipelineStepTitle}
-      >
-        {pipelineStep.layer}
-      </span>
-    )
-  ) : null
-  const leadingGlyph =
-    pipelineStepBadge ?? (
-      <SessionRowMascot
-        item={item}
-        displayTitle={displayTitle}
-        size={mascotSize}
-        status={resolvedStatus}
-        busy={isBlockedStep ? false : effectiveBusy}
-        dancing={dancing}
-      />
-    )
+  const pipelineStepBadge =
+    pipelineStep && !iconRail ? (
+      isInteractivePipelineBadge ? (
+        <button
+          type="button"
+          className={pipelineStepClassName}
+          data-testid="sidebar-pipeline-step-badge"
+          data-pipeline-layer={pipelineStep.layer}
+          data-handoff-mode={stepHandoffMode}
+          aria-label={pipelineStepTitle}
+          aria-pressed={isAutoStep}
+          disabled={Boolean(pipelineStep.togglingHandoffMode)}
+          title={pipelineStepTitle}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            pipelineStep.onToggleHandoffMode?.()
+          }}
+        >
+          {pipelineStep.layer}
+        </button>
+      ) : (
+        <span
+          className={pipelineStepClassName}
+          data-testid="sidebar-pipeline-step-badge"
+          data-pipeline-layer={pipelineStep.layer}
+          {...(stepHandoffMode ? { 'data-handoff-mode': stepHandoffMode } : {})}
+          title={pipelineStepTitle}
+        >
+          {pipelineStep.layer}
+        </span>
+      )
+    ) : null
+  const leadingGlyph = (
+    <SessionRowMascot
+      item={item}
+      displayTitle={displayTitle}
+      size={mascotSize}
+      status={resolvedStatus}
+      busy={isBlockedStep ? false : effectiveBusy}
+      dancing={dancing}
+    />
+  )
   const spawnToggleLabel =
     spawnMeta && spawnMeta.descendantCount > 0
       ? t(spawnMeta.collapsed ? 'sidebar.expandSpawnedChildren' : 'sidebar.collapseSpawnedChildren', {
@@ -611,7 +611,7 @@ export const SessionRow = memo(function SessionRow({
         }}
       />
     </div>
-  ) : hasSpawnFold || isInteractivePipelineBadge ? (
+  ) : hasSpawnFold ? (
     <div
       draggable={rowMainProps.draggable}
       onDragStart={(event) => rowMainProps.onDragStart(event, item.id)}
@@ -620,7 +620,7 @@ export const SessionRow = memo(function SessionRow({
       data-dock-tip={displayTitle}
       data-dock-tip-at={rowMainProps['data-dock-tip-at']}
     >
-      {hasSpawnFold ? spawnFoldButton : pipelineStepBadge}
+      {spawnFoldButton}
       {onOpen ? (
         <button
           type="button"
@@ -688,7 +688,16 @@ export const SessionRow = memo(function SessionRow({
       </span>
     )
   ) : null
-  const runtimeTrail = !iconRail ? runtimeBadge : null
+  const runtimeTrail = !iconRail ? (
+    pipelineStepBadge ? (
+      <>
+        {pipelineStepBadge}
+        {runtimeBadge}
+      </>
+    ) : (
+      runtimeBadge
+    )
+  ) : null
   const creatorTrail = creator ? (
     <span
       className="sidebar-creator-avatar ml-1.5"
