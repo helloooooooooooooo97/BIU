@@ -368,6 +368,34 @@ export function resolveColdStartSplitPrimaryAgent(
   return { rootAgent }
 }
 
+/**
+ * 已处于分栏态且主会话已就绪时，解析 URL 会话路由应当如何作用于分栏树：
+ * - 若目标代理已在某个副分栏打开（且为纯会话聊天视图），仅聚焦该副分栏并跳过 `sessionView.applyRoute`，
+ *   避免 `syncPrimaryAgent` 误将副分栏与主分栏互换位置；
+ * - 若目标代理正是主分栏代理（且为纯会话聊天视图），确保聚焦主分栏，同时允许调用方继续同步主会话；
+ * - 其他情况返回 null，交由默认路由逻辑处理。
+ */
+export function resolveActiveSplitSessionRoute(
+  state: Pick<ChatSplitState, 'splitTree' | 'focusedLeafId'>,
+  route: { kind: string; agentId?: string; view?: string; workbenchContent?: unknown },
+): { action: 'focus-secondary'; leafId: string } | { action: 'focus-root'; leafId: string } | null {
+  if (!isSplitTree(state.splitTree)) return null
+  if (route.kind !== 'session') return null
+  if (route.view && route.view !== 'chat') return null
+  if (route.workbenchContent) return null
+  const routeAgent = route.agentId?.trim() || ''
+  if (!routeAgent) return null
+  const leaf = findLeafByAgent(state.splitTree, routeAgent)
+  if (!leaf) return null
+  if (leaf.id !== ROOT_LEAF_ID) {
+    return { action: 'focus-secondary', leafId: leaf.id }
+  }
+  if (state.focusedLeafId !== ROOT_LEAF_ID) {
+    return { action: 'focus-root', leafId: ROOT_LEAF_ID }
+  }
+  return null
+}
+
 export function getFocusedSplitAgentId(state: Pick<ChatSplitState, 'splitTree' | 'focusedLeafId'>): string | null {
   const leaf = findLeaf(state.splitTree, state.focusedLeafId) ?? listLeaves(state.splitTree)[0]
   return leaf?.activeTab?.trim() || null
