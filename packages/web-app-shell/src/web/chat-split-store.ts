@@ -242,6 +242,19 @@ export function setLeafDragPayload(dt: DataTransfer | null | undefined, leafId: 
   }
 }
 
+export function hasLeafDragPayload(
+  store: ChatSplitStore,
+  event: { dataTransfer?: DataTransfer | null },
+): boolean {
+  if (store.getState().draggingLeafId) return true
+  const types = event.dataTransfer?.types
+  if (!types) return false
+  for (let i = 0; i < types.length; i += 1) {
+    if (types[i] === CHAT_LEAF_DRAG_MIME) return true
+  }
+  return false
+}
+
 export function hasAgentDragPayload(
   store: ChatSplitStore,
   event: { dataTransfer?: DataTransfer | null },
@@ -463,35 +476,21 @@ export function createChatSplitStore(
         const place: 'before' | 'after' = zone === 'left' || zone === 'top' ? 'before' : 'after'
         const splitRes = splitLeaf(state.splitTree, targetLeafId, direction, sourceAgent, place)
 
-        if (sourceLeafId === ROOT_LEAF_ID) {
-          const allAfter = listLeaves(splitRes.tree)
-          const fallback = allAfter.find((leaf) => leaf.id !== ROOT_LEAF_ID && leaf.id !== splitRes.newLeafId)
-            ?? allAfter.find((leaf) => leaf.id !== ROOT_LEAF_ID)
-          if (!fallback) {
-            return { kind: 'moved', tree: commit(splitRes.tree, splitRes.newLeafId) }
-          }
-          const closed = closeLeafInTree(splitRes.tree, fallback.id, splitRes.newLeafId)
-          if (!closed) {
-            return { kind: 'moved', tree: commit(splitRes.tree, splitRes.newLeafId) }
-          }
-          const promotedAgent = fallback.activeTab || ''
-          const nextTree = updateLeaf(closed.tree, ROOT_LEAF_ID, (leaf) => ({
-            ...leaf,
-            opened: promotedAgent ? [promotedAgent] : [],
-            activeTab: promotedAgent,
-          }))
-          const nextFocus = fallback.id === splitRes.newLeafId ? ROOT_LEAF_ID : splitRes.newLeafId
-          const committed = commit(nextTree, nextFocus)
-          return {
-            kind: 'moved',
-            tree: committed,
-            ...(promotedAgent && promotedAgent !== sourceAgent ? { rootAgentChanged: promotedAgent } : {}),
-          }
+        let tempSourceId = `${splitRes.newLeafId}-old-source`
+        while (findLeaf(splitRes.tree, tempSourceId)) {
+          tempSourceId += '-x'
         }
-
-        const closed = closeLeafInTree(splitRes.tree, sourceLeafId, splitRes.newLeafId)
+        const detached = updateLeaf(splitRes.tree, sourceLeafId, (leaf) => ({
+          ...leaf,
+          id: tempSourceId,
+        }))
+        const relocated = updateLeaf(detached, splitRes.newLeafId, (leaf) => ({
+          ...leaf,
+          id: sourceLeafId,
+        }))
+        const closed = closeLeafInTree(relocated, tempSourceId, sourceLeafId)
         if (!closed) return null
-        const committed = commit(closed.tree, splitRes.newLeafId)
+        const committed = commit(closed.tree, sourceLeafId)
         return { kind: 'moved', tree: committed }
       },
 

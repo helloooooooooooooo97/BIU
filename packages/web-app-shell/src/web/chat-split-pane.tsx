@@ -16,6 +16,7 @@ import {
   extractDragAgentId,
   extractDragLeafId,
   hasAgentDragPayload,
+  hasLeafDragPayload,
   paintLiveChatSplitLayout,
   setLeafDragPayload,
   type ChatSplitStore,
@@ -49,6 +50,8 @@ const HEADER_INTERACTIVE_SELECTOR = [
   '[data-no-drag]',
 ].join(', ')
 
+const HEADER_DRAG_ALLOWED_BUTTON_SELECTOR = 'button.chat-crumb-btn, button[data-leaf-drag-allowed]'
+
 export function isHeaderInteractiveTarget(target: EventTarget | null): boolean {
   const element =
     target instanceof Element
@@ -56,7 +59,11 @@ export function isHeaderInteractiveTarget(target: EventTarget | null): boolean {
       : target instanceof Node
         ? target.parentElement
         : null
-  return Boolean(element?.closest(HEADER_INTERACTIVE_SELECTOR))
+  if (!element) return false
+  if (element.closest('[data-no-drag]')) return true
+  const interactive = element.closest(HEADER_INTERACTIVE_SELECTOR)
+  if (!interactive) return false
+  return !interactive.matches(HEADER_DRAG_ALLOWED_BUTTON_SELECTOR)
 }
 
 export function useChatLeafHeaderDragProps({
@@ -72,6 +79,10 @@ export function useChatLeafHeaderDragProps({
 }) {
   const blockedByPointerRef = useRef(false)
 
+  useEffect(() => {
+    if (!enabled) blockedByPointerRef.current = false
+  }, [enabled])
+
   const markPointerDown = useCallback((event: { target: EventTarget | null }) => {
     blockedByPointerRef.current = isHeaderInteractiveTarget(event.target)
   }, [])
@@ -82,7 +93,9 @@ export function useChatLeafHeaderDragProps({
 
   const onDragStart = useCallback(
     (event: DragEvent<HTMLElement>) => {
-      if (!enabled || !agentId || blockedByPointerRef.current || isHeaderInteractiveTarget(event.target)) {
+      const blockedByPointer = blockedByPointerRef.current
+      blockedByPointerRef.current = false
+      if (!enabled || !agentId || blockedByPointer || isHeaderInteractiveTarget(event.target)) {
         event.preventDefault()
         return
       }
@@ -208,6 +221,7 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
           title={t('workbench.tabMenu.closePane')}
           aria-label={t('workbench.tabMenu.closePane')}
           data-testid={`chat-split-close-${leafId}`}
+          data-no-drag=""
           onClick={() => onCloseLeaf(leafId)}
         >
           <XMarkIcon {...chromeIcon} />
@@ -311,9 +325,18 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
     if (!hasAgentDragPayload(store, event)) return
+    const draggingLeafId = store.getState().draggingLeafId
+    if (draggingLeafId && draggingLeafId === leaf.id) {
+      if (store.getState().dropTarget?.leafId === leaf.id) {
+        store.getState().setDropTarget(null)
+      }
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = hasLeafDragPayload(store, event) ? 'move' : 'copy'
+    }
     const rect = event.currentTarget.getBoundingClientRect()
     const zone = resolvePaneDropZone(event.clientX, event.clientY, rect)
     store.getState().setDropTarget({ leafId: leaf.id, zone })
@@ -340,6 +363,7 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
       const outcome = store.getState().moveLeaf(sourceLeafId, leaf.id, zone)
       if (outcome?.rootAgentChanged) {
         onOpenInMain(outcome.rootAgentChanged)
+        return
       }
       if (outcome?.kind === 'moved') {
         const nextFocusId = store.getState().focusedLeafId
@@ -371,6 +395,7 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
       data-testid={splitActive ? `chat-split-leaf-${leaf.id}` : 'chat-split-root'}
       onPointerDownCapture={activateLeaf}
       onFocusCapture={activateLeaf}
+      onDragEnter={handleDragOver}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
