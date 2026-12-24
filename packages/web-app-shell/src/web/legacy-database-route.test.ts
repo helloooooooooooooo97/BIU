@@ -1,7 +1,12 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './index.tsx'
+import {
+  isAgentSwitchHotkey,
+  parseDirectCollectionReveal,
+  parseDirectWorkbenchReveal,
+  parseLegacyDatabaseReveal,
+} from './index.tsx'
 import { isAgentPagePath } from './chat-overlay.ts'
 
 test('isAgentPagePath distinguishes agent pages from channels and other routes', () => {
@@ -44,6 +49,12 @@ test('parseLegacyDatabaseReveal maps /database routes to inspector reveal payloa
     recordId: 'p1',
     unique: true,
   })
+  assert.deepEqual(parseLegacyDatabaseReveal('/database/c/pages/v/board/r/p1'), {
+    collection: '/pages',
+    viewId: 'board',
+    recordId: 'p1',
+    unique: true,
+  })
   assert.deepEqual(parseLegacyDatabaseReveal('/database/mcp/github'), {
     collection: '/mcp',
     recordId: 'github',
@@ -59,4 +70,72 @@ test('parseLegacyDatabaseReveal normalizes collection paths with trailing slashe
     unique: true,
   })
   assert.equal(parseLegacyDatabaseReveal('/settings/account'), null)
+})
+
+test('parseDirectCollectionReveal and parseDirectWorkbenchReveal support /pages/<id>, /comments/<id>, /automations/<id>, and custom collections while ignoring reserved routes', () => {
+  assert.deepEqual(parseDirectCollectionReveal('/pages/p-123'), {
+    collection: '/pages',
+    recordId: 'p-123',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectCollectionReveal('/pages'), {
+    collection: '/pages',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectCollectionReveal('/pages/view/all/record/p-123'), {
+    collection: '/pages',
+    viewId: 'all',
+    recordId: 'p-123',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectCollectionReveal('/comments/cmt-7'), {
+    collection: '/comments',
+    recordId: 'cmt-7',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectCollectionReveal('/automations/auto-1'), {
+    collection: '/automations',
+    recordId: 'auto-1',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectCollectionReveal('/tasks/t-1', ['/tasks']), {
+    collection: '/tasks',
+    recordId: 't-1',
+    unique: true,
+  })
+  assert.equal(parseDirectCollectionReveal('/tasks/t-1', []), null)
+  assert.equal(
+    parseDirectCollectionReveal('/tasks/t-1', ['/tasks'], [{ id: 'tasks', label: 'Tasks', path: '/tasks' }]),
+    null,
+  )
+
+  for (const reserved of [
+    '/',
+    '/home',
+    '/login',
+    '/register',
+    '/signup',
+    '/share/tok',
+    '/share/tok/r/p1',
+    '/agents/a-1',
+    '/channels/ch-1',
+    '/w/default/home',
+    '/settings/account',
+    '/s/abc',
+    '/api/db/stat',
+    '/unregistered-plugin/item-42',
+  ]) {
+    assert.equal(parseDirectCollectionReveal(reserved, ['/pages', '/tasks']), null, `expected null for ${reserved}`)
+  }
+
+  assert.deepEqual(parseDirectWorkbenchReveal('/database/comments/record/c1'), {
+    collection: '/comments',
+    recordId: 'c1',
+    unique: true,
+  })
+  assert.deepEqual(parseDirectWorkbenchReveal('/comments/c1'), {
+    collection: '/comments',
+    recordId: 'c1',
+    unique: true,
+  })
 })

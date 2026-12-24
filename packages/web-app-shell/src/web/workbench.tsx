@@ -95,6 +95,7 @@ export const Workbench = memo(function Workbench({
   onExpandChat,
   locationPathname,
   locationSearch,
+  primaryChatPathname,
   onNavigate,
   cornerDock,
 }: WorkbenchProps) {
@@ -169,6 +170,7 @@ export const Workbench = memo(function Workbench({
     collections,
     locationPathname,
     locationSearch,
+    primaryChatPathname,
     onNavigate,
     sessionView,
     handleCommit,

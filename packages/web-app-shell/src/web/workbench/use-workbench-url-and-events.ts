@@ -1,10 +1,10 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   buildDbPathFromWorkbenchContent,
   type SessionViewService,
   type WorkbenchContentRoute,
 } from '@biu/web-session-view'
-import { onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { stashPendingObservabilityTarget } from '@biu/web-diagnostics/target'
 import { inspectorTabDetailFromEvent } from '../chat-overlay.ts'
 import {
@@ -65,6 +65,7 @@ export interface UseWorkbenchUrlAndEventsParams {
   collections?: Array<{ path: string }>
   locationPathname?: string
   locationSearch?: string
+  primaryChatPathname?: string | null
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   sessionView: SessionViewService
   handleCommit: (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => void
@@ -90,6 +91,7 @@ export function useWorkbenchUrlAndEvents({
   collections,
   locationPathname,
   locationSearch,
+  primaryChatPathname,
   onNavigate,
   sessionView,
   handleCommit,
@@ -111,6 +113,15 @@ export function useWorkbenchUrlAndEvents({
   const lastSyncedUrlRef = useRef<string | null>(null)
   const didInitUrlRef = useRef(false)
   const lastWorkbenchKeyRef = useRef('')
+  const openRef = useRef(open)
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+  const [urlHydrateTick, setUrlHydrateTick] = useState(0)
+  const knownCollections = useMemo(
+    () => (collections ? collections.map((item) => item.path) : undefined),
+    [collections],
+  )
 
   const resolveTabWorkbenchContent = useCallback((tabId: string): WorkbenchContentRoute | undefined => {
     return resolveWorkbenchTabContent(
@@ -238,11 +249,17 @@ export function useWorkbenchUrlAndEvents({
       inspectorMode: inspectorModeRef.current,
       activeWorkbenchId: activeWorkbenchIdRef.current,
       knownWorkbenchIds: workbenchesRef.current.map((w) => w.id),
+      knownCollections,
       currentAgentId: agentIdRef.current,
       activeTabId: tabRef.current,
     })
     didInitUrlRef.current = true
     if (intent.syncedPath) lastSyncedUrlRef.current = intent.syncedPath
+    if (intent.openWorkbench && !openRef.current) {
+      queueMicrotask(() => {
+        if (!openRef.current) emitAppEvent('biu:workbench-open')
+      })
+    }
     if (intent.kind === 'noop') return
 
     urlHydratingRef.current = intent.suppressUrlSync
@@ -262,11 +279,13 @@ export function useWorkbenchUrlAndEvents({
     if (intent.suppressUrlSync) {
       queueMicrotask(() => {
         urlHydratingRef.current = false
+        setUrlHydrateTick((n) => n + 1)
       })
     }
   }, [
     activeWorkbenchIdRef,
     inspectorModeRef,
+    knownCollections,
     locationPathname,
     openContentInFocusedLeaf,
     openDirectoryInFocusedLeaf,
@@ -284,8 +303,11 @@ export function useWorkbenchUrlAndEvents({
       open,
       hydrating: hydratingRef.current,
       urlHydrating: urlHydratingRef.current,
+      hasPendingUrlContent: Boolean(pendingUrlContentRef.current),
       locationPathname,
       locationSearch,
+      primaryChatPathname,
+      knownCollections,
       inspectorMode,
       activeWorkbenchId,
       agentId,
@@ -310,12 +332,16 @@ export function useWorkbenchUrlAndEvents({
     dbPathRev,
     hydratingRef,
     inspectorMode,
+    knownCollections,
     locationPathname,
     locationSearch,
     onNavigate,
     open,
+    pendingUrlContentRef,
+    primaryChatPathname,
     resolveTabWorkbenchContent,
     tab,
+    urlHydrateTick,
     urlHydratingRef,
   ])
 

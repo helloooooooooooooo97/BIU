@@ -1,7 +1,8 @@
-/** URL = 工作台主舞台。
- * `/` | `/w/:workbenchId[/:collection[/view/:viewId][/record/:recordId]]`
- * `| /agents/:id[/w/:collection[/view/:viewId][/record/:recordId]]`
- * `| /agents/:id[/debug]` | `/channels/:id` | 插件 path
+/** 主 URL pathname 归聊天/频道主舞台所有：
+ * `/` | `/agents/:id[/debug]` | `/channels/:id` | `/login` | `/register` | `/share/:token[/r/:recordId]` | 插件 path
+ * 兼容历史工作台深链：
+ * `/w/:workbenchId[/:collection[/view/:viewId][/record/:recordId]]`
+ * `/agents/:id/w/:collection[/view/:viewId][/record/:recordId]`
  * 兼容旧 `/database/:type[/view/:viewId][/record/:recordId]`（及 `/c/` `/v/` `/r/`）。
  * `:type` 为集合 path 去掉前导 `/` 再 encode（`/pages` → `pages`）。
  */

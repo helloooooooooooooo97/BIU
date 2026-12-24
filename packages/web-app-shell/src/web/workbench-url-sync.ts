@@ -1,26 +1,25 @@
 import {
   parseAppPath,
   parseDbPathToWorkbenchContent,
-  sessionWorkbenchPath,
-  workbenchAppPath,
+  sessionAppPath,
   type WorkbenchContentRoute,
 } from '@biu/web-session-view'
 import { slotTabId } from './inspector-panels.ts'
+import { parseDirectWorkbenchReveal } from './shell-route-utils.ts'
 import {
   DEFAULT_CUSTOM_WORKBENCH_ID,
-  getWorkbenchState,
   type InspectorFollowMode,
 } from './workbench-store.ts'
 
 /**
- * 仅当当前 URL 确实停留在独立工作台路由（/w/...）且工作台处于 independent 模式时，
- * 切换右侧代理才保留当前工作台 URL；在频道路由（/channels/...）或普通代理路由（/agents/...）下必须正常切换 URL。
+ * 主 URL pathname 永远归聊天/频道所有（/agents/:id、/channels/:id）；
+ * 右侧工作台为辅助状态，不再锁死或拦截左侧栏切换代理/频道时的 URL 跳转。
  */
 export function shouldKeepWorkbenchUrl(
-  pathname: string,
-  mode: InspectorFollowMode = getWorkbenchState().mode,
+  _pathname?: string,
+  _mode?: InspectorFollowMode,
 ): boolean {
-  return mode === 'independent' && parseAppPath(pathname).kind === 'workbench'
+  return false
 }
 
 function normalizeSyncPath(pathname: string): string {
@@ -64,35 +63,40 @@ export function buildWorkbenchSyncKey(params: {
 }
 
 type UrlToWorkbenchIntent =
-  | { kind: 'noop'; syncedPath?: string }
+  | { kind: 'noop'; syncedPath?: string; openWorkbench?: boolean }
   | {
       kind: 'switch-workbench'
       workbenchId: string
       pendingContent?: WorkbenchContentRoute
       suppressUrlSync: boolean
       syncedPath: string
+      openWorkbench: true
     }
   | {
       kind: 'switch-to-follow'
       pendingContent?: WorkbenchContentRoute
       suppressUrlSync: boolean
       syncedPath: string
+      openWorkbench: true
     }
   | {
       kind: 'open-content'
       content: WorkbenchContentRoute
       suppressUrlSync: boolean
       syncedPath: string
+      openWorkbench: true
     }
   | {
       kind: 'reset-to-catalog'
       suppressUrlSync: boolean
       syncedPath: string
+      openWorkbench: true
     }
   | {
       kind: 'open-directory'
       suppressUrlSync: boolean
       syncedPath: string
+      openWorkbench: true
     }
 
 interface UrlToWorkbenchInput {
@@ -102,13 +106,15 @@ interface UrlToWorkbenchInput {
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
   knownWorkbenchIds: readonly string[]
+  knownCollections?: readonly string[]
   currentAgentId: string | null
   activeTabId: string
 }
 
 /**
- * 纯函数决策：URL 变更（深链进入 / 浏览器前进后退 / 侧栏 Link 点击）应如何驱动工作台状态。
- * 将防环与分支规则收敛为单一确定性状态机，彻底隔离 React effect 时序干扰。
+ * 纯函数决策：历史/直达 URL（/w/...、/agents/:id/w/...、/database/...、/pages/<id> 等）
+ * 应如何展开并定位右侧工作台。
+ * 普通主路由（/agents/:id、/channels/:id、/）不再反向重置工作台标签。
  */
 export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWorkbenchIntent {
   if (!input.pathname) return { kind: 'noop' }
@@ -129,6 +135,7 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         ...(route.content ? { pendingContent: route.content } : {}),
         suppressUrlSync,
         syncedPath: normalized,
+        openWorkbench: true,
       }
     }
     if (route.content?.collection === WORKBENCH_HOME_COLLECTION) {
@@ -137,18 +144,20 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
           kind: 'reset-to-catalog',
           suppressUrlSync,
           syncedPath: normalized,
+          openWorkbench: true,
         }
       }
-      return { kind: 'noop', syncedPath: normalized }
+      return { kind: 'noop', syncedPath: normalized, openWorkbench: true }
     }
     if (route.content?.collection === WORKBENCH_DIRECTORY_COLLECTION) {
       if (input.activeTabId && slotTabId(input.activeTabId) === 'directory') {
-        return { kind: 'noop', syncedPath: normalized }
+        return { kind: 'noop', syncedPath: normalized, openWorkbench: true }
       }
       return {
         kind: 'open-directory',
         suppressUrlSync,
         syncedPath: normalized,
+        openWorkbench: true,
       }
     }
     if (route.content) {
@@ -157,6 +166,7 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         content: route.content,
         suppressUrlSync,
         syncedPath: normalized,
+        openWorkbench: true,
       }
     }
     if (input.didInit && slotTabId(input.activeTabId) !== 'catalog') {
@@ -164,9 +174,10 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         kind: 'reset-to-catalog',
         suppressUrlSync,
         syncedPath: normalized,
+        openWorkbench: true,
       }
     }
-    return { kind: 'noop', syncedPath: normalized }
+    return { kind: 'noop', syncedPath: normalized, openWorkbench: true }
   }
 
   if (route.kind === 'session') {
@@ -178,6 +189,7 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
           pendingContent: route.workbenchContent,
           suppressUrlSync: false,
           syncedPath: normalized,
+          openWorkbench: true,
         }
       }
       if (route.workbenchContent.collection === WORKBENCH_HOME_COLLECTION) {
@@ -186,18 +198,20 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
             kind: 'reset-to-catalog',
             suppressUrlSync: true,
             syncedPath: normalized,
+            openWorkbench: true,
           }
         }
-        return { kind: 'noop', syncedPath: normalized }
+        return { kind: 'noop', syncedPath: normalized, openWorkbench: true }
       }
       if (route.workbenchContent.collection === WORKBENCH_DIRECTORY_COLLECTION) {
         if (input.activeTabId && slotTabId(input.activeTabId) === 'directory') {
-          return { kind: 'noop', syncedPath: normalized }
+          return { kind: 'noop', syncedPath: normalized, openWorkbench: true }
         }
         return {
           kind: 'open-directory',
           suppressUrlSync: true,
           syncedPath: normalized,
+          openWorkbench: true,
         }
       }
       return {
@@ -205,24 +219,25 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         content: route.workbenchContent,
         suppressUrlSync: true,
         syncedPath: normalized,
-      }
-    }
-    // 仅当停留在同一代理下从 /agents/:id/w/... 后退回 /agents/:id 时，才重置当前标签回首页；
-    // 切换不同代理（route.agentId !== currentAgentId）时绝不误改上一个代理的激活标签。
-    const sameSession = !input.currentAgentId || route.agentId === input.currentAgentId
-    if (
-      input.didInit &&
-      sameSession &&
-      input.inspectorMode === 'follow' &&
-      slotTabId(input.activeTabId) !== 'catalog'
-    ) {
-      return {
-        kind: 'reset-to-catalog',
-        suppressUrlSync: true,
-        syncedPath: normalized,
+        openWorkbench: true,
       }
     }
     return { kind: 'noop', syncedPath: normalized }
+  }
+
+  const directReveal = parseDirectWorkbenchReveal(normalized, input.knownCollections)
+  if (directReveal) {
+    return {
+      kind: 'open-content',
+      content: {
+        collection: directReveal.collection,
+        ...(directReveal.viewId ? { viewId: directReveal.viewId } : {}),
+        ...(directReveal.recordId ? { recordId: directReveal.recordId } : {}),
+      },
+      suppressUrlSync: true,
+      syncedPath: normalized,
+      openWorkbench: true,
+    }
   }
 
   return { kind: 'noop' }
@@ -236,8 +251,11 @@ interface WorkbenchToUrlInput {
   open: boolean
   hydrating: boolean
   urlHydrating: boolean
+  hasPendingUrlContent?: boolean
   locationPathname?: string
   locationSearch?: string
+  primaryChatPathname?: string | null
+  knownCollections?: readonly string[]
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
   agentId: string | null
@@ -247,28 +265,17 @@ interface WorkbenchToUrlInput {
 }
 
 /**
- * 纯函数决策：工作台状态变更（切换模式/工作台/标签页/表记录）是否应同步到 URL。
- * 强制单向保护：
- * - auth/share 路由永不接管；
- * - 跟随模式下当 URL 正在切往另一个代理（curRoute.agentId !== agentId）时绝不回顶旧 agentId；
- * - 频道路由 /channels/:id 仅在用户主动操作工作台后才接管。
+ * 纯函数决策：工作台状态不再劫持浏览器主 URL pathname。
+ * - 主聊天/频道/首页/登录/分享路由一律保持原样（noop）；
+ * - 仅当当前位于历史直达工作台/数据路径（/w/...、/agents/:id/w/...、/database/...、/pages/<id> 等）
+ *   且工作台已消费完该直达目标后，平滑 replace 规范化回主聊天/频道 pathname。
  */
 export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): WorkbenchToUrlAction {
-  if (!input.open || !input.locationPathname) return { kind: 'noop' }
-  if (input.hydrating || input.urlHydrating) return { kind: 'noop' }
+  if (!input.locationPathname) return { kind: 'noop' }
+  if (input.hydrating || input.urlHydrating || input.hasPendingUrlContent) return { kind: 'noop' }
 
   const curPath = normalizeSyncPath(input.locationPathname)
   const curRoute = parseAppPath(curPath)
-  if (curRoute.kind === 'auth' || curRoute.kind === 'share') return { kind: 'noop' }
-
-  if (
-    input.inspectorMode === 'follow' &&
-    curRoute.kind === 'session' &&
-    curRoute.agentId !== input.agentId
-  ) {
-    return { kind: 'noop' }
-  }
-
   const nextWorkbenchKey = buildWorkbenchSyncKey({
     inspectorMode: input.inspectorMode,
     activeWorkbenchId: input.activeWorkbenchId,
@@ -276,41 +283,56 @@ export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): Workben
     tab: input.tab,
     content: input.content,
   })
-  const wbActuallyChanged = input.lastWorkbenchKey !== '' && input.lastWorkbenchKey !== nextWorkbenchKey
 
-  if (curRoute.kind === 'channel' && !wbActuallyChanged) {
+  if (curRoute.kind === 'auth' || curRoute.kind === 'share' || curRoute.kind === 'channel') {
+    return { kind: 'noop', nextWorkbenchKey }
+  }
+  if (curPath === '/' || curPath === '/home') {
     return { kind: 'noop', nextWorkbenchKey }
   }
 
-  let nextPath = ''
-  if (input.inspectorMode === 'independent') {
-    nextPath = workbenchAppPath(input.activeWorkbenchId || DEFAULT_CUSTOM_WORKBENCH_ID, input.content)
-  } else if (input.agentId) {
-    nextPath = sessionWorkbenchPath(input.agentId, input.content)
-  } else {
+  if (curRoute.kind === 'session') {
+    if (!curRoute.workbenchContent) {
+      return { kind: 'noop', nextWorkbenchKey, syncedPath: curPath }
+    }
+    const nextPath = sessionAppPath(curRoute.agentId)
+    const nextUrl = input.locationSearch ? `${nextPath}${input.locationSearch}` : nextPath
+    return {
+      kind: 'navigate',
+      path: nextPath,
+      url: nextUrl,
+      replace: true,
+      nextWorkbenchKey,
+    }
+  }
+
+  const isLegacyWorkbench = curRoute.kind === 'workbench'
+  const isDirectDataLink = !isLegacyWorkbench && Boolean(parseDirectWorkbenchReveal(curPath, input.knownCollections))
+  if (!isLegacyWorkbench && !isDirectDataLink) {
     return { kind: 'noop', nextWorkbenchKey }
   }
 
-  if (!nextPath || nextPath === curPath) {
-    return { kind: 'noop', nextWorkbenchKey, syncedPath: nextPath || curPath }
+  const preferred = input.primaryChatPathname ? normalizeSyncPath(input.primaryChatPathname) : null
+  const fallback = input.agentId ? sessionAppPath(input.agentId) : null
+  const targetPath = preferred && preferred !== '/' ? preferred : fallback
+  if (!targetPath) {
+    if (!input.open && isLegacyWorkbench) {
+      return {
+        kind: 'navigate',
+        path: '/',
+        url: '/',
+        replace: true,
+        nextWorkbenchKey,
+      }
+    }
+    return { kind: 'noop', nextWorkbenchKey }
   }
-
-  const keepTrajectory =
-    curRoute.kind === 'session' &&
-    (!input.content || input.content.collection === WORKBENCH_HOME_COLLECTION) &&
-    Boolean(input.locationSearch && input.locationSearch.includes('view=trajectory'))
-  const nextUrl = keepTrajectory ? `${nextPath}${input.locationSearch}` : nextPath
-  const shouldReplace =
-    curRoute.kind === 'home' ||
-    !wbActuallyChanged ||
-    (curRoute.kind === 'workbench' &&
-      curRoute.workbenchId !== (input.activeWorkbenchId || DEFAULT_CUSTOM_WORKBENCH_ID))
 
   return {
     kind: 'navigate',
-    path: nextPath,
-    url: nextUrl,
-    replace: shouldReplace,
+    path: targetPath,
+    url: targetPath,
+    replace: true,
     nextWorkbenchKey,
   }
 }

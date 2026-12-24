@@ -7,14 +7,15 @@ import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import { hydrateWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import {
+  channelAppPath,
+  isWorkbenchAppPath,
   parseAppPath,
   sessionAppPath,
-  sessionWorkbenchPath,
   useSessionViewValue,
-  workbenchAppPath,
   type AppRoute,
   type SessionViewService,
 } from '@biu/web-session-view'
+import type { AppModule } from '@biu/web-slots/app-modules'
 import type { ProjectViewService } from '@biu/web-slots/project-view'
 import {
   closeChatOverlay,
@@ -25,10 +26,8 @@ import {
   requestComposerFocus,
 } from './chat-overlay.ts'
 import { hydratePagePrefs } from './data-bridge.ts'
-import { parseLegacyDatabaseReveal } from './shell-route-utils.ts'
+import { parseDirectWorkbenchReveal } from './shell-route-utils.ts'
 import { hydrateTheme } from './theme.ts'
-import { getWorkbenchState } from './workbench-store.ts'
-import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
 export type ActiveChatTarget = { kind: 'session'; id?: string } | { kind: 'channel'; id: string }
 
@@ -51,7 +50,7 @@ export function useShellChatTarget({
   navigate: NavigateFunction
   applyChatCollapsed: (next: boolean) => void
 }) {
-  // 聊天/频道副舞台状态与主 URL 解耦：工作台 URL (/w/...) 切换时不打断右侧当前会话或频道
+  // 主 URL pathname 归聊天/频道所有；兼容历史工作台/直达数据链接时，保留当前激活的会话或频道目标。
   const [activeChatTarget, setActiveChatTarget] = useState<ActiveChatTarget>(() =>
     appRoute.kind === 'channel'
       ? { kind: 'channel', id: appRoute.channelId }
@@ -85,6 +84,13 @@ export function useShellChatTarget({
 
   const agentHref = agentId ? sessionAppPath(agentId) : '/'
   const targetAgentHref = agentId ? sessionAppPath(agentId) : firstAgentId ? sessionAppPath(firstAgentId) : '/'
+  const primaryChatPathname = routeChannelId
+    ? channelAppPath(routeChannelId)
+    : routeAgentId
+      ? sessionAppPath(routeAgentId)
+      : agentId
+        ? sessionAppPath(agentId)
+        : null
 
   const activeAgentView: 'chat' | 'trajectory' = useMemo(() => {
     const raw = new URLSearchParams(locationSearch).get('view')
@@ -108,6 +114,7 @@ export function useShellChatTarget({
     setActiveChatTarget,
     routeAgentId,
     routeChannelId,
+    primaryChatPathname,
     agentHref,
     targetAgentHref,
     activeAgentView,
@@ -195,6 +202,8 @@ export function useShellEventBridges({
   project,
   targetAgentHref,
   locationPathname,
+  collections,
+  pluginModules,
   navigate,
   sessionView,
   projectView,
@@ -210,6 +219,8 @@ export function useShellEventBridges({
   project: Parameters<ProjectViewService['attachSession']>[1]
   targetAgentHref: string
   locationPathname: string
+  collections?: Array<{ path: string }>
+  pluginModules?: AppModule[]
   navigate: NavigateFunction
   sessionView: SessionViewService
   projectView: ProjectViewService
@@ -273,22 +284,17 @@ export function useShellEventBridges({
     }
   }, [applyChatCollapsed, locationPathname, navigate, targetAgentHref])
 
-  // 独立数据页 (/database) 已合并进工作台路由：访问旧链接时自动重定向到对应的工作台 URL
+  // 历史/直达工作台与数据链接（/w/...、/agents/:id/w/...、/database/...、/pages/<id>、/comments/<id> 等）：
+  // 立即展开右侧工作台，由 Workbench 消费定位到目标记录后平滑规范化主 pathname 回聊天/频道路由。
   useEffect(() => {
-    const reveal = parseLegacyDatabaseReveal(locationPathname)
-    if (!reveal) return
-    const wbState = getWorkbenchState()
-    const content = {
-      collection: reveal.collection,
-      ...(reveal.viewId ? { viewId: reveal.viewId } : {}),
-      ...(reveal.recordId ? { recordId: reveal.recordId } : {}),
+    const collectionPaths = collections?.map((item) => item.path)
+    if (
+      isWorkbenchAppPath(locationPathname) ||
+      Boolean(parseDirectWorkbenchReveal(locationPathname, collectionPaths, pluginModules))
+    ) {
+      emitAppEvent('biu:workbench-open')
     }
-    const targetUrl =
-      wbState.mode === 'follow' && agentId
-        ? sessionWorkbenchPath(agentId, content)
-        : workbenchAppPath(wbState.activeWorkbenchId || 'default', content)
-    navigate(targetUrl, { replace: true })
-  }, [agentId, locationPathname, navigate])
+  }, [collections, locationPathname, pluginModules])
 
   useEffect(() => {
     const offSession = onAppEvent('biu:open-agent', (detail) => {
@@ -299,9 +305,7 @@ export function useShellEventBridges({
       void sessionView.load(nextId, { view: 'chat' })
       if (detail?.keepUrl) return
       if (isChatPagePath(window.location.pathname)) {
-        if (!shouldKeepWorkbenchUrl(window.location.pathname)) {
-          navigate(sessionAppPath(nextId))
-        }
+        navigate(sessionAppPath(nextId))
       } else {
         openOverlayComposer()
       }
@@ -311,8 +315,8 @@ export function useShellEventBridges({
       if (!nextChannelId || nextChannelId === '__latest__') return
       setActiveChatTarget({ kind: 'channel', id: nextChannelId })
       applyChatCollapsed(false)
-      if (!detail?.keepUrl && isChatPagePath(window.location.pathname) && !shouldKeepWorkbenchUrl(window.location.pathname)) {
-        navigate(`/channels/${encodeURIComponent(nextChannelId)}`)
+      if (!detail?.keepUrl && isChatPagePath(window.location.pathname)) {
+        navigate(channelAppPath(nextChannelId))
       }
     })
     const offWorkspaceSwitch = onAppEvent('biu:workspace-switch', () => {

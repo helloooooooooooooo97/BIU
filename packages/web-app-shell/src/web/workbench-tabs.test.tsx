@@ -968,7 +968,7 @@ test('Clicking Agent-bound terminal tabs activates the tab without switching the
       slots={slotSvc}
       renderSlot={() => null}
       collections={[]}
-      locationPathname="/w/default"
+      locationPathname="/agents/agent-ctrl"
       onNavigate={(to) => navigatedUrls.push(to)}
     />,
   )
@@ -1070,7 +1070,7 @@ test('Switching to an Agent record tab in the workbench does not emit biu:open-a
   })
 
   try {
-    // 1. Independent mode: clicking Agent record tab stays under /w/default/... and emits no biu:open-agent
+    // 1. Independent mode: clicking Agent record tab keeps main chat URL untouched and emits no biu:open-agent
     setWorkbenchMode('independent')
     const independentNavs: string[] = []
     const indSession = makeFakeSessionView('agent-ctrl')
@@ -1084,7 +1084,7 @@ test('Switching to an Agent record tab in the workbench does not emit biu:open-a
         slots={slotSvc}
         renderSlot={() => null}
         collections={[{ path: '/agents' }]}
-        locationPathname="/w/default"
+        locationPathname="/agents/agent-ctrl"
         onNavigate={(to) => independentNavs.push(to)}
       />,
     )
@@ -1100,10 +1100,10 @@ test('Switching to an Agent record tab in the workbench does not emit biu:open-a
       expect(indView.getByTestId(`inspector-tab-${agentRecordPaneId}`).getAttribute('aria-selected')).toBe('true')
     })
     expect(openedAgents).toEqual([])
-    expect(independentNavs.filter((u) => u.startsWith('/agents/'))).toEqual([])
+    expect(independentNavs).toEqual([])
     indView.unmount()
 
-    // 2. Follow mode: clicking Agent record tab keeps main session URL pinned to agent-ctrl
+    // 2. Follow mode: clicking Agent record tab keeps main session URL pinned to agent-ctrl without /w/... hijack
     setWorkbenchMode('follow')
     const followNavs: string[] = []
     const followSession = makeFakeSessionView('agent-ctrl')
@@ -1133,8 +1133,7 @@ test('Switching to an Agent record tab in the workbench does not emit biu:open-a
       expect(followView.getByTestId(`inspector-tab-${agentRecordPaneId}`).getAttribute('aria-selected')).toBe('true')
     })
     expect(openedAgents).toEqual([])
-    expect(followNavs.some((u) => u.startsWith('/agents/agent-other'))).toBe(false)
-    expect(followNavs.every((u) => u.startsWith('/agents/agent-ctrl'))).toBe(true)
+    expect(followNavs).toEqual([])
   } finally {
     offOpenAgent()
     restoreInspectorDbPaths(prevDbPaths)
