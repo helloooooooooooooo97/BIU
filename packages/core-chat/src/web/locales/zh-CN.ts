@@ -619,6 +619,10 @@ export const zhCN = {
   'viewTemplates.errInvalidAcpJson': 'ACP 配置项必须是合法的 JSON 对象（例如 {"thought_level":"high"}）',
   'saveTemplate.targetViewHint': '将保存到视图「{view}」（权限跟随视图）',
   'saveTemplate.errViewReadOnly': '当前视图已锁定或为只读权限，无法保存新模板。',
+  'mermaid.preview': '预览',
+  'mermaid.source': '源码',
+  'mermaid.rendering': '正在渲染 Mermaid 图表…',
+  'mermaid.errorTitle': 'Mermaid 语法解析失败',
 } as const
 
 export default zhCN

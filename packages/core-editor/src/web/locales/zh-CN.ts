@@ -446,6 +446,15 @@ export const zhCN = {
   'html.deckAddAria': '加入演示',
   'html.expandDeck': '放大放映',
 
+  // Mermaid diagrams
+  'mermaid.preview': '预览',
+  'mermaid.split': '分栏',
+  'mermaid.source': '源码',
+  'mermaid.rendering': '正在渲染 Mermaid 图表…',
+  'mermaid.empty': '空 Mermaid 图表，切换到源码输入图表语法',
+  'mermaid.errorTitle': 'Mermaid 语法解析失败',
+  'mermaid.editSource': '编辑源码',
+
   // Page file import
   'import.htmlUploadFailed': 'HTML 附件上传失败 ({status})',
   'import.fileReadFailed': '文件读取失败',

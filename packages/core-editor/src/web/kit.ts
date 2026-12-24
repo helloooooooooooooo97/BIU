@@ -37,6 +37,7 @@ import { inlineEditDiff } from './inline-edit-diff-plugin.ts'
 import { slashCommand } from './slash.ts'
 import { pageMention } from './mention.ts'
 import { pageMathematics } from './page-math.ts'
+import { createCodeBlockNodeView } from './page-mermaid.ts'
 import { formatCodeFence, takeCodeFence } from './code-md.ts'
 import { isPageBlockId } from '../page-block-fence.ts'
 import { tEditor } from './locales/index.ts'
@@ -128,6 +129,15 @@ const pageCodeBlock = CodeBlockLowlight.extend({
         },
       }),
     ]
+  },
+  addNodeView() {
+    const languageClassPrefix = this.options.languageClassPrefix ?? 'language-'
+    const baseHTMLAttributes = this.options.HTMLAttributes
+    return (props) =>
+      createCodeBlockNodeView(props, {
+        languageClassPrefix,
+        baseHTMLAttributes,
+      })
   },
   renderHTML({ node, HTMLAttributes }) {
     const language = String(node.attrs.language ?? '').trim()

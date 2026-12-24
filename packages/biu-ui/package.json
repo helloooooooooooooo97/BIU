@@ -38,7 +38,8 @@
     "./ui-utils": "./src/ui-utils.ts",
     "./db-ui": "./src/db-ui.ts",
     "./db-search": "./src/search-menu.tsx",
-    "./activation-scope-cell": "./src/activation-scope-cell.tsx"
+    "./activation-scope-cell": "./src/activation-scope-cell.tsx",
+    "./mermaid": "./src/mermaid.ts"
   },
   "peerDependencies": {
     "react": "^19.1.1"

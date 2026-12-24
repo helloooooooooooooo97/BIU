@@ -217,6 +217,34 @@ html.dark .page-editor .editor-pending-selection{background:color-mix(in srgb,va
 .page-editor .tiptap pre{position:relative;display:block;margin:8px 0;padding:10px 12px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:10px;background:var(--biu-color-bg-code,var(--biu-color-bg-subtle));overflow-x:auto;white-space:pre;font-family:var(--font-mono)}
 .page-editor .tiptap pre[data-language]::before{content:attr(data-language);display:block;margin:0 0 6px;color:var(--biu-color-text-muted);font-size:var(--biu-font-size-1);font-weight:var(--biu-font-weight-semibold);line-height:1;letter-spacing:.02em}
 .page-editor .tiptap pre code,.page-editor .tiptap pre code.hljs{display:block;padding:0;background:transparent;color:inherit;font-size:var(--biu-font-size-3);line-height:1.6;white-space:inherit}
+.page-editor .tiptap .page-mermaid-block{position:relative;margin:8px 0;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:10px;background:var(--biu-color-bg-subtle);overflow:hidden}
+.page-editor .tiptap .page-mermaid-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-bg-code,var(--biu-color-bg-subtle));user-select:none}
+.page-editor .tiptap .page-mermaid-badge{color:var(--biu-color-text-muted);font-family:var(--font-mono);font-size:var(--biu-font-size-1);font-weight:var(--biu-font-weight-semibold);letter-spacing:.02em;line-height:1}
+.page-editor .tiptap .page-mermaid-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:var(--biu-color-bg-hover)}
+.page-editor .tiptap .page-mermaid-tab{appearance:none;border:0;background:transparent;color:var(--biu-color-text-muted);font-size:var(--biu-font-size-1);font-weight:var(--biu-font-weight-medium);line-height:1;padding:4px 8px;border-radius:5px;cursor:pointer;transition:background-color 120ms ease,color 120ms ease}
+.page-editor .tiptap .page-mermaid-tab:hover{color:var(--biu-color-text)}
+.page-editor .tiptap .page-mermaid-tab.is-active{background:var(--biu-color-bg);color:var(--biu-color-text);box-shadow:0 1px 2px color-mix(in srgb,#000 10%,transparent)}
+.page-editor .tiptap .page-mermaid-body{display:block}
+.page-editor .tiptap .page-mermaid-preview{padding:16px 14px;overflow-x:auto;background:var(--biu-color-bg)}
+.page-editor .tiptap .page-mermaid-svg{display:flex;justify-content:center;align-items:center;min-height:24px}
+.page-editor .tiptap .page-mermaid-svg svg{max-width:100%;height:auto;display:block}
+.page-editor .tiptap .page-mermaid-loading,.page-editor .tiptap .page-mermaid-empty{display:block;text-align:center;color:var(--biu-color-text-muted);font-size:var(--biu-font-size-2);padding:8px 0}
+.page-editor .tiptap .page-mermaid-error{border:var(--biu-stroke-width) solid color-mix(in srgb,var(--biu-color-danger,#dc2626) 35%,var(--biu-color-border));border-radius:8px;background:color-mix(in srgb,var(--biu-color-danger,#dc2626) 6%,var(--biu-color-bg));padding:10px 12px}
+.page-editor .tiptap .page-mermaid-error-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.page-editor .tiptap .page-mermaid-error-title{color:var(--biu-color-danger,#dc2626);font-size:var(--biu-font-size-2);font-weight:var(--biu-font-weight-semibold)}
+.page-editor .tiptap .page-mermaid-error-btn{appearance:none;border:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-bg);color:var(--biu-color-text);border-radius:6px;padding:3px 8px;font-size:var(--biu-font-size-1);cursor:pointer}
+.page-editor .tiptap .page-mermaid-error-btn:hover{background:var(--biu-color-bg-hover)}
+.page-editor .tiptap .page-mermaid-error-msg{margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--biu-color-text-muted);font-family:var(--font-mono);font-size:var(--biu-font-size-2);line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow:visible}
+.page-editor .tiptap .page-mermaid-error-msg::before{display:none}
+.page-editor .tiptap .page-mermaid-source pre{margin:0;border:0;border-radius:0;background:var(--biu-color-bg-code,var(--biu-color-bg-subtle))}
+.page-editor .tiptap .page-mermaid-source pre[data-language]::before{display:none}
+.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=preview] .page-mermaid-source{display:none}
+.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=source] .page-mermaid-preview{display:none}
+.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=split] .page-mermaid-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=split] .page-mermaid-preview{border-right:var(--biu-stroke-width) solid var(--biu-color-border)}
+.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=split] .page-mermaid-source{min-width:0;overflow:auto}
+@media (max-width:720px){.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=split] .page-mermaid-body{grid-template-columns:minmax(0,1fr)}.page-editor .tiptap .page-mermaid-block[data-mermaid-mode=split] .page-mermaid-preview{border-right:0;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border)}}
+.page-editor.is-outline .tiptap>.page-mermaid-block.page-outline-block{overflow:visible}
 .page-editor.is-outline .tiptap>pre.page-outline-block,.page-editor.is-outline .tiptap>blockquote.page-outline-block,.page-editor.is-outline .tiptap>.page-block.page-outline-block,.page-editor.is-outline .tiptap>.react-renderer.page-outline-block,.page-editor.is-outline .tiptap>div[data-type=block-math].page-outline-block{overflow:visible}
 .page-editor.is-outline .tiptap>pre.page-outline-block{overflow-x:visible;padding:0;--page-outline-shift:var(--biu-stroke-width)}
 .page-editor.is-outline .tiptap>pre.page-outline-block code{display:block;padding:10px 12px;overflow-x:auto}

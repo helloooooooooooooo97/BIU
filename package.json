@@ -120,6 +120,7 @@
     "lru-cache": "^11.5.4",
     "marked": "^18.0.10",
     "marked-highlight": "^2.2.4",
+    "mermaid": "^13.0.0",
     "node-pty": "^1.1.0",
     "partysocket": "^1.3.0",
     "pg": "^8.23.1",

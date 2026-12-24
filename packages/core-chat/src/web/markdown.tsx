@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './chat-thread.css'
 import { handleChatRefClick, hydrateChatRefTitles } from './chat-ref.ts'
 import { bindCodeCopyClicks, enhanceCodeCopy } from './code-copy.ts'
+import { enhanceChatMermaid } from './mermaid-enhance.ts'
 import {
   ensureMarkdownHighlight,
   getCachedMarkdownHtml,
@@ -30,7 +31,9 @@ const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
   useLayoutEffect(() => {
     if (!hasPre) return
     const el = ref.current
-    if (el) enhanceCodeCopy(el)
+    if (!el) return
+    enhanceCodeCopy(el)
+    return enhanceChatMermaid(el)
   }, [html, hasPre])
 
   useLayoutEffect(() => {

@@ -446,6 +446,15 @@ export const enUS = {
   'html.deckAddAria': 'Add to deck',
   'html.expandDeck': 'Present fullscreen',
 
+  // Mermaid diagrams
+  'mermaid.preview': 'Preview',
+  'mermaid.split': 'Split',
+  'mermaid.source': 'Source',
+  'mermaid.rendering': 'Rendering Mermaid diagram…',
+  'mermaid.empty': 'Empty Mermaid block — switch to Source to write diagram syntax',
+  'mermaid.errorTitle': 'Mermaid syntax error',
+  'mermaid.editSource': 'Edit source',
+
   // Page file import
   'import.htmlUploadFailed': 'Failed to upload HTML attachment ({status})',
   'import.fileReadFailed': 'Failed to read file',
