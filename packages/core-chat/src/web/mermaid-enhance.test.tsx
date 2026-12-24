@@ -1,7 +1,9 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
-import { cleanup, render, fireEvent } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import {
   resetMermaidCacheForTests,
   setMermaidLoaderForTests,
@@ -16,6 +18,7 @@ async function flushAsync(ms = 30) {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   setMermaidLoaderForTests(null)
   resetMermaidCacheForTests()
   resetMarkdownRenderForTests()
@@ -23,7 +26,7 @@ afterEach(() => {
 })
 
 describe('MarkdownBody mermaid rendering', () => {
-  test('renders fenced mermaid block in chat markdown and toggles preview/source', async () => {
+  test('renders fenced mermaid block (including stateDiagram-v2) and toggles preview/source', async () => {
     const fakeMermaid: MermaidApi = {
       initialize() {},
       async render(id, text) {
@@ -32,7 +35,7 @@ describe('MarkdownBody mermaid rendering', () => {
     }
     setMermaidLoaderForTests(async () => fakeMermaid)
 
-    const md = 'Before\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nAfter'
+    const md = 'Before\n\n```mermaid\nstateDiagram-v2\n  [*] --> Stage0\n```\n\nAfter'
     const { container } = render(<MarkdownBody text={md} />)
     await flushAsync(40)
 
@@ -42,7 +45,7 @@ describe('MarkdownBody mermaid rendering', () => {
 
     const svg = block.querySelector('[data-testid="chat-mermaid-svg"] svg')
     assert.ok(svg, 'SVG should be rendered in chat preview')
-    assert.match(svg.textContent ?? '', /flowchart TD/)
+    assert.match(svg.textContent ?? '', /stateDiagram-v2/)
 
     const sourceBtn = block.querySelector('[data-testid="chat-mermaid-tab-source"]') as HTMLButtonElement
     fireEvent.click(sourceBtn)
@@ -53,7 +56,33 @@ describe('MarkdownBody mermaid rendering', () => {
     assert.equal(block.getAttribute('data-mermaid-mode'), 'preview')
   })
 
-  test('shows readable error banner on invalid mermaid syntax in chat', async () => {
+  test('keeps copy button accessible in toolbar during preview mode and copies raw mermaid source', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+
+    const fakeMermaid: MermaidApi = {
+      initialize() {},
+      async render(id, text) {
+        return { svg: `<svg id="${id}"><text>${text}</text></svg>` }
+      },
+    }
+    setMermaidLoaderForTests(async () => fakeMermaid)
+
+    const md = '```mermaid\nflowchart TD\n  A --> B\n```'
+    const { container } = render(<MarkdownBody text={md} />)
+    await flushAsync(40)
+
+    const bar = container.querySelector('.chat-mermaid-bar')
+    const copyBtn = bar?.querySelector('button.chat-code-copy') as HTMLButtonElement | null
+    assert.ok(copyBtn, 'copy button should reside in .chat-mermaid-bar so it stays accessible in preview mode')
+
+    fireEvent.click(copyBtn)
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('flowchart TD\n  A --> B')
+    })
+  })
+
+  test('degrades gracefully on invalid mermaid syntax with error banner and visible source', async () => {
     const fakeMermaid: MermaidApi = {
       initialize() {},
       async render() {
@@ -66,12 +95,96 @@ describe('MarkdownBody mermaid rendering', () => {
     const { container } = render(<MarkdownBody text={md} />)
     await flushAsync(40)
 
+    const block = container.querySelector('[data-testid="chat-mermaid-block"]')
+    assert.ok(block?.classList.contains('is-error'), 'wrapper should be marked is-error')
+
     const err = container.querySelector('[data-testid="chat-mermaid-error"]')
     assert.ok(err, 'chat mermaid error banner should appear')
     assert.match(err.textContent ?? '', /Syntax error in diagram/)
     assert.match(
       container.querySelector('[data-testid="chat-mermaid-source"]')?.textContent ?? '',
       /bad syntax/,
+    )
+
+    const css = readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+    assert.match(css, /\.chat-mermaid\.is-error\s+\.chat-mermaid-source\s*\{[^}]*display:\s*block/)
+  })
+
+  test('leaves non-mermaid code blocks untouched and does not load mermaid', async () => {
+    const loader = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize() {},
+      async render(id) {
+        return { svg: `<svg id="${id}"></svg>` }
+      },
+    }))
+    setMermaidLoaderForTests(loader)
+
+    const md = '```ts\nconst answer = 42\n```\n\n```bash\necho hi\n```'
+    const { container } = render(<MarkdownBody text={md} />)
+    await flushAsync(30)
+
+    assert.equal(loader.mock.calls.length, 0)
+    assert.equal(container.querySelector('[data-testid="chat-mermaid-block"]'), null)
+    const codes = container.querySelectorAll('.chat-code')
+    assert.equal(codes.length, 2)
+    assert.ok(codes[0]?.querySelector('button.chat-code-copy'))
+  })
+
+  test('does not trigger mermaid parsing for unclosed streaming mermaid fences', async () => {
+    const loader = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize() {},
+      async render(id, text) {
+        return { svg: `<svg id="${id}"><text>${text}</text></svg>` }
+      },
+    }))
+    setMermaidLoaderForTests(loader)
+
+    const { container, rerender } = render(
+      <MarkdownBody text={'```mermaid\nflowchart TD\n  A -->'} streaming />,
+    )
+    await flushAsync(30)
+    assert.equal(loader.mock.calls.length, 0)
+    assert.equal(container.querySelector('[data-testid="chat-mermaid-block"]'), null)
+    assert.ok(container.querySelector('[data-testid="chat-md-live"]'))
+
+    // Once the fence closes, it moves into frozen HTML and renders as Mermaid
+    rerender(<MarkdownBody text={'```mermaid\nflowchart TD\n  A --> B\n```\n\nDone'} streaming />)
+    await vi.waitFor(
+      () => {
+        expect(loader).toHaveBeenCalledTimes(1)
+        expect(container.querySelector('[data-testid="chat-mermaid-svg"] svg')).toBeTruthy()
+      },
+      { timeout: 2000 },
+    )
+  })
+
+  test('re-renders mermaid diagram when document dark class toggles', async () => {
+    const themes: string[] = []
+    const fakeMermaid: MermaidApi = {
+      initialize(config) {
+        themes.push(String(config.theme ?? ''))
+      },
+      async render(id, text) {
+        return { svg: `<svg id="${id}" data-theme="${themes.at(-1)}"><text>${text}</text></svg>` }
+      },
+    }
+    setMermaidLoaderForTests(async () => fakeMermaid)
+
+    const { container } = render(<MarkdownBody text={'```mermaid\ngraph LR\n  A --> B\n```'} />)
+    await flushAsync(40)
+    assert.equal(
+      container.querySelector('[data-testid="chat-mermaid-svg"] svg')?.getAttribute('data-theme'),
+      'default',
+    )
+
+    await act(async () => {
+      document.documentElement.classList.add('dark')
+      await flushAsync(40)
+    })
+
+    assert.equal(
+      container.querySelector('[data-testid="chat-mermaid-svg"] svg')?.getAttribute('data-theme'),
+      'dark',
     )
   })
 })

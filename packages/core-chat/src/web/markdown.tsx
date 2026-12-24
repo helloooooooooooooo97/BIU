@@ -20,10 +20,12 @@ import { reconcileLiveMarkdownDom, useSmoothedStreamText } from './stream-smooth
 const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
   html,
   hasPre,
+  hasMermaid,
   hasNeedsTitle,
 }: {
   html: string
   hasPre: boolean
+  hasMermaid: boolean
   hasNeedsTitle: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -33,8 +35,9 @@ const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
     const el = ref.current
     if (!el) return
     enhanceCodeCopy(el)
+    if (!hasMermaid) return
     return enhanceChatMermaid(el)
-  }, [html, hasPre])
+  }, [html, hasPre, hasMermaid])
 
   useLayoutEffect(() => {
     if (!hasNeedsTitle) return
@@ -115,6 +118,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   const { frozenHtml, liveHtml } = resolveMarkdownParts(displayText, streaming, hlVersion)
 
   const frozenHasPre = frozenHtml.includes('<pre')
+  const frozenHasMermaid = frozenHasPre && /language-mermaid/i.test(frozenHtml)
   const hasPre = frozenHasPre || liveHtml.includes('<pre')
   const frozenHasNeedsTitle = frozenHtml.includes('data-needs-title="1"')
   const hasRefChip = frozenHtml.includes('data-biu-ref=') || liveHtml.includes('data-biu-ref=')
@@ -146,6 +150,7 @@ export const MarkdownBody = memo(function MarkdownBody({
         <FrozenMarkdownHtml
           html={frozenHtml}
           hasPre={frozenHasPre}
+          hasMermaid={frozenHasMermaid}
           hasNeedsTitle={frozenHasNeedsTitle}
         />
       ) : null}
