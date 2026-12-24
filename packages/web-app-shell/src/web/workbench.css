@@ -575,6 +575,8 @@
 .chat-split-stage .chat-view-header-left {
   flex: 1 1 0%;
   min-width: 0;
+  height: 100%;
+  align-self: stretch;
   container-type: inline-size;
   container-name: chat-crumb-slot;
 }
@@ -592,12 +594,34 @@
   align-self: stretch;
 }
 
-.chat-split-stage .chat-header-drag-space[draggable='true'] {
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] {
   cursor: grab;
 }
 
-.chat-split-stage .chat-header-drag-space[draggable='true']:active {
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true']:active,
+.chat-split-stage .chat-view-header.chat-split-leaf-header.is-dragging {
   cursor: grabbing;
+}
+
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] :is(
+  button:not(:disabled),
+  a,
+  [role='button'],
+  [role='link']
+) {
+  cursor: pointer;
+}
+
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] :is(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false'])
+) {
+  cursor: text;
+}
+
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] select {
+  cursor: default;
 }
 
 .chat-split-stage .chat-crumb-root {

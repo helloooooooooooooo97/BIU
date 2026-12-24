@@ -34,6 +34,80 @@ import {
   WorkbenchSplitDividers,
 } from './workbench-split-view.tsx'
 
+const HEADER_INTERACTIVE_SELECTOR = [
+  'button',
+  'a',
+  'input',
+  'textarea',
+  'select',
+  'option',
+  'label',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[data-no-drag]',
+].join(', ')
+
+export function isHeaderInteractiveTarget(target: EventTarget | null): boolean {
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null
+  return Boolean(element?.closest(HEADER_INTERACTIVE_SELECTOR))
+}
+
+export function useChatLeafHeaderDragProps({
+  leafId,
+  agentId,
+  store,
+  enabled,
+}: {
+  leafId: string
+  agentId: string | null | undefined
+  store: ChatSplitStore
+  enabled: boolean
+}) {
+  const blockedByPointerRef = useRef(false)
+
+  const markPointerDown = useCallback((event: { target: EventTarget | null }) => {
+    blockedByPointerRef.current = isHeaderInteractiveTarget(event.target)
+  }, [])
+
+  const clearPointerBlock = useCallback(() => {
+    blockedByPointerRef.current = false
+  }, [])
+
+  const onDragStart = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      if (!enabled || !agentId || blockedByPointerRef.current || isHeaderInteractiveTarget(event.target)) {
+        event.preventDefault()
+        return
+      }
+      store.getState().setDraggingLeaf(leafId, agentId)
+      setLeafDragPayload(event.dataTransfer, leafId, agentId)
+    },
+    [agentId, enabled, leafId, store],
+  )
+
+  const onDragEnd = useCallback(() => {
+    blockedByPointerRef.current = false
+    store.getState().clearDrag()
+  }, [store])
+
+  return {
+    draggable: enabled && Boolean(agentId),
+    onPointerDownCapture: markPointerDown,
+    onMouseDownCapture: markPointerDown,
+    onPointerUpCapture: clearPointerBlock,
+    onMouseUpCapture: clearPointerBlock,
+    onDragStart,
+    onDragEnd,
+  }
+}
+
 const ChatLeafHeader = memo(function ChatLeafHeader({
   leafId,
   agentId,
@@ -67,6 +141,13 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
 }) {
   const { t } = useI18n('shell')
   const [renaming, setRenaming] = useState(false)
+  const isDragging = useStore(store, (s) => s.draggingLeafId === leafId)
+  const headerDragProps = useChatLeafHeaderDragProps({
+    leafId,
+    agentId,
+    store,
+    enabled: splitActive && !renaming,
+  })
 
   useEffect(() => {
     setRenaming(false)
@@ -89,7 +170,12 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
   )
 
   return (
-    <header className="chat-view-header chat-split-leaf-header" data-biu-ignore>
+    <header
+      className={`chat-view-header chat-split-leaf-header${isDragging ? ' is-dragging' : ''}`}
+      data-testid={`chat-split-drag-${leafId}`}
+      data-biu-ignore
+      {...headerDragProps}
+    >
       <div className="chat-view-header-left min-w-0">
         <ChatHeaderBreadcrumb
           useSessionView={useSessionView}
@@ -101,19 +187,7 @@ const ChatLeafHeader = memo(function ChatLeafHeader({
           renaming={renaming}
           onRenameDone={() => setRenaming(false)}
         />
-        <div
-          className="chat-header-drag-space"
-          draggable={splitActive}
-          data-testid={`chat-split-drag-${leafId}`}
-          onDragStart={(event) => {
-            if (!splitActive) return
-            store.getState().setDraggingLeaf(leafId, agentId)
-            setLeafDragPayload(event.dataTransfer, leafId, agentId)
-          }}
-          onDragEnd={() => {
-            store.getState().clearDrag()
-          }}
-        />
+        <div className="chat-header-drag-space" aria-hidden="true" />
       </div>
       <div className="chat-view-header-right">
         <ChatHeaderMoreMenu

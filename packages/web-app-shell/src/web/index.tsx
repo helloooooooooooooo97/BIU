@@ -41,8 +41,8 @@ import {
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
-import { ChatSplitStage } from './chat-split-pane.tsx'
-import { chatSplitStore, getFocusedSplitAgentId, setLeafDragPayload } from './chat-split-store.ts'
+import { ChatSplitStage, useChatLeafHeaderDragProps } from './chat-split-pane.tsx'
+import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
 import { ROOT_LEAF_ID, isSplitTree } from './workbench-split-tree.ts'
 import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
@@ -518,8 +518,21 @@ function Shell(props: SlotProps) {
     [setConfigOpen, setConfigTargetAgentId],
   )
 
+  const isPrimaryDragging = useStore(chatSplitStore, (s) => s.draggingLeafId === ROOT_LEAF_ID)
+  const primaryHeaderDragProps = useChatLeafHeaderDragProps({
+    leafId: ROOT_LEAF_ID,
+    agentId,
+    store: chatSplitStore,
+    enabled: chatIsSplit && !renamingTitle,
+  })
+
   const chatHeader = (
-    <header className="chat-view-header" data-biu-ignore>
+    <header
+      className={`chat-view-header${chatIsSplit ? ' chat-split-leaf-header' : ''}${isPrimaryDragging ? ' is-dragging' : ''}`}
+      data-testid={chatIsSplit ? `chat-split-drag-${ROOT_LEAF_ID}` : undefined}
+      data-biu-ignore
+      {...primaryHeaderDragProps}
+    >
       <div className="chat-view-header-left min-w-0">
         {sidebarExpandOnChat ? (
           <button
@@ -577,19 +590,7 @@ function Shell(props: SlotProps) {
             onRenameDone={() => setRenamingTitle(false)}
           />
         )}
-        <div
-          className="chat-header-drag-space"
-          draggable={chatIsSplit}
-          data-testid={`chat-split-drag-${ROOT_LEAF_ID}`}
-          onDragStart={(event) => {
-            if (!chatIsSplit || !agentId) return
-            chatSplitStore.getState().setDraggingLeaf(ROOT_LEAF_ID, agentId)
-            setLeafDragPayload(event.dataTransfer, ROOT_LEAF_ID, agentId)
-          }}
-          onDragEnd={() => {
-            chatSplitStore.getState().clearDrag()
-          }}
-        />
+        <div className="chat-header-drag-space" aria-hidden="true" />
       </div>
       <div className="chat-view-header-right">
         <ChatHeaderMoreMenu

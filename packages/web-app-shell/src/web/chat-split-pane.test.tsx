@@ -7,13 +7,18 @@ import { bindSessionView, SessionViewService } from '@biu/web-session-view'
 import {
   CHAT_AGENT_DRAG_MIME,
   CHAT_AGENT_DRAG_PREFIX,
+  CHAT_LEAF_DRAG_MIME,
   createChatSplitStore,
   extractDragAgentId,
   getFocusedSplitAgentId,
   hasAgentDragPayload,
   setAgentDragPayload,
 } from './chat-split-store.ts'
-import { ChatSplitStage } from './chat-split-pane.tsx'
+import {
+  ChatSplitStage,
+  isHeaderInteractiveTarget,
+  useChatLeafHeaderDragProps,
+} from './chat-split-pane.tsx'
 import { ROOT_LEAF_ID, isSplitTree, listLeaves } from './workbench-split-tree.ts'
 
 afterEach(() => {
@@ -233,5 +238,213 @@ describe('ChatSplitStage', () => {
     expect(screen.queryByTestId('fake-embed-ag-2')).toBeNull()
     expect(screen.getByTestId('fake-embed-ag-3')).toBeTruthy()
     expect(screen.getByTestId('primary-chat-node')).toBe(primaryNodeBefore)
+  })
+
+  it('allows dragging a split leaf from any blank area of its header to reorder panes', () => {
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    sessionView.replace({
+      agentId: 'ag-1',
+      sessions: [
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu' } },
+      ],
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place('chat-split-pane', function FakeEmbedChat(props: { record?: { id?: string } }) {
+      return <div data-testid={`fake-embed-${props.record?.id}`}>chat:{props.record?.id}</div>
+    }, { key: 'fake' })
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const secondLeafId = listLeaves(store.getState().splitTree)[1]!.id
+    const onOpenInMain = vi.fn()
+
+    render(
+      <ChatSplitStage
+        store={store}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={onOpenInMain}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    const rootLeaf = screen.getByTestId(`chat-split-leaf-${ROOT_LEAF_ID}`)
+    const secondLeaf = screen.getByTestId(`chat-split-leaf-${secondLeafId}`)
+    Object.defineProperty(rootLeaf, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 400, height: 600, right: 400, bottom: 600 }),
+    })
+
+    const header = secondLeaf.querySelector<HTMLElement>('header.chat-view-header.chat-split-leaf-header')!
+    expect(header).toBeTruthy()
+    expect(header.getAttribute('draggable')).toBe('true')
+    expect(header.dataset.testid).toBe(`chat-split-drag-${secondLeafId}`)
+
+    // Start dragging from the blank header element itself (outside .chat-header-drag-space)
+    const dt = makeDataTransfer()
+    fireEvent.pointerDown(header)
+    const dragStartEvent = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragStartEvent, 'dataTransfer', { value: dt })
+    fireEvent(header, dragStartEvent)
+
+    expect(dragStartEvent.defaultPrevented).toBe(false)
+    expect(store.getState().draggingLeafId).toBe(secondLeafId)
+    expect(dt.getData(CHAT_LEAF_DRAG_MIME)).toBe(secondLeafId)
+    expect(header.classList.contains('is-dragging')).toBe(true)
+
+    // Hover and drop on the center of root leaf swaps their agents
+    fireDragEvent(rootLeaf, 'dragover', { clientX: 200, clientY: 300, dataTransfer: dt })
+    expect(screen.getByTestId('inspector-split-drop-center')).toBeTruthy()
+    fireDragEvent(rootLeaf, 'drop', { clientX: 200, clientY: 300, dataTransfer: dt })
+
+    expect(onOpenInMain).toHaveBeenCalledWith('ag-2')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    expect(store.getState().draggingLeafId).toBeNull()
+    expect(header.classList.contains('is-dragging')).toBe(false)
+
+    // Starting drag from .chat-header-drag-space bubbles to header and also works, dragend clears state
+    const dragSpace = header.querySelector<HTMLElement>('.chat-header-drag-space')!
+    const dt2 = makeDataTransfer()
+    fireEvent.pointerDown(dragSpace)
+    const spacerDragStart = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(spacerDragStart, 'dataTransfer', { value: dt2 })
+    fireEvent(dragSpace, spacerDragStart)
+
+    expect(store.getState().draggingLeafId).toBe(secondLeafId)
+    expect(dt2.getData(CHAT_LEAF_DRAG_MIME)).toBe(secondLeafId)
+    fireEvent.dragEnd(header)
+    expect(store.getState().draggingLeafId).toBeNull()
+    expect(header.classList.contains('is-dragging')).toBe(false)
+  })
+
+  it('does not intercept clicks or start drag from interactive header controls', () => {
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    sessionView.replace({
+      agentId: 'ag-1',
+      sessions: [
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu' } },
+      ],
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place('chat-split-pane', function FakeEmbedChat(props: { record?: { id?: string } }) {
+      return <div data-testid={`fake-embed-${props.record?.id}`}>chat:{props.record?.id}</div>
+    }, { key: 'fake' })
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const secondLeafId = listLeaves(store.getState().splitTree)[1]!.id
+
+    render(
+      <ChatSplitStage
+        store={store}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={vi.fn()}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    const secondLeaf = screen.getByTestId(`chat-split-leaf-${secondLeafId}`)
+    const header = secondLeaf.querySelector<HTMLElement>('header.chat-view-header.chat-split-leaf-header')!
+    const moreBtn = within(header).getByTestId('chat-header-more')
+    const closeBtn = within(header).getByTestId(`chat-split-close-${secondLeafId}`)
+
+    // Browser-style dragstart on header after pressing a button is blocked
+    const dt = makeDataTransfer()
+    fireEvent.pointerDown(moreBtn)
+    const blockedHeaderDrag = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(blockedHeaderDrag, 'dataTransfer', { value: dt })
+    fireEvent(header, blockedHeaderDrag)
+    expect(blockedHeaderDrag.defaultPrevented).toBe(true)
+    expect(store.getState().draggingLeafId).toBeNull()
+    expect(dt.getData(CHAT_LEAF_DRAG_MIME)).toBe('')
+
+    // Synthetic dragstart directly on button/svg target is also blocked
+    fireEvent.pointerUp(moreBtn)
+    const closeIcon = closeBtn.querySelector('svg') ?? closeBtn
+    const blockedIconDrag = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(blockedIconDrag, 'dataTransfer', { value: dt })
+    fireEvent(closeIcon, blockedIconDrag)
+    expect(blockedIconDrag.defaultPrevented).toBe(true)
+    expect(store.getState().draggingLeafId).toBeNull()
+
+    // Normal click on close button still works without drag interference
+    fireEvent.click(closeBtn)
+    expect(isSplitTree(store.getState().splitTree)).toBe(false)
+    expect(screen.queryByTestId('fake-embed-ag-2')).toBeNull()
+  })
+
+  it('recognizes interactive controls and disables dragging in single-pane mode', () => {
+    const host = document.createElement('div')
+    host.innerHTML = [
+      '<button type="button"><svg data-icon></svg></button>',
+      '<a href="#test">link</a>',
+      '<input type="text" />',
+      '<textarea></textarea>',
+      '<select><option>a</option></select>',
+      '<div role="button" data-role-btn>btn</div>',
+      '<div contenteditable="true" data-ce-true>edit</div>',
+      '<div contenteditable="" data-ce-empty>edit</div>',
+      '<div contenteditable="false" data-ce-false>ro</div>',
+      '<div class="chat-header-drag-space" data-blank></div>',
+    ].join('')
+    expect(isHeaderInteractiveTarget(host.querySelector('button'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-icon]'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('a'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('input'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('textarea'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('select'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-role-btn]'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-ce-true]'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-ce-empty]'))).toBe(true)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-ce-false]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-blank]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host)).toBe(false)
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+
+    function SingleHeaderHarness() {
+      const dragProps = useChatLeafHeaderDragProps({
+        leafId: ROOT_LEAF_ID,
+        agentId: 'ag-1',
+        store,
+        enabled: false,
+      })
+      return <header data-testid="single-header" {...dragProps} />
+    }
+
+    render(<SingleHeaderHarness />)
+    const singleHeader = screen.getByTestId('single-header')
+    expect(singleHeader.getAttribute('draggable')).toBe('false')
+    const dt = makeDataTransfer()
+    const dragEvent = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragEvent, 'dataTransfer', { value: dt })
+    fireEvent(singleHeader, dragEvent)
+    expect(dragEvent.defaultPrevented).toBe(true)
+    expect(store.getState().draggingLeafId).toBeNull()
   })
 })
