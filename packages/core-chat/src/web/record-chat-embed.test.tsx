@@ -579,6 +579,14 @@ test('CSS cascade layers keep embedded scroll, sticky overrides, and grid stage 
     /\.fsdb-right-body:has\(\.fsdb-detail-stage \.chat-pane-embed\)[\s\S]*?scroll-padding-bottom:\s*0;/,
   )
   assert.match(styleComponents, /\.chat-pane-embed-composer\s*\{[^}]*overflow-anchor:\s*none;/s)
+
+  // Secondary split leaf & embedded chat pane must not add extra bottom padding below .chat-pane-embed-composer
+  // so short and long conversations share the exact same 21px (calc(1rem + 5px)) bottom baseline as primary .chat-composer-dock
+  assert.match(styleComponents, /\.chat-pane-embed\s*\{[^}]*padding:\s*0 10px 0;/s)
+  assert.match(styleComponents, /\.chat-pane-embed-composer\s*\{[^}]*padding:\s*0 0 calc\(1rem \+ 5px\);/s)
+  assert.match(workbenchCss, /\.chat-split-body\s*\{[^}]*scroll-padding-bottom:\s*0;/s)
+  assert.match(workbenchCss, /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*padding-bottom:\s*0;/s)
+  assert.match(workbenchCss, /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*box-sizing:\s*border-box;/s)
 })
 
 test('typing or focusing inside SessionRecordChat embedded composer while scrolled up does not scroll messages down or re-pin to bottom', async () => {
