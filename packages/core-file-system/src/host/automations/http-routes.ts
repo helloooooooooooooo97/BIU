@@ -1,5 +1,6 @@
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { normalizeAutomationCollectionPath, type AutomationRuleView } from '@biu/type-file-system'
+import { AUTOMATIONS_COLLECTION_PATH } from '../../paths.ts'
 import { databaseHttpFailure, type DatabaseHttpRouteContext } from '../http-routes-shared.ts'
 import {
   canManageAutomationRule as canManageRule,
@@ -122,6 +123,7 @@ export function registerDatabaseAutomationRoutes(
         canManage: true,
         includeWebhookSecret: true,
       })
+      routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
       route.send(201, { automation: view })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -173,6 +175,7 @@ export function registerDatabaseAutomationRoutes(
         ...(body.cooldownSec !== undefined ? { cooldownSec: Number(body.cooldownSec) } : {}),
       })
       const view = await store.toRuleViewAsync(updated, { canManage: true })
+      routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
       route.send(200, { automation: view })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -193,6 +196,7 @@ export function registerDatabaseAutomationRoutes(
         return
       }
       const res = await store.deleteRuleAsync(existing.id)
+      routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
       route.send(200, { ok: true, id: res.id })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -222,6 +226,9 @@ export function registerDatabaseAutomationRoutes(
         samplePayload: body.samplePayload,
         dryRun: body.dryRun !== false,
       })
+      if (body.dryRun === false) {
+        routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
+      }
       route.send(200, { ok: true, run })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -250,6 +257,7 @@ export function registerDatabaseAutomationRoutes(
         rotateSecret: body.rotateSecret !== false,
       })
       const view = await store.toRuleViewAsync(existing, { canManage: true, includeWebhookSecret: true })
+      routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
       route.send(200, { ok: true, automation: view })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -292,6 +300,7 @@ export function registerDatabaseAutomationRoutes(
         return
       }
       const run = await engine.replayRunAsync(existing, route.params.runId)
+      routeCtx.db.bump(AUTOMATIONS_COLLECTION_PATH, undefined, { workspaceId: actor.workspaceId })
       route.send(200, { ok: true, run })
     } catch (error) {
       const failure = databaseHttpFailure(error)
