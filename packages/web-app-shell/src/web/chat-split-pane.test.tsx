@@ -13,10 +13,13 @@ import {
   CHAT_SPLIT_STORAGE_KEY,
   createChatSplitStore,
   extractDragAgentId,
+  findLeafByAgent,
   getFocusedSplitAgentId,
   hasAgentDragPayload,
   hasLeafDragPayload,
   readStoredChatSplitState,
+  resolveColdStartSplitPrimaryAgent,
+  sanitizeChatSplitTree,
   setAgentDragPayload,
   setLeafDragPayload,
 } from './chat-split-store.ts'
@@ -215,14 +218,17 @@ describe('chat-split-store', () => {
     }
   })
 
-  it('persists nested splits, ratios, duplicate agents, focus, and restores across hard reload', () => {
+  it('persists nested splits, ratios, focus, and restores across hard reload without duplicating agents', () => {
     const store = createChatSplitStore()
     store.getState().syncPrimaryAgent('ag-main')
 
-    // Split right with ag-2, then split ag-2 down with a duplicate of ag-2
+    // Split right with ag-2, then split ag-2 down picking the first unopened candidate (ag-3)
     store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
     const rightLeafId = listLeaves(store.getState().splitTree)[1]!.id
-    store.getState().splitLeafDuplicate(rightLeafId, 'column')
+    // Without unopened candidates, splitLeafDuplicate refuses to duplicate an open agent
+    expect(store.getState().splitLeafDuplicate(rightLeafId, 'column')).toBeNull()
+    expect(store.getState().splitLeafDuplicate(rightLeafId, 'column', ['ag-main', 'ag-2'])).toBeNull()
+    expect(store.getState().splitLeafDuplicate(rightLeafId, 'column', ['ag-main', 'ag-2', 'ag-3'])).not.toBeNull()
     const thirdLeafId = listLeaves(store.getState().splitTree)[2]!.id
 
     // Adjust outer split ratio and focus the second leaf
@@ -243,7 +249,7 @@ describe('chat-split-store', () => {
     expect(listLeaves(reloadedStore.getState().splitTree).map((l) => l.activeTab)).toEqual([
       'ag-main',
       'ag-2',
-      'ag-2',
+      'ag-3',
     ])
 
     // Cold-start syncPrimaryAgent(null) must NOT wipe the persisted root agent
@@ -265,6 +271,123 @@ describe('chat-split-store', () => {
     // Collapsing back to single pane clears persisted split storage so reload stays single-pane
     reloadedStore.getState().collapseAll()
     expect(isSplitTree(readStoredChatSplitState().splitTree)).toBe(false)
+  })
+
+  it('persists sidebar drag onto root/secondary leaves and resolves cold-start primary agent without reverting', () => {
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-old')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-side')
+    const sideLeafId = listLeaves(store.getState().splitTree)[1]!.id
+
+    // Drag ag-new from sidebar onto ROOT_LEAF_ID center: immediately persists ROOT_LEAF_ID = ag-new
+    const outcome = store.getState().dropAgentOnLeaf('ag-new', ROOT_LEAF_ID, 'center')
+    expect(outcome).toEqual({ kind: 'navigate', agentId: 'ag-new' })
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-new')
+    expect(store.getState().focusedLeafId).toBe(ROOT_LEAF_ID)
+
+    // Simulate hard reload cold start (brand new store from localStorage)
+    const reloaded = createChatSplitStore(readStoredChatSplitState())
+    expect(listLeaves(reloaded.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-new', 'ag-side'])
+    expect(reloaded.getState().focusedLeafId).toBe(ROOT_LEAF_ID)
+
+    // Generic routes (/w/default/home, /) must hydrate sessionView with persisted ROOT_LEAF_ID (ag-new), NOT ag-old
+    expect(resolveColdStartSplitPrimaryAgent(reloaded.getState(), { kind: 'workbench' })).toEqual({
+      rootAgent: 'ag-new',
+    })
+    expect(resolveColdStartSplitPrimaryAgent(reloaded.getState(), { kind: 'home' })).toEqual({
+      rootAgent: 'ag-new',
+    })
+    // /agents/ag-side focuses the secondary leaf while keeping ROOT_LEAF_ID = ag-new
+    expect(
+      resolveColdStartSplitPrimaryAgent(reloaded.getState(), { kind: 'session', agentId: 'ag-side' }),
+    ).toEqual({ rootAgent: 'ag-new', focusLeafId: sideLeafId })
+    // /agents/ag-new already matches rootAgent
+    expect(
+      resolveColdStartSplitPrimaryAgent(reloaded.getState(), { kind: 'session', agentId: 'ag-new' }),
+    ).toBeNull()
+
+    // Drag ag-side-2 onto secondary leaf center: persists immediately across hard reload
+    const secOutcome = reloaded.getState().dropAgentOnLeaf('ag-side-2', sideLeafId, 'center')
+    expect(secOutcome?.kind).toBe('updated')
+    const reloaded2 = createChatSplitStore(readStoredChatSplitState())
+    expect(listLeaves(reloaded2.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-new', 'ag-side-2'])
+    expect(reloaded2.getState().focusedLeafId).toBe(sideLeafId)
+  })
+
+  it('enforces single-window unique agentId invariant across drop, split, switch, syncPrimaryAgent, and sanitize', () => {
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const leaf2Id = listLeaves(store.getState().splitTree)[1]!.id
+
+    // 1. Dropping an agent onto the same leaf it already occupies (edge or center) focuses it without duplicating
+    expect(store.getState().dropAgentOnLeaf('ag-2', leaf2Id, 'right')?.kind).toBe('updated')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+    expect(store.getState().focusedLeafId).toBe(leaf2Id)
+    expect(store.getState().dropAgentOnLeaf('ag-1', ROOT_LEAF_ID, 'bottom')?.kind).toBe('updated')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+    expect(store.getState().focusedLeafId).toBe(ROOT_LEAF_ID)
+
+    // 2. Dropping an already-open agent onto another leaf's edge moves it instead of creating a second pane
+    const moveEdge = store.getState().dropAgentOnLeaf('ag-2', ROOT_LEAF_ID, 'left')
+    expect(moveEdge?.kind).toBe('updated')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    expect(findLeafByAgent(store.getState().splitTree, 'ag-2')?.id).toBe(leaf2Id)
+
+    // 3. Dropping an already-open agent onto ROOT_LEAF_ID center swaps panes and reports navigate for new root agent
+    const swapCenter = store.getState().dropAgentOnLeaf('ag-2', ROOT_LEAF_ID, 'center')
+    expect(swapCenter).toEqual({ kind: 'navigate', agentId: 'ag-2' })
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-2')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-1')
+
+    // 4. splitLeafWithAgent with already-open agent moves rather than duplicating
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-1')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+
+    // 5. setLeafAgent switching a leaf to an already-open agent swaps instead of duplicating
+    store.getState().setLeafAgent(leaf2Id, 'ag-2')
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-1')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-2')
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+
+    // 6. syncPrimaryAgent switching to an agent already in a secondary leaf swaps them (zero duplicates)
+    store.getState().syncPrimaryAgent('ag-2')
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-2')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-1')
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+
+    // 7. sanitizeChatSplitTree strips duplicate agentIds from dirty persisted storage
+    const dirty3 = {
+      kind: 'split',
+      id: 'split-1',
+      direction: 'row',
+      ratio: 0.5,
+      first: { kind: 'leaf', id: ROOT_LEAF_ID, opened: ['ag-1'], activeTab: 'ag-1' },
+      second: {
+        kind: 'split',
+        id: 'split-2',
+        direction: 'column',
+        ratio: 0.5,
+        first: { kind: 'leaf', id: 'leaf-2', opened: ['ag-2'], activeTab: 'ag-2' },
+        second: { kind: 'leaf', id: 'leaf-3', opened: ['ag-2'], activeTab: 'ag-2' },
+      },
+    }
+    const cleaned3 = sanitizeChatSplitTree(dirty3)
+    expect(cleaned3 && isSplitTree(cleaned3)).toBe(true)
+    expect(cleaned3 && listLeaves(cleaned3).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+
+    // If all leaves were duplicates of the same agent, tree collapses to null (single-pane default)
+    const dirtyAllDup = {
+      kind: 'split',
+      id: 'split-dup',
+      direction: 'row',
+      ratio: 0.5,
+      first: { kind: 'leaf', id: ROOT_LEAF_ID, opened: ['ag-1'], activeTab: 'ag-1' },
+      second: { kind: 'leaf', id: 'leaf-dup', opened: ['ag-1'], activeTab: 'ag-1' },
+    }
+    expect(sanitizeChatSplitTree(dirtyAllDup)).toBeNull()
   })
 
   it('isolates persisted chat splits by workspaceId and restores legacy raw SplitNode JSON', () => {
@@ -1004,5 +1127,92 @@ describe('ChatSplitStage', () => {
     expect(styleComponents).toMatch(
       /html\[data-wide-page="1"\] \.app-shell-agent \[data-testid="agent-center"\],\s*html\[data-wide-page="1"\] \.app-shell-agent \.chat-split-body,\s*html\[data-wide-page="1"\] \.app-shell-agent \[data-testid="agent-center"\] \.chat-pane\s*\{[^}]*--biu-chat-max-width:\s*none;/s,
     )
+  })
+
+  it('prevents duplicate agents via sidebar drag-drop and secondary breadcrumb switch in ChatSplitStage', () => {
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
+      agentId: 'ag-1',
+      sessions: [
+        { id: 'ag-1', title: 'Agent One', eventCount: 1, updatedAt: 10 },
+        { id: 'ag-2', title: 'Agent Two', eventCount: 1, updatedAt: 20 },
+      ],
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place(
+      'chat-split-pane',
+      function FakeEmbedChat(props: SlotProps) {
+        const rec = props.record as { id?: string } | undefined
+        return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
+      },
+      { key: 'fake' },
+    )
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const leaf2Id = listLeaves(store.getState().splitTree)[1]!.id
+    const onOpenInMain = vi.fn()
+    const onFocusAgent = vi.fn()
+
+    render(
+      <ChatSplitStage
+        store={store}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={onOpenInMain}
+        onFocusAgent={onFocusAgent}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    const rootLeaf = screen.getByTestId(`chat-split-leaf-${ROOT_LEAF_ID}`)
+    Object.defineProperty(rootLeaf, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 400, height: 600, right: 400, bottom: 600 }),
+    })
+
+    // Sidebar drag of already-open ag-2 onto ROOT_LEAF_ID's left edge moves ag-2 left instead of duplicating
+    const dtMove = makeDataTransfer()
+    setAgentDragPayload(dtMove, 'ag-2')
+    store.getState().setDraggingAgentId('ag-2')
+    fireDragEvent(rootLeaf, 'dragover', { clientX: 20, clientY: 300, dataTransfer: dtMove })
+    fireDragEvent(rootLeaf, 'drop', { clientX: 20, clientY: 300, dataTransfer: dtMove })
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+
+    // Sidebar drag of already-open ag-2 onto ROOT_LEAF_ID's center swaps them and notifies onOpenInMain('ag-2')
+    const dtSwap = makeDataTransfer()
+    setAgentDragPayload(dtSwap, 'ag-2')
+    store.getState().setDraggingAgentId('ag-2')
+    fireDragEvent(rootLeaf, 'dragover', { clientX: 200, clientY: 300, dataTransfer: dtSwap })
+    onOpenInMain.mockClear()
+    fireDragEvent(rootLeaf, 'drop', { clientX: 200, clientY: 300, dataTransfer: dtSwap })
+    expect(onOpenInMain).toHaveBeenCalledWith('ag-2')
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-2')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-1')
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+
+    // Switching secondary leaf (ag-1) to ag-2 via breadcrumb swaps with ROOT_LEAF_ID and notifies onOpenInMain('ag-1')
+    onOpenInMain.mockClear()
+    const leaf2El = screen.getByTestId(`chat-split-leaf-${leaf2Id}`)
+    fireEvent.click(within(leaf2El).getByTestId('chat-crumb-agent'))
+    fireEvent.click(screen.getByTestId('chat-crumb-option-ag-2'))
+    expect(onOpenInMain).toHaveBeenCalledWith('ag-1')
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-1')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-2')
+    expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
   })
 })

@@ -24,6 +24,7 @@ import {
 import {
   ROOT_LEAF_ID,
   computeSplitLayout,
+  findLeaf,
   isSplitTree,
   resolvePaneDropZone,
   sameSplitTree,
@@ -489,22 +490,31 @@ export const ChatSplitStage = memo(function ChatSplitStage({
 
   const handleSelectAgent = useCallback(
     (leafId: string, nextAgentId: string) => {
-      store.getState().setLeafAgent(leafId, nextAgentId)
-      onFocusAgent?.(nextAgentId, leafId)
+      const prevRootAgent = findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab || ''
+      const nextTree = store.getState().setLeafAgent(leafId, nextAgentId)
+      if (!nextTree) return
+      const nextRootAgent = findLeaf(nextTree, ROOT_LEAF_ID)?.activeTab || ''
+      if (nextRootAgent && nextRootAgent !== prevRootAgent) {
+        onOpenInMain(nextRootAgent)
+        return
+      }
+      onFocusAgent?.(nextAgentId, store.getState().focusedLeafId)
     },
-    [onFocusAgent, store],
+    [onFocusAgent, onOpenInMain, store],
   )
   const handleSplitRight = useCallback(
     (leafId: string) => {
-      store.getState().splitLeafDuplicate(leafId, 'row', primaryAgentId)
+      const candidates = sessionView.get().sessions.map((item) => item.id)
+      store.getState().splitLeafDuplicate(leafId, 'row', candidates)
     },
-    [primaryAgentId, store],
+    [sessionView, store],
   )
   const handleSplitDown = useCallback(
     (leafId: string) => {
-      store.getState().splitLeafDuplicate(leafId, 'column', primaryAgentId)
+      const candidates = sessionView.get().sessions.map((item) => item.id)
+      store.getState().splitLeafDuplicate(leafId, 'column', candidates)
     },
-    [primaryAgentId, store],
+    [sessionView, store],
   )
   const handleCloseLeaf = useCallback(
     (leafId: string) => {
