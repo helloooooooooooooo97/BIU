@@ -78,8 +78,12 @@ export function enhanceChatMermaid(root: HTMLElement): () => void {
     previewBtn.addEventListener('click', () => setMode('preview'))
     sourceBtn.addEventListener('click', () => setMode('source'))
 
+    const actions = document.createElement('div')
+    actions.className = 'chat-mermaid-actions'
+
     tabs.append(previewBtn, sourceBtn)
-    bar.append(badge, tabs)
+    actions.append(tabs)
+    bar.append(badge, actions)
 
     const preview = document.createElement('div')
     preview.className = 'chat-mermaid-preview'
@@ -102,7 +106,7 @@ export function enhanceChatMermaid(root: HTMLElement): () => void {
       existingChatCode.replaceWith(wrap)
       sourceWrap.appendChild(pre)
       const copyBtn = existingChatCode.querySelector('button.chat-code-copy')
-      if (copyBtn) sourceWrap.appendChild(copyBtn)
+      if (copyBtn) actions.appendChild(copyBtn)
     } else {
       pre.replaceWith(wrap)
       sourceWrap.appendChild(pre)
