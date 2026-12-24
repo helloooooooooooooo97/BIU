@@ -1,100 +1,40 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useLocation, useNavigate } from 'react-router-dom'
 import { useT } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { useSlotEntries } from '@biu/web-slots'
 import {
   bindSessionView,
-  isAgentStateActive,
-  sessionAppPath,
   useSessionViewValue,
   type SessionViewService,
 } from '@biu/web-session-view'
 import {
-  BrandCornerMascot,
   DanceStage,
   isMascotDancing,
   mascotDanceShape,
   subscribeMascotDance,
 } from '@biu/public-mascot'
 import { SessionConfigDialog } from '@biu/web-session-view/dialog'
-import { useStore } from 'zustand'
 import { AgentCapabilitiesPanel } from './agent-capabilities-popover.tsx'
-import {
-  closeChatOverlay,
-  getChatOverlay,
-  isAgentPagePath,
-  isChatPagePath,
-  requestComposerFocus,
-  subscribeChatOverlay,
-} from './chat-overlay.ts'
-import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
-import { isSplitTree } from './workbench-split-tree.ts'
 import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
 
 const ChatSidebar = lazy(() => import('./chat-sidebar.tsx').then((m) => ({ default: m.ChatSidebar })))
 const ShellSearchPanel = lazy(() => import('./shell-search.tsx').then((m) => ({ default: m.ShellSearchPanel })))
 
-export function DockSessionMascot({
-  useSessionView,
-  onExpandChat,
-}: {
+export function DockSessionMascot(_props: {
   useSessionView: ReturnType<typeof bindSessionView>
   onExpandChat?: () => void
 }) {
-  const location = useLocation()
-  const navigate = useNavigate()
-  const agents = useSessionViewValue(useSessionView, (state) => state.sessions)
-  const storeActiveId = useSessionViewValue(useSessionView, (state) => state.agentId)
-  const focusedSplitAgentId = useStore(chatSplitStore, (state) =>
-    isSplitTree(state.splitTree) ? getFocusedSplitAgentId(state) : null,
-  )
-  const activeId = focusedSplitAgentId || storeActiveId
-  const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
-  const onChatPage = isChatPagePath(location.pathname)
-  const targetAgentId = activeId || agents[0]?.id || ''
-  const agentTargetHref = targetAgentId ? sessionAppPath(targetAgentId) : '/'
-  const agentStates = useSessionViewValue(useSessionView, (state) => state.agentStates)
-  const activeStatus = activeId ? agentStates?.[activeId] : undefined
-  const busy = isAgentStateActive(activeStatus)
-  if (!onChatPage && overlayOpen) return null
-  return (
-    <BrandCornerMascot
-      agents={agents}
-      activeId={activeId}
-      status={activeStatus}
-      agentStatuses={agentStates}
-      busy={busy}
-      open={onChatPage ? false : overlayOpen}
-      tapToDance={false}
-      onToggle={() => {
-        if (getChatOverlay()) {
-          closeChatOverlay()
-        }
-        onExpandChat?.()
-        if (!isAgentPagePath(location.pathname)) {
-          navigate(agentTargetHref)
-        }
-        requestComposerFocus()
-      }}
-    />
-  )
+  return null
 }
 
-export function ShellDockPins({
-  useSessionView,
-  inline = false,
-  onExpandChat,
-}: {
+export function ShellDockPins(_props: {
   useSessionView: ReturnType<typeof bindSessionView>
   inline?: boolean
   onExpandChat?: () => void
 }) {
-  const mascot = <DockSessionMascot useSessionView={useSessionView} onExpandChat={onExpandChat} />
-  if (inline || typeof document === 'undefined') return mascot
-  return createPortal(mascot, document.body)
+  return null
 }
 
 export const PluginModuleStage = memo(function PluginModuleStage({

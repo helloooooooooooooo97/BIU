@@ -43,14 +43,29 @@ async function listKind(path: string, query: string, signal: AbortSignal) {
   }
 }
 
+function resolveActiveAgentId(): string {
+  if (typeof document === 'undefined') return ''
+  const shellEl = document.querySelector('[data-testid="app-shell"]')
+  const shellAgentId = String(shellEl?.getAttribute('data-agent-id') ?? '').trim()
+  if (shellAgentId) return shellAgentId
+  const match = typeof window !== 'undefined' ? window.location.pathname.match(/^\/agents\/([^/?#]+)/) : null
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim()
+    } catch {
+      return match[1].trim()
+    }
+  }
+  return ''
+}
+
 export async function postSearchHitAction(hit: SearchHit, action: SearchAction): Promise<boolean> {
-  const cornerEl = document.querySelector('[data-testid="brand-corner-mascot"]')
-  const cornerAgentId = String(cornerEl?.getAttribute('data-agent-id') ?? '').trim()
+  const activeAgentId = resolveActiveAgentId()
   const res = await callApiResult(FSDB_CONTRACTS.action, {
     body: {
       path: `${searchCollection(hit.kind)}/${hit.id}`,
       action: action.id,
-      ...(action.id === 'deliver' && cornerAgentId ? { args: { agentId: cornerAgentId, wait: false } } : {}),
+      ...(action.id === 'deliver' && activeAgentId ? { args: { agentId: activeAgentId, wait: false } } : {}),
     },
     allowEmptyResponse: true,
   })
