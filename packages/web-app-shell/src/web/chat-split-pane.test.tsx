@@ -710,19 +710,38 @@ describe('ChatSplitStage', () => {
     const components = extractLayer(workbenchCss, 'components')
     const utilities = extractLayer(workbenchCss, 'utilities')
 
+    expect(components).toMatch(
+      /\.chat-split-leaf\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*agent-center;/s,
+    )
     expect(components).toMatch(/\.chat-split-body\s*\{[^}]*position:\s*relative;[^}]*overflow:\s*hidden;/s)
     expect(components).not.toMatch(/\.chat-split-body\s*\{[^}]*overflow-y:\s*auto;/s)
     expect(components).toMatch(
-      /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*position:\s*relative;[^}]*flex:\s*1 1 0%;[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*padding-bottom:\s*0;[^}]*box-sizing:\s*border-box;/s,
+      /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*position:\s*relative;[^}]*flex:\s*1 1 0%;[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*padding:\s*0;[^}]*border-radius:\s*0;[^}]*box-sizing:\s*border-box;/s,
     )
     expect(components).toMatch(
       /\.chat-split-body\s+\.chat-overlay-thread\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/s,
     )
     expect(components).toMatch(
-      /\.chat-split-body\s+\.chat-pane-embed-composer\s*\{[^}]*position:\s*absolute;[^}]*left:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*padding:\s*0 10px calc\(1rem \+ 5px\);/s,
+      /\.chat-split-body\s+\.chat-stage\s*>\s*\*\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--biu-chat-max-width\);[^}]*margin-inline:\s*auto;/s,
+    )
+    expect(components).toMatch(
+      /\.chat-split-body\s+\.chat-pane-embed-composer\s*\{[^}]*position:\s*absolute;[^}]*left:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*padding:\s*0 var\(--biu-pad-page\) calc\(1rem \+ 5px\);/s,
+    )
+    expect(components).toMatch(
+      /\.chat-split-body\s+\.chat-pane-embed-composer\s*>\s*\*\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*var\(--biu-chat-max-width\);[^}]*margin-inline:\s*auto;/s,
+    )
+    expect(components).toMatch(
+      /@container agent-center \(max-width:\s*960px\)\s*\{[^}]*\.chat-split-body \.chat-stage,\s*\.chat-split-body \.chat-pane-embed-composer\s*\{[^}]*--biu-pad-page:\s*clamp\(32px,\s*calc\(\(100cqi - 640px\) \/ 2\),\s*80px\);/s,
     )
     expect(utilities).toMatch(
-      /\.chat-split-body\s+\.chat-stage\s*\{[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*padding-bottom:\s*18rem;/s,
+      /\.chat-split-body\s+\.chat-stage\s*\{[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*padding-inline:\s*var\(--biu-pad-page\);[^}]*padding-top:\s*0;[^}]*padding-bottom:\s*18rem;/s,
+    )
+
+    // Verify web/style.css applies the same wide-page max-width to primary and secondary split leaves
+    const styleCss = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+    const styleComponents = extractLayer(styleCss, 'components')
+    expect(styleComponents).toMatch(
+      /html\[data-wide-page="1"\] \.app-shell-agent \[data-testid="agent-center"\],\s*html\[data-wide-page="1"\] \.app-shell-agent \.chat-split-body,\s*html\[data-wide-page="1"\] \.app-shell-agent \[data-testid="agent-center"\] \.chat-pane\s*\{[^}]*--biu-chat-max-width:\s*none;/s,
     )
   })
 })
