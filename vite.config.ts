@@ -78,19 +78,40 @@ function releaseDevServerOnStop() {
 }
 
 // .plugin-dev/<id> 拥有独立 package.json（不在根 workspaces 中），CI 或干净 worktree 里可能未安装其
-// 本地 node_modules。Vitest 跑单测时允许 `vi.mock('three', ...)` 在缺少 .plugin-dev/agent-pond/node_modules
-// 时也能通过 Vite 的 import-analysis 解析，不影响真实打包与本地已安装依赖的场景。
+// 本地 node_modules；若已安装（如 @excalidraw/excalidraw），其嵌套的 React 18 也不能污染宿主 React 19。
+// Vitest 跑单测时允许 `vi.mock('three', ...)` / `vi.mock('@excalidraw/excalidraw', ...)` 正常解析，
+// 并将 `.plugin-dev/` 内的 react / react-dom 统一解析到根工作区版本，不影响真实打包。
 function vitestPluginDevDepsFallback() {
-  const virtualId = '\0virtual:vitest-three-fallback'
+  const virtualModules = new Map<string, string>([
+    ['three', '\0virtual:vitest-three-fallback'],
+    ['@excalidraw/excalidraw', '\0virtual:vitest-excalidraw-fallback'],
+    ['@excalidraw/excalidraw/index.css', '\0virtual:vitest-excalidraw-css-fallback'],
+  ])
+  const dedupedReact = new Set([
+    'react',
+    'react/jsx-runtime',
+    'react/jsx-dev-runtime',
+    'react-dom',
+    'react-dom/client',
+  ])
+  const virtualIds = new Set(virtualModules.values())
+  const hostImporter = join(root, 'package.json')
   return {
     name: 'vitest-plugin-dev-deps-fallback',
+    enforce: 'pre' as const,
     async resolveId(id: string, importer?: string) {
-      if (id !== 'three' || !importer?.includes('.plugin-dev/')) return null
+      if (!importer?.includes('.plugin-dev/')) return null
+      if (dedupedReact.has(id)) {
+        const resolved = await this.resolve(id, hostImporter, { skipSelf: true })
+        return resolved ? { id: resolved.id, external: false } : null
+      }
+      const virtualId = virtualModules.get(id)
+      if (!virtualId) return null
       const resolved = await this.resolve(id, importer, { skipSelf: true })
       return resolved ?? virtualId
     },
     load(id: string) {
-      if (id === virtualId) return 'export {}'
+      if (virtualIds.has(id)) return 'export {}'
       return null
     },
   }
