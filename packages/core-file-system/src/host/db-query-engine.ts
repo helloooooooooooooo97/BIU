@@ -4,6 +4,7 @@ import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionListQuery, CollectionSchema, CollectionSchemaPack, CollectionSpec, DbRecord, ListPage } from '@biu/type-file-system'
 import {
   AGENTS_COLLECTION_PATH,
+  AUTOMATIONS_COLLECTION_PATH,
   CHANNELS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   MCP_COLLECTION_PATH,
@@ -239,7 +240,7 @@ export class DatabaseQueryEngine {
         sorts,
         overlay,
       )
-    // /views、/channels、/notices、/agents、/mcp、/skills、/plugins 均在各自实时存储、内存态或启用规则内变动，不走 visibleCache 避免脏读
+    // /views、/channels、/notices、/agents、/mcp、/skills、/plugins、/automations 均在各自实时存储、内存态或启用规则内变动，不走 visibleCache 避免脏读
     if (
       spec.path === VIEWS_COLLECTION_PATH ||
       spec.path === CHANNELS_COLLECTION_PATH ||
@@ -247,7 +248,8 @@ export class DatabaseQueryEngine {
       spec.path === AGENTS_COLLECTION_PATH ||
       spec.path === MCP_COLLECTION_PATH ||
       spec.path === SKILLS_COLLECTION_PATH ||
-      spec.path === PLUGINS_COLLECTION_PATH
+      spec.path === PLUGINS_COLLECTION_PATH ||
+      spec.path === AUTOMATIONS_COLLECTION_PATH
     ) {
       return runNow()
     }
