@@ -561,19 +561,53 @@
   max-width: 100%;
   padding: 14px 12px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--biu-color-bg);
 }
 
 .chat-mermaid-svg {
-  display: flex;
-  justify-content: center;
-  align-items: center;
+  display: block;
+  width: fit-content;
+  min-width: 100%;
+  margin: 0 auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  --mermaid-fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mermaid-fontSize: 13px;
 }
 
 .chat-mermaid-svg svg {
-  max-width: 100%;
-  height: auto;
   display: block;
+  max-width: none;
+  height: auto;
+  margin: 0 auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  letter-spacing: normal;
+}
+
+.chat-mermaid-svg svg .edgeLabel rect {
+  fill: var(--biu-color-bg-subtle);
+  stroke: var(--biu-color-border-popover, var(--biu-color-border));
+}
+
+.chat-mermaid-svg foreignObject p {
+  margin: 0;
+  min-height: 0;
+  line-height: 1.4;
+}
+
+.chat-mermaid-svg foreignObject div,
+.chat-mermaid-svg foreignObject span {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  letter-spacing: normal;
 }
 
 .chat-mermaid-status.is-loading {
