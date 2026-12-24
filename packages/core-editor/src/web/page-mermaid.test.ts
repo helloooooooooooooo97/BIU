@@ -1,9 +1,12 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import { Editor } from '@tiptap/core'
 import {
   isMermaidLanguage,
+  MERMAID_FONT_FAMILY,
   renderMermaidSvg,
   resetMermaidCacheForTests,
   sanitizeMermaidSvg,
@@ -32,19 +35,21 @@ describe('pageCodeBlock mermaid support', () => {
   })
 
   test('renders mermaid codeBlock as SVG preview, switches modes, and debounces re-render on edit', async () => {
-    const calls: Array<{ text: string; theme: unknown }> = []
-    let currentTheme: unknown = 'default'
+    const calls: Array<{ text: string; theme: unknown; darkMode: unknown }> = []
+    let currentConfig: Record<string, unknown> = {}
     const fakeMermaid: MermaidApi = {
       initialize(cfg) {
-        currentTheme = cfg.theme
+        currentConfig = cfg
       },
       async render(id, text) {
-        calls.push({ text, theme: currentTheme })
+        const themeVars = currentConfig.themeVariables as Record<string, unknown> | undefined
+        const mode = themeVars?.darkMode ? 'dark' : 'default'
+        calls.push({ text, theme: currentConfig.theme, darkMode: themeVars?.darkMode })
         if (text.includes('SYNTAX_BAD')) {
           throw new Error('Parse error on line 1: SYNTAX_BAD')
         }
         return {
-          svg: `<svg id="${id}" data-theme="${String(currentTheme)}"><g>${text}</g></svg>`,
+          svg: `<svg id="${id}" data-theme="${mode}" data-base="${String(currentConfig.theme)}"><g>${text}</g></svg>`,
         }
       },
     }
@@ -68,7 +73,10 @@ describe('pageCodeBlock mermaid support', () => {
 
     const svgEl = block.querySelector('[data-testid="mermaid-svg"] svg')
     assert.ok(svgEl, 'rendered SVG should appear in preview')
+    assert.equal(svgEl.getAttribute('data-base'), 'base')
     assert.equal(svgEl.getAttribute('data-theme'), 'default')
+    assert.equal(currentConfig.fontFamily, MERMAID_FONT_FAMILY)
+    assert.equal(currentConfig.fontSize, 13)
     assert.match(svgEl.textContent ?? '', /flowchart LR/)
 
     // Switch to source mode and split mode
@@ -178,9 +186,23 @@ describe('pageCodeBlock mermaid support', () => {
     assert.match(result.svg, /<svg\b/)
     assert.match(result.svg, /Rust 数据面/)
 
-    const sanitized = sanitizeMermaidSvg('<svg><script>alert(1)</script><g onclick="alert(2)">ok</g></svg>')
+    const sanitized = sanitizeMermaidSvg(
+      '<svg><style>.node rect{fill:#262626}</style><foreignObject width="60" height="20"><div xmlns="http://www.w3.org/1999/xhtml" style="line-height:1.4"><span>ok</span><script>alert(3)</script></div></foreignObject><script>alert(1)</script><g onclick="alert(2)">ok</g></svg>',
+    )
     assert.doesNotMatch(sanitized, /<script/i)
     assert.doesNotMatch(sanitized, /onclick=/i)
+    assert.match(sanitized, /<style>\.node rect\{fill:#262626\}<\/style>/)
+    assert.match(sanitized, /<span>ok<\/span>/)
     assert.match(sanitized, /<g>ok<\/g>/)
+  })
+
+  test('editor.css isolates mermaid SVG typography and enables horizontal scrolling for wide diagrams', () => {
+    const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
+    assert.match(css, /\.page-mermaid-svg\{[^}]*font-size:13px/)
+    assert.match(css, /\.page-mermaid-svg\{[^}]*line-height:1\.4/)
+    assert.match(css, /\.page-mermaid-svg\{[^}]*letter-spacing:normal/)
+    assert.match(css, /\.page-mermaid-svg\{[^}]*PingFang SC/)
+    assert.match(css, /\.page-mermaid-svg svg\{[^}]*max-width:none/)
+    assert.match(css, /\.page-mermaid-svg foreignObject p\{[^}]*margin:0[^}]*min-height:0/)
   })
 })

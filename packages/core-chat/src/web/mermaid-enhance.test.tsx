@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import {
+  MERMAID_FONT_FAMILY,
   resetMermaidCacheForTests,
   setMermaidLoaderForTests,
   type MermaidApi,
@@ -158,33 +159,48 @@ describe('MarkdownBody mermaid rendering', () => {
     )
   })
 
-  test('re-renders mermaid diagram when document dark class toggles', async () => {
-    const themes: string[] = []
+  test('re-renders mermaid diagram with base theme when document dark class toggles', async () => {
+    const configs: Array<Record<string, unknown>> = []
     const fakeMermaid: MermaidApi = {
       initialize(config) {
-        themes.push(String(config.theme ?? ''))
+        configs.push(config)
       },
       async render(id, text) {
-        return { svg: `<svg id="${id}" data-theme="${themes.at(-1)}"><text>${text}</text></svg>` }
+        const last = configs.at(-1)
+        const themeVars = last?.themeVariables as Record<string, unknown> | undefined
+        const mode = themeVars?.darkMode ? 'dark' : 'default'
+        return {
+          svg: `<svg id="${id}" data-base="${String(last?.theme ?? '')}" data-theme="${mode}"><text>${text}</text></svg>`,
+        }
       },
     }
     setMermaidLoaderForTests(async () => fakeMermaid)
 
     const { container } = render(<MarkdownBody text={'```mermaid\ngraph LR\n  A --> B\n```'} />)
     await flushAsync(40)
-    assert.equal(
-      container.querySelector('[data-testid="chat-mermaid-svg"] svg')?.getAttribute('data-theme'),
-      'default',
-    )
+    const lightSvg = container.querySelector('[data-testid="chat-mermaid-svg"] svg')
+    assert.equal(lightSvg?.getAttribute('data-base'), 'base')
+    assert.equal(lightSvg?.getAttribute('data-theme'), 'default')
+    assert.equal(configs[0]?.fontFamily, MERMAID_FONT_FAMILY)
+    assert.equal(configs[0]?.fontSize, 13)
 
     await act(async () => {
       document.documentElement.classList.add('dark')
       await flushAsync(40)
     })
 
-    assert.equal(
-      container.querySelector('[data-testid="chat-mermaid-svg"] svg')?.getAttribute('data-theme'),
-      'dark',
-    )
+    const darkSvg = container.querySelector('[data-testid="chat-mermaid-svg"] svg')
+    assert.equal(darkSvg?.getAttribute('data-base'), 'base')
+    assert.equal(darkSvg?.getAttribute('data-theme'), 'dark')
+  })
+
+  test('chat-thread.css isolates mermaid SVG typography and enables horizontal scrolling for wide diagrams', () => {
+    const css = readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+    assert.match(css, /\.chat-mermaid-svg\s*\{[^}]*font-size:\s*13px/)
+    assert.match(css, /\.chat-mermaid-svg\s*\{[^}]*line-height:\s*1\.4/)
+    assert.match(css, /\.chat-mermaid-svg\s*\{[^}]*letter-spacing:\s*normal/)
+    assert.match(css, /\.chat-mermaid-svg\s*\{[^}]*PingFang SC/)
+    assert.match(css, /\.chat-mermaid-svg svg\s*\{[^}]*max-width:\s*none/)
+    assert.match(css, /\.chat-mermaid-svg foreignObject p\s*\{[^}]*margin:\s*0[^}]*min-height:\s*0/)
   })
 })
