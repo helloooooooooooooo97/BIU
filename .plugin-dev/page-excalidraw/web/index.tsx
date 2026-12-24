@@ -55,6 +55,8 @@ const VIEWPORT_KEYS = new Set([
   'scrolledOutside',
   'isLoading',
   'showWelcomeScreen',
+  'zenModeEnabled',
+  'viewModeEnabled',
 ])
 
 function withoutCollab(appState: unknown): Record<string, unknown> {
@@ -182,7 +184,14 @@ function cancelPending(host: Host) {
 function sceneData(scene: Scene) {
   return {
     elements: (scene.elements ?? []) as never,
-    appState: { ...withoutCollab(scene.appState), isLoading: false, showWelcomeScreen: false, collaborators: new Map() },
+    appState: {
+      ...withoutCollab(scene.appState),
+      isLoading: false,
+      showWelcomeScreen: false,
+      zenModeEnabled: false,
+      viewModeEnabled: false,
+      collaborators: new Map(),
+    },
     files: (scene.files ?? {}) as never,
   }
 }
@@ -244,8 +253,7 @@ function queueHostSync() {
 function stampHostChrome(host: Host) {
   const el = host.el
   el.dataset.excalidrawHost = host.file
-  if (host.expanded) el.dataset.excalidrawExpanded = '1'
-  else delete el.dataset.excalidrawExpanded
+  el.dataset.excalidrawExpanded = host.expanded ? '1' : '0'
 }
 
 /** 卸下或卸载时先藏起来再挂到 body，避免 inset:0 铺满视口闪一下全屏。 */
@@ -282,6 +290,7 @@ function placeHost(host: Host, slot: HTMLElement | null) {
 }
 
 function paintHost(host: Host) {
+  stampHostChrome(host)
   if (!host.root || !host.initialData) return
   host.root.render(
     <PersistentDraw file={host.file} initialData={host.initialData} expanded={host.expanded} />,
@@ -296,7 +305,7 @@ function retainHost(file: string) {
   }
   const el = document.createElement('div')
   el.dataset.excalidrawHost = file
-  delete el.dataset.excalidrawExpanded
+  el.dataset.excalidrawExpanded = '0'
   document.body.appendChild(el)
   const host: Host = {
     file,
@@ -365,8 +374,15 @@ function PersistentDraw(props: {
     apiRef.current = api
     const hosted = hosts.get(file)
     if (hosted) hosted.api = api
-    // API 就绪时缩略态也要 fit；此前 placeHost 时 api 往往还是 null
-    if (api && !hosts.get(file)?.expanded) fitViewAfterLayout(api)
+    if (!api) return
+    // API 就绪时：放大态退出 zenMode/viewMode 确保工具条显示，缩略态始终 fit
+    if (hosted?.expanded) {
+      api.updateScene?.({ appState: { zenModeEnabled: false, viewModeEnabled: false }, captureUpdate: 'NEVER' })
+      api.refresh?.()
+      fitViewAfterLayout(api)
+      return
+    }
+    fitViewAfterLayout(api)
   }, [file])
   const onChange = useCallback((elements: unknown[], appState: Record<string, unknown>, files: Record<string, unknown>) => {
     if (!file) return
@@ -415,6 +431,11 @@ function PersistentDraw(props: {
         if (e.key === 'Escape') hosts.get(props.file)?.onCollapse?.()
       }
       window.addEventListener('keydown', onKey)
+      apiRef.current?.updateScene?.({
+        appState: { zenModeEnabled: false, viewModeEnabled: false },
+        captureUpdate: 'NEVER',
+      })
+      apiRef.current?.refresh?.()
       fitViewAfterLayout(apiRef.current)
       return () => window.removeEventListener('keydown', onKey)
     }
@@ -593,6 +614,7 @@ function Board(props: { data: Record<string, unknown>; update: (p: Record<string
     if (!file) return
     const host = hosts.get(file)
     if (!host) return
+    let active = true
     host.expanded = expanded
     host.onCollapse = () => setExpanded(false)
     host.sync = () => {
@@ -600,12 +622,13 @@ function Board(props: { data: Record<string, unknown>; update: (p: Record<string
       placeHost(host, slotRef.current)
     }
     void host.ready.then(() => {
-      if (hosts.get(file) !== host) return
+      if (!active || hosts.get(file) !== host) return
       paintHost(host)
       host.sync?.()
     })
     host.sync()
     return () => {
+      active = false
       if (host.onCollapse) host.onCollapse = undefined
       if (host.sync) host.sync = undefined
     }

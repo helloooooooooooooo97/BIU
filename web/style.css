@@ -2047,13 +2047,16 @@ html[data-wide-page="1"] .app-shell-agent [data-testid="agent-center"] .chat-pan
 }
 
 /*
- * 收起预览（host z-index:2）只留画布。
+ * 收起预览（host z-index:2）只留画布；放大全屏（data-excalidraw-expanded='1' 或 z-index:9992）保留工具条。
+ * 浏览器序列化 style.cssText 会插入冒号后空格（z-index: 2 / z-index: 9992），须同时兼容有无空格写法。
  * 窄栏会触发 excalidraw--mobile，工具条 DOM 在 FixedSideContainer / App-bottom-bar。
  */
-[data-excalidraw-host][style*='z-index:2'] .FixedSideContainer,
-[data-excalidraw-host][style*='z-index:2'] .App-bottom-bar,
-[data-excalidraw-host]:not([data-excalidraw-expanded='1']):not([style*='z-index:9992']) .FixedSideContainer,
-[data-excalidraw-host]:not([data-excalidraw-expanded='1']):not([style*='z-index:9992']) .App-bottom-bar {
+[data-excalidraw-host]:not([data-excalidraw-expanded='1'])[style*='z-index:2'] .FixedSideContainer,
+[data-excalidraw-host]:not([data-excalidraw-expanded='1'])[style*='z-index: 2'] .FixedSideContainer,
+[data-excalidraw-host]:not([data-excalidraw-expanded='1'])[style*='z-index:2'] .App-bottom-bar,
+[data-excalidraw-host]:not([data-excalidraw-expanded='1'])[style*='z-index: 2'] .App-bottom-bar,
+[data-excalidraw-host]:not([data-excalidraw-expanded='1']):not([style*='z-index:9992']):not([style*='z-index: 9992']) .FixedSideContainer,
+[data-excalidraw-host]:not([data-excalidraw-expanded='1']):not([style*='z-index:9992']):not([style*='z-index: 9992']) .App-bottom-bar {
   display: none !important;
 }
 
