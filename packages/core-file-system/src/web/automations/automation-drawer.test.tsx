@@ -234,3 +234,105 @@ test('BrowserDialogs renders detach-automation-view dialog for 409 AUTOMATION_VI
   fireEvent.click(confirmBtn)
   assert.equal(resolvedMode, 'pause')
 })
+
+test('RuleEditor renders agent avatars in targetAgentId and parentAgentId AutoSelect trigger and menu options', async () => {
+  const agentSendRule: AutomationRuleView = {
+    ...SAMPLE_RULE,
+    id: 'auto_send',
+    name: '唤醒指定代理',
+    actions: [
+      {
+        id: 'act_send',
+        type: 'agent.send',
+        targetAgentId: 'ag_mascot',
+        promptTemplate: '处理 {{record.title}}',
+        busyPolicy: 'queue',
+      },
+      {
+        id: 'act_spawn',
+        type: 'agent.spawn',
+        templateRef: 'standard',
+        parentAgentId: 'ag_emoji',
+        titleTemplate: '子任务 {{record.title}}',
+        promptTemplate: '处理 {{record.path}}',
+      },
+    ],
+  }
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost')
+    if (url.pathname === '/api/db/automations') {
+      return new Response(JSON.stringify({ automations: [agentSendRule], canCreateWorkspaceRule: true }), { status: 200 })
+    }
+    if (url.pathname === '/api/db/list') {
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: 'ag_mascot', title: 'BIU负责人', mascot: { shape: 'cat', color: 'blue', eye: 1 } },
+            { id: 'ag_flat', title: '值班代理', mascotShape: 'round', mascotColor: 'orange', mascotEye: 2 },
+            { id: 'ag_emoji', title: 'Emoji代理', emoji: '🤖' },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+    if (url.pathname === '/api/db/saved-views') {
+      return new Response(JSON.stringify({ views: [] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <AutomationDrawer
+      open
+      collectionPath="/comments"
+      currentViewFilterTree={{ kind: 'group', id: 'g_root', combinator: 'and', children: [] }}
+      filterFields={[]}
+      filterValueOptions={() => []}
+      localData
+      onClose={() => {}}
+    />,
+  )
+
+  fireEvent.click(await waitFor(() => view.getByTestId('fsdb-auto-card-auto_send')))
+
+  // Trigger for agent.send targetAgentId shows mascot avatar
+  const targetTrigger = await waitFor(() => {
+    const el = view.getByTestId('fsdb-auto-target-agent-0')
+    assert.ok(el.textContent?.includes('BIU负责人'))
+    assert.ok(el.querySelector('.fsdb-auto-select-icon svg'))
+    return el
+  })
+
+  // Open targetAgentId dropdown and verify option avatars (mascot + flat mascot + emoji)
+  fireEvent.click(targetTrigger)
+  const targetOptions = await waitFor(() => {
+    const opts = document.body.querySelectorAll('.fsdb-auto-select-menu [role="option"]')
+    assert.equal(opts.length, 4) // placeholder + 3 agents
+    return Array.from(opts)
+  })
+  assert.equal(targetOptions[0]?.querySelector('.fsdb-auto-select-icon'), null)
+  assert.ok(targetOptions[1]?.querySelector('.fsdb-auto-select-icon svg'))
+  assert.ok(targetOptions[2]?.querySelector('.fsdb-auto-select-icon svg'))
+  assert.ok(targetOptions[3]?.querySelector('.fsdb-auto-select-icon')?.textContent?.includes('🤖'))
+
+  // Close target dropdown by selecting the same option
+  fireEvent.click(targetOptions[1]!)
+
+  // Trigger for agent.spawn parentAgentId shows emoji avatar
+  const parentTrigger = view.getByTestId('fsdb-auto-parent-agent-1')
+  assert.ok(parentTrigger.textContent?.includes('Emoji代理'))
+  assert.ok(parentTrigger.querySelector('.fsdb-auto-select-icon')?.textContent?.includes('🤖'))
+
+  // Open parentAgentId dropdown and verify option avatars
+  fireEvent.click(parentTrigger)
+  const parentOptions = await waitFor(() => {
+    const opts = document.body.querySelectorAll('.fsdb-auto-select-menu [role="option"]')
+    assert.equal(opts.length, 4)
+    return Array.from(opts)
+  })
+  assert.ok(parentOptions[1]?.querySelector('.fsdb-auto-select-icon svg'))
+  assert.ok(parentOptions[2]?.querySelector('.fsdb-auto-select-icon svg'))
+  assert.ok(parentOptions[3]?.querySelector('.fsdb-auto-select-icon')?.textContent?.includes('🤖'))
+})

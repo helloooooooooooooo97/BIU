@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { useT } from '@biu/public-i18n/react'
+import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import {
   AUTOMATION_ACTION_TYPES,
   AUTOMATION_TRIGGER_TYPES,
@@ -26,7 +28,7 @@ import {
   type AgentTemplateOption,
   type SaveAutomationPayload,
 } from './api.ts'
-import { AutoSelect } from './auto-select.tsx'
+import { AutoSelect, type AutoSelectOption } from './auto-select.tsx'
 import { WebhookSection } from './webhook-section.tsx'
 
 const VARIABLE_CHIPS = [
@@ -137,6 +139,22 @@ function defaultAction(type: AutomationActionType, idx: number, collectionPath: 
   }
 }
 
+function renderAgentAvatar(agent: AgentOptionItem) {
+  const emoji = agent.emoji?.trim()
+  if (emoji) {
+    return <RecordIconView value={emoji} className="fsdb-record-emoji" />
+  }
+  return (
+    <SidebarMascot
+      size={16}
+      agentId={agent.id}
+      identity={resolveSessionMascot(agent.id, agent.mascot)}
+      animate={false}
+      title=""
+    />
+  )
+}
+
 export function RuleEditor({
   collectionPath,
   initialRule,
@@ -196,6 +214,16 @@ export function RuleEditor({
   const [error, setError] = useState('')
   const [testResult, setTestResult] = useState<AutomationRunView | null>(null)
   const [addActionType, setAddActionType] = useState<AutomationActionType>('agent.spawn')
+
+  const agentSelectOptions = useMemo<AutoSelectOption[]>(
+    () =>
+      agents.map((ag) => ({
+        value: ag.id,
+        label: ag.title || ag.id,
+        icon: renderAgentAvatar(ag),
+      })),
+    [agents],
+  )
 
   useEffect(() => {
     let alive = true
@@ -672,9 +700,10 @@ export function RuleEditor({
                     <AutoSelect
                       value={action.targetAgentId}
                       placeholder="选择代理"
+                      testId={`fsdb-auto-target-agent-${idx}`}
                       options={[
                         { value: '', label: '选择代理' },
-                        ...agents.map((ag) => ({ value: ag.id, label: ag.title || ag.id })),
+                        ...agentSelectOptions,
                       ]}
                       onChange={(next) => updateActionAt(idx, { ...action, targetAgentId: next })}
                     />
@@ -738,9 +767,10 @@ export function RuleEditor({
                     <AutoSelect
                       value={action.parentAgentId ?? ''}
                       placeholder="无"
+                      testId={`fsdb-auto-parent-agent-${idx}`}
                       options={[
                         { value: '', label: '无' },
-                        ...agents.map((ag) => ({ value: ag.id, label: ag.title || ag.id })),
+                        ...agentSelectOptions,
                       ]}
                       onChange={(next) => updateActionAt(idx, { ...action, parentAgentId: next || undefined })}
                     />

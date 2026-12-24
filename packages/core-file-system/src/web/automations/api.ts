@@ -141,17 +141,56 @@ export async function replayAutomationRun(id: string, runId: string): Promise<Au
   return data.run
 }
 
-export type AgentOptionItem = { id: string; title: string }
+export type AgentOptionItem = {
+  id: string
+  title: string
+  emoji?: string
+  mascot?: { shape: string; color: string; eye?: number }
+}
 export type AgentTemplateOption = { ref: string; label: string; emoji?: string }
+
+function parseAgentMascot(item: Record<string, unknown>): AgentOptionItem['mascot'] {
+  const direct =
+    item.mascot && typeof item.mascot === 'object' && !Array.isArray(item.mascot)
+      ? (item.mascot as { shape?: unknown; color?: unknown; eye?: unknown })
+      : undefined
+  const shape =
+    typeof direct?.shape === 'string'
+      ? direct.shape
+      : typeof item.mascotShape === 'string'
+        ? item.mascotShape
+        : ''
+  const color =
+    typeof direct?.color === 'string'
+      ? direct.color
+      : typeof item.mascotColor === 'string'
+        ? item.mascotColor
+        : ''
+  if (!shape || !color) return undefined
+  const eyeRaw = direct?.eye ?? item.mascotEye
+  const eye = typeof eyeRaw === 'number' ? eyeRaw : undefined
+  return { shape, color, ...(eye !== undefined ? { eye } : {}) }
+}
 
 export async function fetchAgentOptions(): Promise<AgentOptionItem[]> {
   try {
     const res = await apiFetch('/api/db/list?path=%2Fagents&limit=50')
     if (!res.ok) return []
-    const data = (await res.json()) as { items?: Array<{ id?: string; title?: string }> }
+    const data = (await res.json()) as { items?: Array<Record<string, unknown>> }
     return (data.items ?? [])
       .filter((item) => Boolean(item?.id))
-      .map((item) => ({ id: String(item.id), title: String(item.title || item.id) }))
+      .map((item) => {
+        const id = String(item.id)
+        const title = String(item.title || id)
+        const emoji = typeof item.emoji === 'string' ? item.emoji.trim() : ''
+        const mascot = parseAgentMascot(item)
+        return {
+          id,
+          title,
+          ...(emoji ? { emoji } : {}),
+          ...(mascot ? { mascot } : {}),
+        }
+      })
   } catch {
     return []
   }
