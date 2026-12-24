@@ -80,48 +80,102 @@ function assetName(file: string) {
   return file.replace(/^assets\//, '')
 }
 
-async function loadScene(file: string, bust = false): Promise<{ scene: Scene; etag: string }> {
-  const name = assetName(file)
-  const res = await fetch(`/api/page/file/${encodeURIComponent(name)}${bust ? `?t=${Date.now()}` : ''}`)
-  if (res.status === 404) {
-    const scene = emptyScene()
-    const created = await fetch(`/api/page/file/${encodeURIComponent(name)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(scene),
-    })
-    const etag = etagFromResponse(created)
-    return { scene, etag }
-  }
-  if (!res.ok) return { scene: emptyScene(), etag: '' }
+function resolvePageResourcePath(el: HTMLElement | null): string {
+  const host = (el?.closest('[data-live-path], [data-page-path], [data-page-record]') ??
+    (typeof document !== 'undefined' ? document.querySelector('.page-editor') : null)) as HTMLElement | null
+  if (!host) return ''
+  const stamped = String(host.dataset.livePath || host.dataset.pagePath || '').trim()
+  if (stamped) return stamped
+  const rec = String(host.dataset.pageRecord || '').trim()
+  return rec ? `/pages/${rec}` : ''
+}
+
+function assetFileUrl(name: string, path: string, bust = false) {
+  const params = new URLSearchParams()
+  if (path) params.set('path', path)
+  if (bust) params.set('t', String(Date.now()))
+  const query = params.toString()
+  return `/api/db/file/${encodeURIComponent(name)}${query ? `?${query}` : ''}`
+}
+
+function normalizeEtag(raw: unknown) {
+  return String(raw ?? '').replace(/^W\//, '').replaceAll('"', '').trim()
+}
+
+async function etagFromResponse(res: Response) {
+  const header = normalizeEtag(res.headers.get('etag'))
+  if (header) return header
   try {
-    return { scene: parseScene(JSON.parse(await res.text())), etag: etagFromResponse(res) }
+    const text = await res.clone().text()
+    if (!text) return ''
+    const parsed = JSON.parse(text) as { etag?: unknown }
+    return normalizeEtag(parsed?.etag)
   } catch {
-    return { scene: emptyScene(), etag: etagFromResponse(res) }
+    return ''
   }
 }
 
-function etagFromResponse(res: Response) {
-  return String(res.headers.get('etag') ?? '').replace(/^W\//, '').replaceAll('"', '')
+async function loadScene(file: string, path = '', bust = false): Promise<{ scene: Scene; etag: string }> {
+  const name = assetName(file)
+  const resolvedPath = path || resolvePageResourcePath(null)
+  const headers: Record<string, string> = {}
+  if (resolvedPath) headers['x-biu-resource-path'] = resolvedPath
+  const res = await fetch(assetFileUrl(name, resolvedPath, bust), { headers })
+  if (res.status === 404) {
+    const scene = emptyScene()
+    if (!resolvedPath) return { scene, etag: '' }
+    const created = await fetch(assetFileUrl(name, resolvedPath), {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-biu-resource-path': resolvedPath,
+      },
+      body: JSON.stringify(scene),
+    })
+    const etag = created.ok ? await etagFromResponse(created) : ''
+    return { scene, etag }
+  }
+  if (!res.ok) return { scene: emptyScene(), etag: '' }
+  const etag = await etagFromResponse(res)
+  try {
+    return { scene: parseScene(JSON.parse(await res.text())), etag }
+  } catch {
+    return { scene: emptyScene(), etag }
+  }
 }
 
 function isSceneFile(file: string) {
   return /\.(json|excalidraw)$/i.test(String(file ?? '').trim())
 }
 
-async function saveScene(file: string, scene: Scene, etag: string) {
-  if (!isSceneFile(file)) return { ok: false as const, etag }
+type SaveSceneResult =
+  | { ok: true; etag: string }
+  | { ok: false; conflict: boolean; etag: string }
+
+async function saveScene(file: string, scene: Scene, etag: string, path = ''): Promise<SaveSceneResult> {
+  if (!isSceneFile(file)) return { ok: false, conflict: false, etag }
   const name = assetName(file)
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const resolvedPath = path || resolvePageResourcePath(null)
+  if (!resolvedPath) return { ok: false, conflict: false, etag }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-biu-resource-path': resolvedPath,
+  }
   if (etag) headers['If-Match'] = `"${etag}"`
-  const res = await fetch(`/api/page/file/${encodeURIComponent(name)}`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify(scene),
-  })
-  if (res.status === 409) return { ok: false as const, etag: etagFromResponse(res) }
-  if (!res.ok) return { ok: false as const, etag }
-  return { ok: true as const, etag: etagFromResponse(res) || etag }
+  try {
+    const res = await fetch(assetFileUrl(name, resolvedPath), {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(scene),
+    })
+    if (res.status === 409) {
+      return { ok: false, conflict: true, etag: (await etagFromResponse(res)) || etag }
+    }
+    if (!res.ok) return { ok: false, conflict: false, etag }
+    return { ok: true, etag: (await etagFromResponse(res)) || etag }
+  } catch {
+    return { ok: false, conflict: false, etag }
+  }
 }
 
 function fitView(api: DrawApi | null) {
@@ -156,6 +210,7 @@ const UI_OPTIONS = { canvasActions: { loadScene: false, saveToActiveFile: false 
 
 type Host = {
   file: string
+  path: string
   el: HTMLDivElement
   root: Root | null
   refs: number
@@ -164,7 +219,9 @@ type Host = {
   lastScene: Scene | null
   etag: string
   pending: ReturnType<typeof setTimeout> | null
+  saveQueue: Promise<void>
   quietUntil: number
+  ignoreChangeUntil: number
   appliedEtag: string
   api: DrawApi | null
   expanded: boolean
@@ -202,7 +259,9 @@ function applyScene(host: Host, scene: Scene, etag: string) {
   host.appliedEtag = etag
   host.lastScene = scene
   host.initialData = sceneData(scene)
-  host.quietUntil = Date.now() + 1200
+  const until = Date.now() + 1200
+  host.quietUntil = until
+  host.ignoreChangeUntil = until
   const data = host.initialData
   if (host.api?.updateScene) {
     host.api.updateScene({
@@ -221,7 +280,7 @@ async function reloadHost(file: string) {
   const host = hosts.get(file)
   if (!host) return
   cancelPending(host)
-  const loaded = await loadScene(file, true)
+  const loaded = await loadScene(file, host.path, true)
   if (hosts.get(file) !== host) return
   applyScene(host, loaded.scene, loaded.etag)
 }
@@ -297,10 +356,11 @@ function paintHost(host: Host) {
   )
 }
 
-function retainHost(file: string) {
+function retainHost(file: string, path = '') {
   const current = hosts.get(file)
   if (current) {
     current.refs += 1
+    if (path) current.path = path
     return current
   }
   const el = document.createElement('div')
@@ -309,6 +369,7 @@ function retainHost(file: string) {
   document.body.appendChild(el)
   const host: Host = {
     file,
+    path,
     el,
     root: null,
     refs: 1,
@@ -317,17 +378,21 @@ function retainHost(file: string) {
     lastScene: null,
     etag: '',
     pending: null,
+    saveQueue: Promise.resolve(),
     quietUntil: 0,
+    ignoreChangeUntil: 0,
     appliedEtag: '',
     api: null,
     expanded: false,
   }
-  host.ready = loadScene(file).then((loaded) => {
+  host.ready = loadScene(file, path).then((loaded) => {
     if (hosts.get(file) !== host) return host
     const scene = loaded.scene
     host.etag = loaded.etag
     host.appliedEtag = loaded.etag
-    host.quietUntil = Date.now() + 1200
+    const until = Date.now() + 1200
+    host.quietUntil = until
+    host.ignoreChangeUntil = until
     host.initialData = sceneData(scene)
     host.lastScene = scene
     host.root = createRoot(el)
@@ -397,7 +462,7 @@ function PersistentDraw(props: {
       etagRef.current = hosted.etag
       hosted.lastScene = next
     }
-    if (hosted && Date.now() < hosted.quietUntil) {
+    if (hosted && Date.now() < hosted.ignoreChangeUntil) {
       lastSaved.current = raw
       return
     }
@@ -407,10 +472,14 @@ function PersistentDraw(props: {
     pending.current = setTimeout(() => {
       const hostedNow = hosts.get(file)
       if (hostedNow) hostedNow.pending = null
-      void saveScene(file, next, etagRef.current).then((result) => {
+      const runSave = async () => {
+        const liveBefore = hosts.get(file)
+        const currentEtag = liveBefore?.etag || etagRef.current
+        const currentPath = liveBefore?.path || resolvePageResourcePath(null)
+        const result = await saveScene(file, next, currentEtag, currentPath)
+        const live = hosts.get(file)
         if (result.ok) {
           etagRef.current = result.etag
-          const live = hosts.get(file)
           if (live) {
             live.etag = result.etag
             live.appliedEtag = result.etag
@@ -418,8 +487,22 @@ function PersistentDraw(props: {
           }
           return
         }
-        void reloadHost(file)
-      })
+        if (result.conflict) {
+          if (result.etag) {
+            etagRef.current = result.etag
+            if (live) live.etag = result.etag
+          }
+          if (live?.pending || lastSaved.current !== raw) return
+          void reloadHost(file)
+          return
+        }
+        if (lastSaved.current === raw) lastSaved.current = ''
+      }
+      if (hostedNow) {
+        hostedNow.saveQueue = hostedNow.saveQueue.then(runSave, runSave)
+      } else {
+        void runSave()
+      }
     }, 400)
     const hostedPending = hosts.get(file)
     if (hostedPending) hostedPending.pending = pending.current
@@ -602,7 +685,7 @@ function Board(props: { data: Record<string, unknown>; update: (p: Record<string
 
   useLayoutEffect(() => {
     if (!file) return
-    retainHost(file)
+    retainHost(file, resolvePageResourcePath(slotRef.current))
     return () => {
       const host = hosts.get(file)
       if (host) parkHost(host)
@@ -614,6 +697,8 @@ function Board(props: { data: Record<string, unknown>; update: (p: Record<string
     if (!file) return
     const host = hosts.get(file)
     if (!host) return
+    const resolvedPath = resolvePageResourcePath(slotRef.current)
+    if (resolvedPath) host.path = resolvedPath
     let active = true
     host.expanded = expanded
     host.onCollapse = () => setExpanded(false)
