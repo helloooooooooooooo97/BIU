@@ -1505,6 +1505,8 @@ html.dark .traj-usage-ring.is-hist {
   container-name: agent-center;
 }
 
+html[data-wide-page="1"] .app-shell-agent [data-testid="agent-center"],
+html[data-wide-page="1"] .app-shell-agent .chat-split-body,
 html[data-wide-page="1"] .app-shell-agent [data-testid="agent-center"] .chat-pane {
   --biu-chat-max-width: none;
 }
