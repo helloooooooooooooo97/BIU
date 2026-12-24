@@ -619,6 +619,10 @@ export const enUS = {
   'viewTemplates.errInvalidAcpJson': 'ACP config options must be a valid JSON object (e.g. {"thought_level":"high"})',
   'saveTemplate.targetViewHint': 'Saves into view "{view}" (permissions follow the view)',
   'saveTemplate.errViewReadOnly': 'This view is locked or read-only and cannot save new templates.',
+  'mermaid.preview': 'Preview',
+  'mermaid.source': 'Source',
+  'mermaid.rendering': 'Rendering Mermaid diagram…',
+  'mermaid.errorTitle': 'Mermaid syntax error',
 } as const
 
 export default enUS
