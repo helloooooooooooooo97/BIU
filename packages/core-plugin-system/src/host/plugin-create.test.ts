@@ -619,6 +619,31 @@ test('excalidraw board onChange does not setState', async () => {
   assert.match(src, /View: Board/)
 })
 
+test('excalidraw board keeps expanded chrome synced and strips zenModeEnabled/viewModeEnabled', async () => {
+  const src = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-excalidraw/web/index.tsx'), 'utf8')
+  const viewportSet = src.match(/const VIEWPORT_KEYS = new Set\(\[[\s\S]*?\]\)/)?.[0]
+  assert.ok(viewportSet)
+  assert.match(viewportSet, /'zenModeEnabled'/)
+  assert.match(viewportSet, /'viewModeEnabled'/)
+
+  const stamp = src.match(/function stampHostChrome[\s\S]*?\n\}/)?.[0]
+  assert.ok(stamp)
+  assert.match(stamp, /el\.dataset\.excalidrawExpanded = host\.expanded \? '1' : '0'/)
+
+  const paint = src.match(/function paintHost[\s\S]*?\n\}/)?.[0]
+  assert.ok(paint)
+  assert.match(paint, /stampHostChrome\(host\)/)
+
+  const scene = src.match(/function sceneData[\s\S]*?\n\}/)?.[0]
+  assert.ok(scene)
+  assert.match(scene, /zenModeEnabled:\s*false/)
+  assert.match(scene, /viewModeEnabled:\s*false/)
+
+  assert.match(src, /appState:\s*\{\s*zenModeEnabled:\s*false,\s*viewModeEnabled:\s*false\s*\}/)
+  assert.match(src, /let active = true/)
+  assert.match(src, /if \(!active \|\| hosts\.get\(file\) !== host\) return/)
+})
+
 test('inlineCssUrlsAsync inlines small in-sandbox assets and blocks traversal, symlinks, and oversized files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-css-inline-'))
   try {

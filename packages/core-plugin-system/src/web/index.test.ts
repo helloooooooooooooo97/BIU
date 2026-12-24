@@ -250,3 +250,50 @@ test('builtin store plugin manifests keep expected metadata and page-tag plugin 
   assert.equal(existsSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks')), false)
   assert.equal(existsSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-tag')), false)
 })
+
+test('excalidraw fullscreen CSS keeps FixedSideContainer and App-bottom-bar visible with spaced or unspaced z-index', () => {
+  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const match = css.match(/(\[data-excalidraw-host\][^{]*)\{\s*display:\s*none\s*!important;?\s*\}/)
+  assert.ok(match, 'expected [data-excalidraw-host] toolbar hide rule in web/style.css')
+  const selectors = match[1]!
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  const checkHidden = (opts: { expanded?: string; style: string; targetClass: string }) => {
+    const host = document.createElement('div')
+    host.dataset.excalidrawHost = 'assets/board.json'
+    if (opts.expanded !== undefined) host.dataset.excalidrawExpanded = opts.expanded
+    host.setAttribute('style', opts.style)
+    const target = document.createElement('div')
+    target.className = opts.targetClass
+    host.appendChild(target)
+    document.body.appendChild(host)
+    try {
+      return selectors.some((sel) => target.matches(sel))
+    } finally {
+      host.remove()
+    }
+  }
+
+  for (const targetClass of ['FixedSideContainer', 'App-bottom-bar']) {
+    // Collapsed thumbnail: hidden regardless of browser-serialized space after colon
+    assert.equal(checkHidden({ expanded: '0', style: 'z-index: 2;', targetClass }), true)
+    assert.equal(checkHidden({ expanded: '0', style: 'z-index:2', targetClass }), true)
+    assert.equal(checkHidden({ style: 'z-index: 2;', targetClass }), true)
+    assert.equal(checkHidden({ style: 'z-index:2', targetClass }), true)
+    // Parked host without z-index: hidden
+    assert.equal(checkHidden({ style: 'position: fixed; width: 0; height: 0;', targetClass }), true)
+
+    // Expanded fullscreen: visible via data-excalidraw-expanded="1"
+    assert.equal(checkHidden({ expanded: '1', style: 'z-index: 9992;', targetClass }), false)
+    assert.equal(checkHidden({ expanded: '1', style: 'z-index:9992', targetClass }), false)
+    assert.equal(checkHidden({ expanded: '1', style: 'position: fixed;', targetClass }), false)
+    assert.equal(checkHidden({ expanded: '1', style: 'z-index: 2;', targetClass }), false)
+
+    // Legacy plugin bundle without data-excalidraw-expanded: visible for both spaced and unspaced z-index:9992
+    assert.equal(checkHidden({ style: 'z-index: 9992;', targetClass }), false)
+    assert.equal(checkHidden({ style: 'z-index:9992', targetClass }), false)
+    assert.equal(checkHidden({ expanded: '0', style: 'z-index: 9992;', targetClass }), false)
+  }
+})
