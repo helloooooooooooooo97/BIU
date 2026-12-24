@@ -1,17 +1,19 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Context } from 'cordis'
-import { SlotsService } from '@biu/web-slots'
+import { SlotsService, type SlotProps } from '@biu/web-slots'
 import { bindSessionView, SessionViewService } from '@biu/web-session-view'
 import {
   CHAT_AGENT_DRAG_MIME,
   CHAT_AGENT_DRAG_PREFIX,
   CHAT_LEAF_DRAG_MIME,
+  CHAT_SPLIT_STORAGE_KEY,
   createChatSplitStore,
   extractDragAgentId,
   getFocusedSplitAgentId,
   hasAgentDragPayload,
+  readStoredChatSplitState,
   setAgentDragPayload,
 } from './chat-split-store.ts'
 import {
@@ -19,11 +21,12 @@ import {
   isHeaderInteractiveTarget,
   useChatLeafHeaderDragProps,
 } from './chat-split-pane.tsx'
-import { ROOT_LEAF_ID, isSplitTree, listLeaves } from './workbench-split-tree.ts'
+import { ROOT_LEAF_ID, findLeaf, isSplitTree, listLeaves } from './workbench-split-tree.ts'
 
 afterEach(() => {
   cleanup()
   window.localStorage.clear()
+  window.sessionStorage.clear()
 })
 
 function makeDataTransfer() {
@@ -119,6 +122,97 @@ describe('chat-split-store', () => {
     expect(hasAgentDragPayload(store, { dataTransfer: dt })).toBe(true)
     expect(extractDragAgentId(store, { dataTransfer: dt })).toBe('ag-42')
   })
+
+  it('persists nested splits, ratios, duplicate agents, focus, and restores across hard reload', () => {
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-main')
+
+    // Split right with ag-2, then split ag-2 down with a duplicate of ag-2
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const rightLeafId = listLeaves(store.getState().splitTree)[1]!.id
+    store.getState().splitLeafDuplicate(rightLeafId, 'column')
+    const thirdLeafId = listLeaves(store.getState().splitTree)[2]!.id
+
+    // Adjust outer split ratio and focus the second leaf
+    const outerBranch = store.getState().splitTree
+    expect(outerBranch.kind).toBe('split')
+    if (outerBranch.kind === 'split') {
+      store.getState().setSplitRatio(outerBranch.id, 0.35)
+    }
+    store.getState().focusLeaf(rightLeafId)
+
+    // Simulate hard reload: read from localStorage into a brand new store instance
+    const restored = readStoredChatSplitState()
+    const reloadedStore = createChatSplitStore(restored)
+    const reloadedTree = reloadedStore.getState().splitTree
+    expect(isSplitTree(reloadedTree)).toBe(true)
+    expect(reloadedStore.getState().focusedLeafId).toBe(rightLeafId)
+    expect(reloadedTree.kind === 'split' && reloadedTree.ratio).toBe(0.35)
+    expect(listLeaves(reloadedStore.getState().splitTree).map((l) => l.activeTab)).toEqual([
+      'ag-main',
+      'ag-2',
+      'ag-2',
+    ])
+
+    // Cold-start syncPrimaryAgent(null) must NOT wipe the persisted root agent
+    reloadedStore.getState().syncPrimaryAgent(null)
+    expect(findLeaf(reloadedStore.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-main')
+
+    // Updating primary agent persists to storage
+    reloadedStore.getState().syncPrimaryAgent('ag-main-2')
+    expect(
+      findLeaf(readStoredChatSplitState().splitTree, ROOT_LEAF_ID)?.activeTab,
+    ).toBe('ag-main-2')
+
+    // Changing a secondary leaf's agent and closing the third leaf updates persistence
+    reloadedStore.getState().setLeafAgent(rightLeafId, 'ag-9')
+    reloadedStore.getState().closeLeaf(thirdLeafId)
+    const afterClose = readStoredChatSplitState()
+    expect(listLeaves(afterClose.splitTree).map((l) => l.activeTab)).toEqual(['ag-main-2', 'ag-9'])
+
+    // Collapsing back to single pane clears persisted split storage so reload stays single-pane
+    reloadedStore.getState().collapseAll()
+    expect(isSplitTree(readStoredChatSplitState().splitTree)).toBe(false)
+  })
+
+  it('isolates persisted chat splits by workspaceId and restores legacy raw SplitNode JSON', () => {
+    window.sessionStorage.setItem('biu.workspaceId', 'ws-alpha')
+    const storeA = createChatSplitStore()
+    storeA.getState().syncPrimaryAgent('a-1')
+    storeA.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'a-2')
+
+    // Switch to ws-beta: should start single-pane and not leak ws-alpha's split
+    window.sessionStorage.setItem('biu.workspaceId', 'ws-beta')
+    storeA.getState().reloadFromStorage()
+    expect(isSplitTree(storeA.getState().splitTree)).toBe(false)
+
+    // Create a distinct split in ws-beta
+    storeA.getState().syncPrimaryAgent('b-1')
+    storeA.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'bottom', 'b-2')
+
+    // Switch back to ws-alpha: restores ws-alpha's split intact
+    window.sessionStorage.setItem('biu.workspaceId', 'ws-alpha')
+    storeA.getState().reloadFromStorage()
+    expect(isSplitTree(storeA.getState().splitTree)).toBe(true)
+    expect(listLeaves(storeA.getState().splitTree).map((l) => l.activeTab)).toEqual(['a-1', 'a-2'])
+
+    // Legacy raw SplitNode JSON (without version envelope) still restores cleanly
+    window.sessionStorage.setItem('biu.workspaceId', 'ws-legacy')
+    window.localStorage.setItem(
+      `${CHAT_SPLIT_STORAGE_KEY}::ws:ws-legacy`,
+      JSON.stringify({
+        kind: 'split',
+        id: 'split-legacy',
+        direction: 'row',
+        ratio: 0.4,
+        first: { kind: 'leaf', id: ROOT_LEAF_ID, opened: ['leg-1'], activeTab: 'leg-1' },
+        second: { kind: 'leaf', id: 'leaf-leg-2', opened: ['leg-2'], activeTab: 'leg-2' },
+      }),
+    )
+    const legacyRestored = readStoredChatSplitState()
+    expect(isSplitTree(legacyRestored.splitTree)).toBe(true)
+    expect(listLeaves(legacyRestored.splitTree).map((l) => l.activeTab)).toEqual(['leg-1', 'leg-2'])
+  })
 })
 
 function fireDragEvent(
@@ -139,20 +233,24 @@ describe('ChatSplitStage', () => {
     const slots = new SlotsService(ctx)
     const sessionView = new SessionViewService(ctx)
     const useSessionView = bindSessionView(sessionView)
-    sessionView.replace({
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
       agentId: 'ag-1',
       sessions: [
-        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
-        { id: 'ag-2', title: 'Split Agent Two', eventCount: 1, updatedAt: 20, project: { name: 'sxkh', path: '/sxkh' } },
-        { id: 'ag-3', title: 'Split Agent Three', eventCount: 1, updatedAt: 30, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu', boundAt: 1 } },
+        { id: 'ag-2', title: 'Split Agent Two', eventCount: 1, updatedAt: 20, project: { name: 'sxkh', path: '/sxkh', boundAt: 1 } },
+        { id: 'ag-3', title: 'Split Agent Three', eventCount: 1, updatedAt: 30, project: { name: 'biu', path: '/biu', boundAt: 1 } },
       ],
     })
     slots.fill('root', () => null, {
       key: 'root-shell',
       children: { 'chat-split-pane': { kind: 'single' } },
     })
-    slots.place('chat-split-pane', function FakeEmbedChat(props: { record?: { id?: string } }) {
-      return <div data-testid={`fake-embed-${props.record?.id}`}>chat:{props.record?.id}</div>
+    slots.place('chat-split-pane', function FakeEmbedChat(props: SlotProps) {
+      const rec = props.record as { id?: string } | undefined
+      return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
     }, { key: 'fake' })
 
     const store = createChatSplitStore()
@@ -245,19 +343,23 @@ describe('ChatSplitStage', () => {
     const slots = new SlotsService(ctx)
     const sessionView = new SessionViewService(ctx)
     const useSessionView = bindSessionView(sessionView)
-    sessionView.replace({
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
       agentId: 'ag-1',
       sessions: [
-        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
-        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu', boundAt: 1 } },
+        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu', boundAt: 1 } },
       ],
     })
     slots.fill('root', () => null, {
       key: 'root-shell',
       children: { 'chat-split-pane': { kind: 'single' } },
     })
-    slots.place('chat-split-pane', function FakeEmbedChat(props: { record?: { id?: string } }) {
-      return <div data-testid={`fake-embed-${props.record?.id}`}>chat:{props.record?.id}</div>
+    slots.place('chat-split-pane', function FakeEmbedChat(props: SlotProps) {
+      const rec = props.record as { id?: string } | undefined
+      return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
     }, { key: 'fake' })
 
     const store = createChatSplitStore()
@@ -333,19 +435,23 @@ describe('ChatSplitStage', () => {
     const slots = new SlotsService(ctx)
     const sessionView = new SessionViewService(ctx)
     const useSessionView = bindSessionView(sessionView)
-    sessionView.replace({
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
       agentId: 'ag-1',
       sessions: [
-        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu' } },
-        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu' } },
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'biu', path: '/biu', boundAt: 1 } },
+        { id: 'ag-2', title: 'Secondary Agent', eventCount: 1, updatedAt: 20, project: { name: 'biu', path: '/biu', boundAt: 1 } },
       ],
     })
     slots.fill('root', () => null, {
       key: 'root-shell',
       children: { 'chat-split-pane': { kind: 'single' } },
     })
-    slots.place('chat-split-pane', function FakeEmbedChat(props: { record?: { id?: string } }) {
-      return <div data-testid={`fake-embed-${props.record?.id}`}>chat:{props.record?.id}</div>
+    slots.place('chat-split-pane', function FakeEmbedChat(props: SlotProps) {
+      const rec = props.record as { id?: string } | undefined
+      return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
     }, { key: 'fake' })
 
     const store = createChatSplitStore()
@@ -446,5 +552,88 @@ describe('ChatSplitStage', () => {
     fireEvent(singleHeader, dragEvent)
     expect(dragEvent.defaultPrevented).toBe(true)
     expect(store.getState().draggingLeafId).toBeNull()
+  })
+
+  it('preserves restored split panes while sessions load asynchronously and only prunes confirmed deleted agents', () => {
+    const seedStore = createChatSplitStore()
+    seedStore.getState().syncPrimaryAgent('ag-1')
+    seedStore.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const leaf2Id = listLeaves(seedStore.getState().splitTree)[1]!.id
+    seedStore.getState().splitLeafWithAgent(leaf2Id, 'bottom', 'ag-deleted')
+    seedStore.getState().focusLeaf(leaf2Id)
+
+    // Simulate cold start after hard reload: sessions is still [] and primaryAgentId is null
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place('chat-split-pane', function FakeEmbedChat(props: SlotProps) {
+      const rec = props.record as { id?: string } | undefined
+      return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
+    }, { key: 'fake' })
+
+    const reloadedStore = createChatSplitStore(readStoredChatSplitState())
+    const { rerender } = render(
+      <ChatSplitStage
+        store={reloadedStore}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId={null}
+        slots={slots}
+        onOpenInMain={vi.fn()}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    // Before sessions finish loading, all 3 restored panes remain intact (not cleared!)
+    expect(isSplitTree(reloadedStore.getState().splitTree)).toBe(true)
+    expect(listLeaves(reloadedStore.getState().splitTree).map((l) => l.activeTab)).toEqual([
+      'ag-1',
+      'ag-2',
+      'ag-deleted',
+    ])
+    expect(screen.getByTestId('fake-embed-ag-2')).toBeTruthy()
+    expect(screen.getByTestId('fake-embed-ag-deleted')).toBeTruthy()
+    expect(screen.getByTestId(`chat-split-leaf-${leaf2Id}`).getAttribute('data-focused')).toBe('true')
+
+    // Now sessions finish loading asynchronously: ag-1 and ag-2 exist, ag-deleted is truly gone
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    act(() => {
+      replaceSession({
+        agentId: 'ag-1',
+        sessions: [
+          { id: 'ag-1', title: 'Primary', eventCount: 1, updatedAt: 10 },
+          { id: 'ag-2', title: 'Secondary', eventCount: 1, updatedAt: 20 },
+        ],
+      })
+    })
+    rerender(
+      <ChatSplitStage
+        store={reloadedStore}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={vi.fn()}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    // Deleted agent leaf was gracefully pruned; ag-1 and ag-2 split layout and focus remain intact
+    expect(isSplitTree(reloadedStore.getState().splitTree)).toBe(true)
+    expect(listLeaves(reloadedStore.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+    expect(screen.getByTestId('fake-embed-ag-2')).toBeTruthy()
+    expect(screen.queryByTestId('fake-embed-ag-deleted')).toBeNull()
+    expect(reloadedStore.getState().focusedLeafId).toBe(leaf2Id)
   })
 })

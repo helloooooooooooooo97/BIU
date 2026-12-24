@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type DragEvent, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { XMarkIcon } from '@heroicons/react/16/solid'
 import { RenderBoundary } from '@biu/biu-ui/render-boundary'
@@ -242,9 +242,10 @@ const SecondaryLeafBody = memo(function SecondaryLeafBody({
     <div className="chat-split-body fsdb-right-body" data-testid={`chat-split-body-${agentId}`}>
       {entries.map((entry) => {
         const extra = entry.props ? entry.props() : {}
+        const PaneComponent = entry.Component as unknown as ComponentType<Record<string, unknown>>
         return (
           <RenderBoundary key={`${entry.id}:${agentId}`} label={`chat-split/${agentId}`}>
-            <entry.Component {...extra} record={record} value={null} readOnly={false} />
+            <PaneComponent {...extra} record={record} value={null} readOnly={false} />
           </RenderBoundary>
         )
       })}
@@ -446,6 +447,17 @@ export const ChatSplitStage = memo(function ChatSplitStage({
   useEffect(() => {
     store.getState().syncPrimaryAgent(primaryAgentId)
   }, [primaryAgentId, store])
+
+  useEffect(() => {
+    // 仅在 sessions 列表已加载（非空）后才清理真正被删除的副分栏代理，冷启动加载期间绝不误清分栏
+    if (sessions.length === 0) return
+    const validIds = new Set<string>()
+    for (const item of sessions) {
+      if (item.id) validIds.add(item.id)
+    }
+    if (primaryAgentId) validIds.add(primaryAgentId)
+    store.getState().pruneMissingAgents(validIds)
+  }, [primaryAgentId, sessions, store])
 
   const layout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
   const splitActive = isSplitTree(splitTree)

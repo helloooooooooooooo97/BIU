@@ -43,7 +43,7 @@ import {
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { ChatSplitStage, useChatLeafHeaderDragProps } from './chat-split-pane.tsx'
 import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
-import { ROOT_LEAF_ID, isSplitTree } from './workbench-split-tree.ts'
+import { ROOT_LEAF_ID, findLeaf, isSplitTree } from './workbench-split-tree.ts'
 import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { AuthGate } from './shell-auth-gate.tsx'
@@ -422,6 +422,24 @@ function Shell(props: SlotProps) {
     const routeKey = JSON.stringify(route)
     if (lastAppliedRouteKeyRef.current === routeKey) return
     lastAppliedRouteKeyRef.current = routeKey
+    const splitState = chatSplitStore.getState()
+    if (
+      !sessionView.get().agentId &&
+      route.kind === 'session' &&
+      isSplitTree(splitState.splitTree) &&
+      splitState.focusedLeafId !== ROOT_LEAF_ID
+    ) {
+      const focusedAgent = getFocusedSplitAgentId(splitState)
+      const rootAgent = findLeaf(splitState.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || ''
+      if (focusedAgent === route.agentId && rootAgent && rootAgent !== route.agentId) {
+        void sessionView.applyRoute({ ...route, agentId: rootAgent }).catch(() => {
+          if (lastAppliedRouteKeyRef.current === routeKey) {
+            lastAppliedRouteKeyRef.current = ''
+          }
+        })
+        return
+      }
+    }
     void sessionView.applyRoute(route).catch(() => {
       if (lastAppliedRouteKeyRef.current === routeKey) {
         lastAppliedRouteKeyRef.current = ''
@@ -443,16 +461,33 @@ function Shell(props: SlotProps) {
     return onAppEvent('biu:agent-missing', (detail) => {
       const id = String(detail?.agentId ?? '')
       if (!id) return
+      const nextTree = chatSplitStore.getState().removeAgentLeaves(id)
       const prefix = sessionAppPath(id)
       const path = location.pathname
-      if (path === prefix || path.startsWith(`${prefix}/`)) navigate('/', { replace: true })
+      if (path === prefix || path.startsWith(`${prefix}/`)) {
+        const fallbackAgent = nextTree ? getFocusedSplitAgentId(chatSplitStore.getState()) : null
+        navigate(fallbackAgent ? sessionAppPath(fallbackAgent) : '/', { replace: true })
+      }
     })
   }, [location.pathname, navigate])
 
   const chatIsSplit = useStore(chatSplitStore, (s) => isSplitTree(s.splitTree))
+  const chatFocusedLeafId = useStore(chatSplitStore, (s) => s.focusedLeafId)
+  const rootSplitAgentId = useStore(chatSplitStore, (s) =>
+    isSplitTree(s.splitTree) ? (findLeaf(s.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || null) : null,
+  )
   const focusedSplitAgentId = useStore(chatSplitStore, (s) =>
     isSplitTree(s.splitTree) ? getFocusedSplitAgentId(s) : null,
   )
+  const splitStagePrimaryAgentId =
+    agentId ??
+    (chatIsSplit &&
+    chatFocusedLeafId !== ROOT_LEAF_ID &&
+    focusedSplitAgentId &&
+    focusedSplitAgentId === routeAgentId &&
+    rootSplitAgentId
+      ? rootSplitAgentId
+      : routeAgentId)
   const effectiveGlobalAgentId = chatIsSplit && focusedSplitAgentId ? focusedSplitAgentId : (routeAgentId ?? agentId)
   const handleChatSplitRight = useCallback(() => {
     chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'row', agentId)
@@ -795,7 +830,7 @@ function Shell(props: SlotProps) {
               sessionView={sessionView}
               useSessionView={useSessionView}
               localOnly={workspaceLocation === 'device'}
-              primaryAgentId={agentId ?? routeAgentId}
+              primaryAgentId={splitStagePrimaryAgentId}
               slots={slots}
               onOpenInMain={handleOpenSplitAgentInMain}
               onFocusAgent={handleFocusSplitAgent}
