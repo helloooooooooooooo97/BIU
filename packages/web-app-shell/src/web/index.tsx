@@ -91,7 +91,13 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 
-export { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './shell-route-utils.ts'
+export {
+  isAgentSwitchHotkey,
+  parseDirectCollectionReveal,
+  parseDirectWorkbenchReveal,
+  parseLegacyDatabaseReveal,
+} from './shell-route-utils.ts'
+import { parseDirectWorkbenchReveal } from './shell-route-utils.ts'
 
 const OverlayChatWindow = lazy(() => import('./overlay-window.tsx').then((m) => ({ default: m.OverlayChatWindow })))
 const Workbench = lazy(() => import('./workbench.tsx').then((m) => ({ default: m.Workbench })))
@@ -345,6 +351,7 @@ function Shell(props: SlotProps) {
     setActiveChatTarget,
     routeAgentId,
     routeChannelId,
+    primaryChatPathname,
     agentHref,
     targetAgentHref,
     activeAgentView,
@@ -373,6 +380,8 @@ function Shell(props: SlotProps) {
     project,
     targetAgentHref,
     locationPathname: location.pathname,
+    collections,
+    pluginModules,
     navigate,
     sessionView,
     projectView,
@@ -417,7 +426,8 @@ function Shell(props: SlotProps) {
       location.pathname !== '/' &&
       !location.pathname.startsWith('/w/') &&
       !location.pathname.startsWith('/agents/') &&
-      !location.pathname.startsWith('/channels/')
+      !location.pathname.startsWith('/channels/') &&
+      !parseDirectWorkbenchReveal(location.pathname)
     if (waitingOnNav) return
     const route = parseAppPath(location.pathname, pluginModules)
     if (route.kind === 'auth' || route.kind === 'channel') {
@@ -519,14 +529,9 @@ function Shell(props: SlotProps) {
     const keepId = getFocusedSplitAgentId({ splitTree: nextTree, focusedLeafId: ROOT_LEAF_ID })
     if (keepId && keepId !== agentId) {
       applyChatCollapsed(false)
-      if (isWorkbenchAppPath(location.pathname)) {
-        setActiveChatTarget({ kind: 'session', id: keepId })
-        void sessionView.load(keepId)
-      } else {
-        navigate(sessionAppPath(keepId))
-      }
+      navigate(sessionAppPath(keepId))
     }
-  }, [agentId, applyChatCollapsed, location.pathname, navigate, sessionView, setActiveChatTarget])
+  }, [agentId, applyChatCollapsed, navigate])
   const handleOpenSplitAgentInMain = useCallback(
     (targetAgentId: string) => {
       if (!targetAgentId) return
@@ -534,20 +539,14 @@ function Shell(props: SlotProps) {
         chatSplitStore.getState().syncPrimaryAgent(targetAgentId)
       }
       applyChatCollapsed(false)
-      if (isWorkbenchAppPath(location.pathname)) {
-        setActiveChatTarget({ kind: 'session', id: targetAgentId })
-        void sessionView.load(targetAgentId)
-      } else {
-        navigate(sessionAppPath(targetAgentId))
-      }
+      navigate(sessionAppPath(targetAgentId))
     },
-    [applyChatCollapsed, location.pathname, navigate, sessionView, setActiveChatTarget],
+    [applyChatCollapsed, navigate],
   )
   const handleFocusSplitAgent = useCallback(
     (targetAgentId: string) => {
       if (!targetAgentId) return
       if (!isSplitTree(chatSplitStore.getState().splitTree)) return
-      if (isWorkbenchAppPath(location.pathname)) return
       const nextPath = sessionAppPath(targetAgentId)
       if (location.pathname === nextPath) return
       lastAppliedRouteKeyRef.current = JSON.stringify({ kind: 'session', agentId: targetAgentId })
@@ -901,6 +900,7 @@ function Shell(props: SlotProps) {
           onExpandChat={expandChatPane}
           locationPathname={location.pathname}
           locationSearch={location.search}
+          primaryChatPathname={primaryChatPathname}
           onNavigate={navigate}
         />
       </Suspense>

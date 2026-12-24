@@ -23,6 +23,7 @@ export type WorkbenchProps = {
   onExpandChat?: () => void
   locationPathname?: string
   locationSearch?: string
+  primaryChatPathname?: string | null
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   cornerDock?: ReactNode
 }

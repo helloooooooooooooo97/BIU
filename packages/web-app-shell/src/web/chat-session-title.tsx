@@ -776,9 +776,12 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
           if (res.collection === '/agents') {
             void sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
             void sessionView.load(res.recordId)
-          } else if (typeof window !== 'undefined') {
-            window.history.pushState(null, '', `/pages/${encodeURIComponent(res.recordId)}`)
-            window.dispatchEvent(new PopStateEvent('popstate'))
+          } else {
+            emitAppEvent('biu:inspector-reveal', {
+              collection: res.collection || '/pages',
+              recordId: res.recordId,
+              unique: true,
+            })
           }
         }}
       />

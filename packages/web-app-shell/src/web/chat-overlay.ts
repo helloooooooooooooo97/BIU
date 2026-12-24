@@ -460,7 +460,7 @@ export function focusComposerEditor(editor: ComposerFocusTarget) {
   return true
 }
 
-/** 当前主区是否已在工作台/代理主壳层（/、/w/...、/agents/...），频道页 (/channels/...) 不算。 */
+/** 当前主区是否已在代理主壳层（/、/agents/... 及兼容历史 /w/...），频道页 (/channels/...) 不算。 */
 export function isAgentPagePath(pathname: string) {
   const path = (pathname.split('?')[0] || '/').replace(/\/+$/, '') || '/'
   return (
@@ -472,7 +472,7 @@ export function isAgentPagePath(pathname: string) {
   )
 }
 
-/** 工作台主壳层自带聊天面板，选取不要再弹悬浮窗。 */
+/** 聊天/频道主壳层自带输入框（/、/agents/...、/channels/... 及兼容历史 /w/...），选取不要再弹悬浮窗。 */
 export function isChatPagePath(pathname: string) {
   const path = (pathname.split('?')[0] || '/').replace(/\/+$/, '') || '/'
   return (

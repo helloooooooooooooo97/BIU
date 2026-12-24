@@ -35,7 +35,6 @@ import {
   type AgentSidebarPrefs,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
-import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
 export type SessionRowMainProps = {
   readonly draggable: boolean
@@ -557,12 +556,7 @@ export const SessionRow = memo(function SessionRow({
       startRename()
       return
     }
-    if (shouldKeepWorkbenchUrl(window.location.pathname)) {
-      event.preventDefault()
-      emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
-    } else {
-      emitAppEvent('biu:expand-chat')
-    }
+    emitAppEvent('biu:expand-chat')
   }
 
   const handleMainOpenClick = (event: MouseEvent<HTMLButtonElement>) => {

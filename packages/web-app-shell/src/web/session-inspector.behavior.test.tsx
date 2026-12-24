@@ -681,10 +681,10 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
       await Promise.resolve()
     })
     expect(Object.values(dbPaths)).toContain('/database/pages/record/r-99')
-    // Fallback normalizes URL via replace: true to /w/default/pages/record/r-99
-    expect(navigated.some((n) => n.to === '/w/default/pages/record/r-99' && n.replace === true)).toBe(true)
+    // Legacy /w/... deep link smoothly normalizes via replace: true back to primary chat pathname /agents/s-url
+    expect(navigated.some((n) => n.to === '/agents/s-url' && n.replace === true)).toBe(true)
 
-    // Re-rendering with the normalized URL must not trigger an infinite navigate loop
+    // Re-rendering with the normalized primary chat URL must not trigger an infinite navigate loop
     const countBefore = navigated.length
     view.rerender(
       <SessionInspector
@@ -696,7 +696,7 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
         slots={slots as unknown as SlotsService}
         renderSlot={() => null}
         collections={[{ path: '/pages' }, { path: '/tags' }]}
-        locationPathname="/w/default/pages/record/r-99"
+        locationPathname="/agents/s-url"
         onNavigate={(to, opts) => {
           navigated.push({ to, replace: opts?.replace })
         }}
@@ -706,6 +706,7 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
       await Promise.resolve()
     })
     expect(navigated.length).toBe(countBefore)
+    expect(Object.values(dbPaths)).toContain('/database/pages/record/r-99')
   } finally {
     registerShellDataBridge({
       getInspectorDbPath: () => undefined,
@@ -907,7 +908,7 @@ test('follow mode does not bounce URL back to stale agentId while switching agen
   // Must NOT revert URL back to /agents/s-1
   expect(navigated).toEqual([])
 
-  // Once sessionView catches up to s-2, follow mode canonicalizes to /agents/s-2/w/home and never bounces back to s-1
+  // Once sessionView catches up to s-2, follow mode keeps clean /agents/s-2 pathname without hijacking to /w/home
   act(() => {
     mockState = { ...mockState, agentId: 's-2' }
     for (const fn of listeners) fn()
@@ -915,8 +916,7 @@ test('follow mode does not bounce URL back to stale agentId while switching agen
   await act(async () => {
     await Promise.resolve()
   })
-  expect(navigated.every((item) => item.to.startsWith('/agents/s-2'))).toBe(true)
-  expect(navigated).toEqual([{ to: '/agents/s-2/w/home', replace: false }])
+  expect(navigated).toEqual([])
   localStorage.clear()
 })
 
