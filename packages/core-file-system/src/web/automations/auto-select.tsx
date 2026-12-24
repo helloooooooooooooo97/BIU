@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckIcon, ChevronDownIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
@@ -9,6 +9,7 @@ export interface AutoSelectOption {
   value: string
   label: string
   mono?: boolean
+  icon?: ReactNode
 }
 
 export function AutoSelect({
@@ -85,6 +86,11 @@ export function AutoSelect({
           }
         }}
       >
+        {current?.icon ? (
+          <span className="fsdb-auto-select-icon" aria-hidden>
+            {current.icon}
+          </span>
+        ) : null}
         <span className={`fsdb-auto-select-label${current ? '' : ' is-placeholder'}`}>
           {current ? current.label : placeholder}
         </span>
@@ -145,6 +151,11 @@ export function AutoSelect({
                             close()
                           }}
                         >
+                          {item.icon ? (
+                            <span className="fsdb-auto-select-icon" aria-hidden>
+                              {item.icon}
+                            </span>
+                          ) : null}
                           <span className="fsdb-auto-select-option-label">{item.label}</span>
                           {active ? <CheckIcon aria-hidden className="fsdb-auto-select-check size-3.5" /> : null}
                         </button>

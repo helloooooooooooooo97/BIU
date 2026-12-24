@@ -583,6 +583,34 @@
   outline-offset: 1px;
 }
 
+.fsdb-auto-select-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.fsdb-auto-select-icon > * {
+  max-width: 16px;
+  max-height: 16px;
+}
+
+.fsdb-auto-select-icon .fsdb-record-emoji {
+  width: 16px;
+  height: 16px;
+  font-size: 14px;
+  line-height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  object-fit: cover;
+}
+
 .fsdb-auto-select-label {
   flex: 1;
   min-width: 0;
