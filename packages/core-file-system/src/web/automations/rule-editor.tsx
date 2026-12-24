@@ -164,6 +164,7 @@ export function RuleEditor({
   filterValueOptions,
   canCreateWorkspaceRule,
   localData,
+  embedded = false,
   onSave,
   onDelete,
   onTest,
@@ -177,6 +178,8 @@ export function RuleEditor({
   filterValueOptions: (field: QueryField) => Array<{ value: string; label: string }>
   canCreateWorkspaceRule: boolean
   localData: boolean
+  /** 嵌入记录详情页时隐藏与上方标题/属性表重复的名称、描述与归属输入。 */
+  embedded?: boolean
   onSave: (payload: SaveAutomationPayload, existingId?: string) => Promise<AutomationRuleView>
   onDelete?: (id: string) => Promise<void>
   onTest?: (
@@ -313,44 +316,48 @@ export function RuleEditor({
       <div className="fsdb-auto-editor-scroll">
       {error ? <div className="fsdb-auto-banner is-err">{error}</div> : null}
 
-      <div className="fsdb-auto-field">
-        <input
-          type="text"
-          className="fsdb-auto-input"
-          placeholder={t('automation.editor.namePlaceholder')}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          data-testid="fsdb-auto-name-input"
-        />
-        <input
-          type="text"
-          className="fsdb-auto-input"
-          placeholder={t('automation.editor.descPlaceholder')}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-        />
-      </div>
+      {!embedded ? (
+        <>
+          <div className="fsdb-auto-field">
+            <input
+              type="text"
+              className="fsdb-auto-input"
+              placeholder={t('automation.editor.namePlaceholder')}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              data-testid="fsdb-auto-name-input"
+            />
+            <input
+              type="text"
+              className="fsdb-auto-input"
+              placeholder={t('automation.editor.descPlaceholder')}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
 
-      <div className="fsdb-auto-editor-actions">
-        <div className="fsdb-auto-tabs is-inline">
-          <button
-            type="button"
-            className={`fsdb-auto-pill${scope === 'personal' ? ' is-active' : ''}`}
-            onClick={() => setScope('personal')}
-          >
-            {t('automation.scope.personal')}
-          </button>
-          {canCreateWorkspaceRule ? (
-            <button
-              type="button"
-              className={`fsdb-auto-pill${scope === 'workspace' ? ' is-active' : ''}`}
-              onClick={() => setScope('workspace')}
-            >
-              {t('automation.scope.workspace')}
-            </button>
-          ) : null}
-        </div>
-      </div>
+          <div className="fsdb-auto-editor-actions">
+            <div className="fsdb-auto-tabs is-inline">
+              <button
+                type="button"
+                className={`fsdb-auto-pill${scope === 'personal' ? ' is-active' : ''}`}
+                onClick={() => setScope('personal')}
+              >
+                {t('automation.scope.personal')}
+              </button>
+              {canCreateWorkspaceRule ? (
+                <button
+                  type="button"
+                  className={`fsdb-auto-pill${scope === 'workspace' ? ' is-active' : ''}`}
+                  onClick={() => setScope('workspace')}
+                >
+                  {t('automation.scope.workspace')}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : null}
 
       {testResult ? (
         <div className={`fsdb-auto-banner ${testResult.status === 'succeeded' ? 'is-ok' : 'is-warn'}`}>

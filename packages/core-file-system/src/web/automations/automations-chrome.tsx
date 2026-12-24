@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ClockIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import type { AutomationRuleView, CollectionSchema } from '@biu/type-file-system'
-import type { CollectionChrome, FsDetailTabProps, FsPropertiesProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsDetailPaneProps, FsDetailTabProps } from '@biu/type-file-system/ui'
 import { emptyFilterGroup } from '../../query-logic.ts'
 import { resolveFieldType } from '../fields.ts'
 import { FS_NAMESPACE, fsT } from '../locales/index.ts'
@@ -20,10 +20,6 @@ import {
 import { RuleEditor } from './rule-editor.tsx'
 import { RunHistory } from './run-history.tsx'
 import './automation-drawer.css'
-
-function EmptyAutomationContent() {
-  return null
-}
 
 function useAutomationRuleView(recordId: string, fallbackCollectionPath: string) {
   const [rule, setRule] = useState<AutomationRuleView | null>(null)
@@ -116,7 +112,7 @@ function filterValueOptionsForField(field: QueryField): Array<{ value: string; l
   return []
 }
 
-function AutomationDetailProperties({ record }: FsPropertiesProps) {
+export function AutomationConfigDetailPane({ record }: FsDetailPaneProps) {
   const t = useT(FS_NAMESPACE)
   const recordId = String(record.id ?? '').trim()
   const fallbackCol = String(record.collectionPath ?? '').trim()
@@ -126,20 +122,27 @@ function AutomationDetailProperties({ record }: FsPropertiesProps) {
   )
   const targetCollection = rule?.collectionPath || fallbackCol || '/pages'
   const filterFields = useCollectionQueryFields(targetCollection)
-  const [toggling, setToggling] = useState(false)
   const [deleted, setDeleted] = useState(false)
 
-  const handleToggleStatus = async () => {
-    if (!rule || !rule.canManage || toggling) return
-    const nextStatus = rule.status === 'enabled' ? 'disabled' : 'enabled'
-    setToggling(true)
-    try {
-      const updated = await updateAutomation(rule.id, { status: nextStatus }, rule.collectionPath)
-      setRule(updated)
-    } finally {
-      setToggling(false)
-    }
-  }
+  // 当上方标准属性表编辑了名称/描述/归属/状态/冷却等字段时，同步刷新下方操作配置
+  const recordSyncKey = [
+    record.id ?? '',
+    record.revision ?? '',
+    record.updatedAt ?? '',
+    record.title ?? '',
+    record.description ?? '',
+    record.scope ?? '',
+    record.status ?? '',
+    record.conditionMode ?? '',
+    record.scopeViewId ?? '',
+    record.cooldownSec ?? '',
+  ].join('|')
+  const prevSyncKeyRef = useRef(recordSyncKey)
+  useEffect(() => {
+    if (prevSyncKeyRef.current === recordSyncKey) return
+    prevSyncKeyRef.current = recordSyncKey
+    void reload()
+  }, [recordSyncKey, reload])
 
   const handleSave = async (payload: SaveAutomationPayload, existingId?: string) => {
     const saved = await updateAutomation(existingId ?? recordId, payload, payload.collectionPath)
@@ -184,27 +187,8 @@ function AutomationDetailProperties({ record }: FsPropertiesProps) {
     )
   }
 
-  const isEnabled = rule.status === 'enabled'
-
   return (
     <div className="fsdb-auto-detail-host">
-      <div className="fsdb-auto-detail-meta">
-        <span className="fsdb-auto-detail-chip is-mono" title={rule.collectionPath}>
-          {rule.collectionPath}
-        </span>
-        <span className="fsdb-auto-detail-chip">
-          {rule.scope === 'workspace' ? t('automation.scope.workspace') : t('automation.scope.personal')}
-        </span>
-        <button
-          type="button"
-          className={`fsdb-auto-detail-toggle${isEnabled ? ' is-on' : ''}`}
-          disabled={!rule.canManage || toggling}
-          onClick={() => void handleToggleStatus()}
-        >
-          <span className="fsdb-auto-detail-dot" aria-hidden />
-          {isEnabled ? t('automation.status.enabled') : t('automation.status.disabled')}
-        </button>
-      </div>
       <RuleEditor
         key={`${rule.id}:${rule.revision}`}
         collectionPath={targetCollection}
@@ -214,6 +198,7 @@ function AutomationDetailProperties({ record }: FsPropertiesProps) {
         filterValueOptions={filterValueOptionsForField}
         canCreateWorkspaceRule={canCreateWorkspaceRule}
         localData={false}
+        embedded
         onSave={handleSave}
         onDelete={rule.canManage ? handleDelete : undefined}
         onTest={rule.canManage ? (id, opts) => testAutomation(id, opts) : undefined}
@@ -254,8 +239,16 @@ function AutomationRunsTabPanel({ record, active }: FsDetailTabProps) {
 }
 
 export const automationsChrome: CollectionChrome = {
-  Properties: AutomationDetailProperties,
-  Content: EmptyAutomationContent,
+  panes: [
+    {
+      id: 'automation-config',
+      get label() {
+        return fsT('automation.detail.configTitle')
+      },
+      place: 'body',
+      Pane: AutomationConfigDetailPane,
+    },
+  ],
   detailTabs: [
     {
       id: 'runs',

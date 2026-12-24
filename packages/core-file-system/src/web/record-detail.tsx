@@ -15,7 +15,7 @@ import { FS_NAMESPACE } from './locales/index.ts'
 import { PropertyRow } from './property-row.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
-import { COMMENTS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { AUTOMATIONS_COLLECTION_PATH, COMMENTS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { DATA_COLLECTION_PATH, NOTICES_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import {
   DETAIL_TAB_EVENT,
@@ -561,6 +561,12 @@ export function RecordDetail({
       if (key === 'id' || key === 'emoji' || key === schema.labelField) return false
       if (key === contentFieldKey(schema) && resolveFieldType(field) === 'file') return false
       if (key === 'body' && collectionPath === NOTICES_COLLECTION_PATH) return false
+      if (
+        collectionPath === AUTOMATIONS_COLLECTION_PATH &&
+        (key === 'trigger' || key === 'conditionTree' || key === 'actions')
+      ) {
+        return false
+      }
       if (chrome?.panes?.some((pane) => pane.id === key)) return false
       if (key === 'fields' && collectionPath === TAGS_COLLECTION_PATH && String(selected.id).includes('::')) return false
       if (

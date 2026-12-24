@@ -13,6 +13,7 @@ export const automationsZhCN: Record<string, string> = {
   'automation.drawer.empty': '当前集合还没有自动化规则',
   'automation.drawer.emptyHint': '可监听记录变更、外部 Webhook 或定时巡检，自动唤醒/派发代理、回推 Webhook 或更新字段。',
   'automation.drawer.loading': '正在加载自动化规则…',
+  'automation.detail.configTitle': '操作配置',
   'automation.detail.deleted': '该自动化规则已删除。',
   'automation.scope.personal': '个人',
   'automation.scope.workspace': '空间',
