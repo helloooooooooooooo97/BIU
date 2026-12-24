@@ -2,10 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useCallback, useEffect, useRef } from 'react'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Context } from 'cordis'
 import { SlotsService, type SlotProps } from '@biu/web-slots'
-import { bindSessionView, SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, parseAppPath, sessionAppPath, SessionViewService, useSessionViewValue } from '@biu/web-session-view'
+import { getAppRouteKey } from './index.tsx'
 import {
   CHAT_AGENT_DRAG_MIME,
   CHAT_AGENT_DRAG_PREFIX,
@@ -18,6 +21,7 @@ import {
   hasAgentDragPayload,
   hasLeafDragPayload,
   readStoredChatSplitState,
+  resolveActiveSplitSessionRoute,
   resolveColdStartSplitPrimaryAgent,
   sanitizeChatSplitTree,
   setAgentDragPayload,
@@ -1214,5 +1218,247 @@ describe('ChatSplitStage', () => {
     expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-1')
     expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-2')
     expect(listLeaves(store.getState().splitTree)).toHaveLength(2)
+  })
+
+  it('resolveActiveSplitSessionRoute focuses secondary/root panes without triggering primary swap', () => {
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-a')
+    // Single pane returns null
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-a', view: 'chat' }),
+    ).toBeNull()
+
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-b')
+    const leaf2Id = listLeaves(store.getState().splitTree)[1]!.id
+    store.getState().focusLeaf(ROOT_LEAF_ID)
+
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-b', view: 'chat' }),
+    ).toEqual({ action: 'focus-secondary', leafId: leaf2Id })
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-a', view: 'chat' }),
+    ).toBeNull()
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-c', view: 'chat' }),
+    ).toBeNull()
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-b', view: 'debug' }),
+    ).toBeNull()
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), {
+        kind: 'session',
+        agentId: 'ag-b',
+        view: 'chat',
+        workbenchContent: { kind: 'home' },
+      }),
+    ).toBeNull()
+
+    store.getState().focusLeaf(leaf2Id)
+    expect(
+      resolveActiveSplitSessionRoute(store.getState(), { kind: 'session', agentId: 'ag-a', view: 'chat' }),
+    ).toEqual({ action: 'focus-root', leafId: ROOT_LEAF_ID })
+  })
+
+  it('clicking second split pane or sidebar link to open secondary agent never swaps panes', async () => {
+    // Route dedup key must exactly match parseAppPath output including view: 'chat'
+    expect(getAppRouteKey('/agents/ag-b')).toBe(JSON.stringify(parseAppPath('/agents/ag-b')))
+    expect(getAppRouteKey('/agents/ag-b')).toContain('"view":"chat"')
+
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
+      agentId: 'ag-a',
+      sessions: [
+        { id: 'ag-a', title: 'Agent A', eventCount: 1, updatedAt: 10 },
+        { id: 'ag-b', title: 'Agent B', eventCount: 1, updatedAt: 20 },
+        { id: 'ag-c', title: 'Agent C', eventCount: 1, updatedAt: 30 },
+      ],
+    })
+    const applyRouteSpy = vi.spyOn(sessionView, 'applyRoute').mockImplementation(async (route) => {
+      if (route.kind === 'session') {
+        replaceSession({ agentId: route.agentId })
+      }
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place(
+      'chat-split-pane',
+      function FakeEmbedChat(props: SlotProps) {
+        const rec = props.record as { id?: string } | undefined
+        return (
+          <button type="button" data-testid={`fake-embed-${rec?.id}`}>
+            chat:{rec?.id}
+          </button>
+        )
+      },
+      { key: 'fake' },
+    )
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-a')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-b')
+    store.getState().focusLeaf(ROOT_LEAF_ID)
+    const leaf2Id = listLeaves(store.getState().splitTree)[1]!.id
+
+    function ShellSplitRouteHarness() {
+      const location = useLocation()
+      const navigate = useNavigate()
+      const lastAppliedRouteKeyRef = useRef<string>('')
+      const primaryAgentId = useSessionViewValue(sessionView, (s) => s.agentId)
+
+      useEffect(() => {
+        const route = parseAppPath(location.pathname)
+        const routeKey = getAppRouteKey(location.pathname)
+        if (route.kind === 'auth' || route.kind === 'channel') {
+          lastAppliedRouteKeyRef.current = routeKey
+          return
+        }
+        if (lastAppliedRouteKeyRef.current === routeKey) return
+        lastAppliedRouteKeyRef.current = routeKey
+        const splitState = store.getState()
+        const splitRouteAction = resolveActiveSplitSessionRoute(splitState, route)
+        if (splitRouteAction?.action === 'focus-secondary') {
+          if (splitState.focusedLeafId !== splitRouteAction.leafId) {
+            store.getState().focusLeaf(splitRouteAction.leafId)
+          }
+          return
+        }
+        if (splitRouteAction?.action === 'focus-root') {
+          store.getState().focusLeaf(splitRouteAction.leafId)
+        }
+        void sessionView.applyRoute(route)
+      }, [location.pathname])
+
+      const handleOpenInMain = useCallback(
+        (targetAgentId: string) => {
+          if (isSplitTree(store.getState().splitTree)) {
+            store.getState().syncPrimaryAgent(targetAgentId)
+          }
+          navigate(sessionAppPath(targetAgentId))
+        },
+        [navigate],
+      )
+
+      const handleFocusAgent = useCallback(
+        (targetAgentId: string) => {
+          const splitState = store.getState()
+          if (!isSplitTree(splitState.splitTree)) return
+          const nextPath = sessionAppPath(targetAgentId)
+          if (location.pathname === nextPath) return
+          const rootAgent = findLeaf(splitState.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || ''
+          const shouldSyncPrimary = targetAgentId === rootAgent && sessionView.get().agentId !== rootAgent
+          if (!shouldSyncPrimary) {
+            lastAppliedRouteKeyRef.current = getAppRouteKey(nextPath)
+          }
+          navigate(nextPath, { replace: true })
+        },
+        [location.pathname, navigate],
+      )
+
+      return (
+        <div>
+          <div data-testid="loc">{location.pathname}</div>
+          <nav>
+            <Link to="/agents/ag-a" data-testid="sidebar-ag-a">A</Link>
+            <Link to="/agents/ag-b" data-testid="sidebar-ag-b">B</Link>
+            <Link to="/agents/ag-c" data-testid="sidebar-ag-c">C</Link>
+          </nav>
+          <ChatSplitStage
+            store={store}
+            sessionSource={sessionView}
+            sessionView={sessionView}
+            useSessionView={useSessionView}
+            primaryAgentId={primaryAgentId}
+            slots={slots}
+            onOpenInMain={handleOpenInMain}
+            onFocusAgent={handleFocusAgent}
+          >
+            <button type="button" data-testid="primary-chat-node">
+              primary:{primaryAgentId}
+            </button>
+          </ChatSplitStage>
+        </div>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/agents/ag-a']}>
+        <ShellSplitRouteHarness />
+      </MemoryRouter>,
+    )
+
+    // Initial mount applies /agents/ag-a once
+    expect(applyRouteSpy).toHaveBeenCalledTimes(1)
+    applyRouteSpy.mockClear()
+
+    // 1. Clicking inside second pane (ag-b) updates focus and URL to /agents/ag-b without swapping or calling applyRoute
+    fireEvent.pointerDown(screen.getByTestId('fake-embed-ag-b'))
+    fireEvent.focus(screen.getByTestId('fake-embed-ag-b'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(store.getState().focusedLeafId).toBe(leaf2Id)
+    expect(screen.getByTestId('loc').textContent).toBe('/agents/ag-b')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-a')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-b')
+    expect(sessionView.get().agentId).toBe('ag-a')
+    expect(applyRouteSpy).not.toHaveBeenCalled()
+
+    // 2. Repeatedly clicking back and forth between pane 1 and pane 2 keeps both panes rock solid
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.pointerDown(screen.getByTestId('primary-chat-node'))
+      fireEvent.focus(screen.getByTestId('primary-chat-node'))
+      expect(store.getState().focusedLeafId).toBe(ROOT_LEAF_ID)
+      expect(screen.getByTestId('loc').textContent).toBe('/agents/ag-a')
+      expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+
+      fireEvent.pointerDown(screen.getByTestId('fake-embed-ag-b'))
+      fireEvent.focus(screen.getByTestId('fake-embed-ag-b'))
+      expect(store.getState().focusedLeafId).toBe(leaf2Id)
+      expect(screen.getByTestId('loc').textContent).toBe('/agents/ag-b')
+      expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+    }
+    expect(sessionView.get().agentId).toBe('ag-a')
+    expect(applyRouteSpy).not.toHaveBeenCalled()
+
+    // 3. Clicking sidebar link to root agent (ag-a) focuses ROOT_LEAF_ID without swapping
+    fireEvent.click(screen.getByTestId('sidebar-ag-a'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(store.getState().focusedLeafId).toBe(ROOT_LEAF_ID)
+    expect(screen.getByTestId('loc').textContent).toBe('/agents/ag-a')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+    applyRouteSpy.mockClear()
+
+    // 4. Clicking sidebar link to already-open secondary agent (ag-b) focuses leaf2 instead of swapping
+    fireEvent.click(screen.getByTestId('sidebar-ag-b'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(store.getState().focusedLeafId).toBe(leaf2Id)
+    expect(screen.getByTestId('loc').textContent).toBe('/agents/ag-b')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+    expect(sessionView.get().agentId).toBe('ag-a')
+    expect(applyRouteSpy).not.toHaveBeenCalled()
+
+    // 5. Clicking sidebar link to a brand new agent (ag-c) replaces ROOT_LEAF_ID and leaves leaf2 (ag-b) intact
+    fireEvent.click(screen.getByTestId('sidebar-ag-c'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(applyRouteSpy).toHaveBeenCalledTimes(1)
+    expect(sessionView.get().agentId).toBe('ag-c')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-c', 'ag-b'])
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-c')
+    expect(findLeaf(store.getState().splitTree, leaf2Id)?.activeTab).toBe('ag-b')
   })
 })

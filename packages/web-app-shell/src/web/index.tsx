@@ -38,6 +38,7 @@ import {
   moduleIdFromPath,
   useAppModulesNavReadyValue,
   useAppModulesValue,
+  type AppModule,
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
@@ -46,6 +47,7 @@ import {
   chatSplitStore,
   findLeafByAgent,
   getFocusedSplitAgentId,
+  resolveActiveSplitSessionRoute,
   resolveColdStartSplitPrimaryAgent,
 } from './chat-split-store.ts'
 import { ROOT_LEAF_ID, findLeaf, isSplitTree } from './workbench-split-tree.ts'
@@ -222,6 +224,14 @@ const AgentMainPanels = memo(function AgentMainPanels({
   )
 })
 
+export function getAppRouteKey(pathname: string, pluginModules: AppModule[] = []): string {
+  const route = parseAppPath(pathname, pluginModules)
+  if (route.kind === 'auth' || route.kind === 'channel') {
+    return `${route.kind}:${pathname}`
+  }
+  return JSON.stringify(route)
+}
+
 function Shell(props: SlotProps) {
   const t = useT('shell')
   const useSnapshot = props.useSnapshot as ReturnType<typeof bindSnapshot>
@@ -236,7 +246,7 @@ function Shell(props: SlotProps) {
   const location = useLocation()
   const modules = useAppModulesValue(appModules ?? useAppModules)
   const navReady = useAppModulesNavReadyValue(useAppModulesNavReady ? (appModules ?? useAppModulesNavReady) : null)
-  const pluginModules = modules.filter((item) => item.id !== 'agent')
+  const pluginModules = useMemo(() => modules.filter((item) => item.id !== 'agent'), [modules])
   const sessionSource = sessionView ?? useSessionView
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const firstAgentId = useSessionViewValue(sessionSource, (state) => state.sessions[0]?.id ?? '')
@@ -430,11 +440,11 @@ function Shell(props: SlotProps) {
       !parseDirectWorkbenchReveal(location.pathname)
     if (waitingOnNav) return
     const route = parseAppPath(location.pathname, pluginModules)
+    const routeKey = getAppRouteKey(location.pathname, pluginModules)
     if (route.kind === 'auth' || route.kind === 'channel') {
-      lastAppliedRouteKeyRef.current = `${route.kind}:${location.pathname}`
+      lastAppliedRouteKeyRef.current = routeKey
       return
     }
-    const routeKey = JSON.stringify(route)
     if (lastAppliedRouteKeyRef.current === routeKey) return
     lastAppliedRouteKeyRef.current = routeKey
     const splitState = chatSplitStore.getState()
@@ -460,6 +470,17 @@ function Shell(props: SlotProps) {
           }
         })
         return
+      }
+    } else {
+      const splitRouteAction = resolveActiveSplitSessionRoute(splitState, route)
+      if (splitRouteAction?.action === 'focus-secondary') {
+        if (splitState.focusedLeafId !== splitRouteAction.leafId) {
+          chatSplitStore.getState().focusLeaf(splitRouteAction.leafId)
+        }
+        return
+      }
+      if (splitRouteAction?.action === 'focus-root') {
+        chatSplitStore.getState().focusLeaf(splitRouteAction.leafId)
       }
     }
     void sessionView.applyRoute(route).catch(() => {
@@ -546,13 +567,18 @@ function Shell(props: SlotProps) {
   const handleFocusSplitAgent = useCallback(
     (targetAgentId: string) => {
       if (!targetAgentId) return
-      if (!isSplitTree(chatSplitStore.getState().splitTree)) return
+      const splitState = chatSplitStore.getState()
+      if (!isSplitTree(splitState.splitTree)) return
       const nextPath = sessionAppPath(targetAgentId)
       if (location.pathname === nextPath) return
-      lastAppliedRouteKeyRef.current = JSON.stringify({ kind: 'session', agentId: targetAgentId })
+      const rootAgent = findLeaf(splitState.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || ''
+      const shouldSyncPrimary = targetAgentId === rootAgent && sessionView.get().agentId !== rootAgent
+      if (!shouldSyncPrimary) {
+        lastAppliedRouteKeyRef.current = getAppRouteKey(nextPath, pluginModules)
+      }
       navigate(nextPath, { replace: true })
     },
-    [location.pathname, navigate],
+    [location.pathname, navigate, pluginModules, sessionView],
   )
   const handleClosePrimarySplitLeaf = useCallback(() => {
     const beforeRoot = getFocusedSplitAgentId({
