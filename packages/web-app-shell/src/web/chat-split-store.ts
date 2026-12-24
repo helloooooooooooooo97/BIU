@@ -19,6 +19,7 @@ import {
   type PaneDropZone,
   type SplitDirection,
   type SplitEdge,
+  type SplitLeafNode,
   type SplitNode,
 } from './workbench-split-tree.ts'
 
@@ -61,7 +62,7 @@ export interface ChatSplitState {
   splitLeafDuplicate: (
     leafId: string,
     direction: SplitDirection,
-    fallbackAgentId?: string | null,
+    candidates?: string | ReadonlyArray<string> | null,
   ) => SplitNode | null
   setLeafAgent: (leafId: string, agentId: string) => SplitNode | null
   moveLeaf: (
@@ -101,12 +102,13 @@ function defaultChatSplitState(): PersistedChatSplitState {
 /**
  * 独立校验持久化聊天分栏树（区别于 `normalizeSplitTree` / `sanitizeSplitTree`）：
  * - 不要求传入 `validOpened`（冷启动时 sessions 尚未加载，绝不可误清空）；
- * - 允许不同分栏展示同一个 `agentId`（`splitLeafDuplicate` 场景）；
+ * - 强制单窗口 `agentId` 唯一性不变量：清理历史持久化数据中的重复代理分栏；
  * - 校验节点结构、夹紧分屏比例、保证节点 ID 唯一且树中存在 `ROOT_LEAF_ID`。
  */
 export function sanitizeChatSplitTree(raw: unknown): SplitNode | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const usedNodeIds = new Set<string>()
+  const seenAgents = new Set<string>()
   let leafCount = 0
   let fallbackSeq = 0
 
@@ -131,7 +133,6 @@ export function sanitizeChatSplitTree(raw: unknown): SplitNode | null {
     const rec = node as Record<string, unknown>
     if (rec.kind === 'leaf') {
       if (leafCount >= MAX_PERSISTED_CHAT_LEAVES) return null
-      const id = allocId(rec.id, 'leaf')
       const rawActive = typeof rec.activeTab === 'string' ? rec.activeTab.trim().slice(0, 160) : ''
       const rawOpened = Array.isArray(rec.opened)
         ? rec.opened
@@ -139,6 +140,11 @@ export function sanitizeChatSplitTree(raw: unknown): SplitNode | null {
             .filter(Boolean)
         : []
       const agentId = rawActive || rawOpened[0] || ''
+      if (agentId) {
+        if (seenAgents.has(agentId)) return null
+        seenAgents.add(agentId)
+      }
+      const id = allocId(rec.id, 'leaf')
       if (!agentId && id !== ROOT_LEAF_ID) return null
       leafCount += 1
       return {
@@ -330,6 +336,38 @@ export function paintLiveChatSplitLayout(stage: HTMLElement | null, tree: SplitN
   }
 }
 
+export function findLeafByAgent(tree: SplitNode, agentId: string): SplitLeafNode | null {
+  const clean = agentId.trim()
+  if (!clean) return null
+  return listLeaves(tree).find((leaf) => leaf.activeTab === clean) ?? null
+}
+
+/**
+ * 冷启动（硬刷新后 `sessionView.agentId` 尚未就绪）时，解析已持久化的分栏树应同步给主会话视图的 `agentId`：
+ * - 非分栏状态或主分栏无代理：返回 null，交由默认路由逻辑处理；
+ * - `/agents/:id` 路由：若 `:id` 打开在某个副分栏中，则主会话仍应加载持久化的 `ROOT_LEAF_ID` 代理（并聚焦该副分栏），避免覆盖主分栏或产生重复；
+ * - 通用工作台/首页/模块路由（`/w/default/home`、`/` 等未在 URL 指定特定代理的路由）：直接返回持久化的 `ROOT_LEAF_ID` 代理，绝不让默认的 `loadMostRecentSession()` 反向覆盖已持久化的主分栏代理。
+ */
+export function resolveColdStartSplitPrimaryAgent(
+  state: Pick<ChatSplitState, 'splitTree' | 'focusedLeafId'>,
+  route: { kind: string; agentId?: string },
+): { rootAgent: string; focusLeafId?: string } | null {
+  if (!isSplitTree(state.splitTree)) return null
+  const rootAgent = findLeaf(state.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || ''
+  if (!rootAgent) return null
+  if (route.kind === 'session') {
+    const routeAgent = route.agentId?.trim() || ''
+    if (!routeAgent || routeAgent === rootAgent) return null
+    const leafWithRoute = findLeafByAgent(state.splitTree, routeAgent)
+    if (leafWithRoute && leafWithRoute.id !== ROOT_LEAF_ID) {
+      return { rootAgent, focusLeafId: leafWithRoute.id }
+    }
+    return null
+  }
+  if (route.kind === 'auth' || route.kind === 'channel') return null
+  return { rootAgent }
+}
+
 export function getFocusedSplitAgentId(state: Pick<ChatSplitState, 'splitTree' | 'focusedLeafId'>): string | null {
   const leaf = findLeaf(state.splitTree, state.focusedLeafId) ?? listLeaves(state.splitTree)[0]
   return leaf?.activeTab?.trim() || null
@@ -384,6 +422,37 @@ export function createChatSplitStore(
           (clean ? rootLeaf.opened[0] === clean && rootLeaf.opened.length === 1 : rootLeaf.opened.length === 0)
         ) {
           return
+        }
+        // 单窗口 agentId 唯一性不变量：若外部切到已在某个副分栏打开的代理，与主分栏互换（或主分栏为空时收敛关闭副分栏），绝不产生重复
+        if (clean && isSplitTree(state.splitTree)) {
+          const otherLeaf = listLeaves(state.splitTree).find(
+            (leaf) => leaf.id !== ROOT_LEAF_ID && leaf.activeTab === clean,
+          )
+          if (otherLeaf) {
+            const prevRootAgent = rootLeaf.activeTab?.trim() || ''
+            if (prevRootAgent) {
+              let nextTree = updateLeaf(state.splitTree, otherLeaf.id, (leaf) => ({
+                ...leaf,
+                opened: [prevRootAgent],
+                activeTab: prevRootAgent,
+              }))
+              nextTree = updateLeaf(nextTree, ROOT_LEAF_ID, (leaf) => ({
+                ...leaf,
+                opened: [clean],
+                activeTab: clean,
+              }))
+              commit(nextTree, ROOT_LEAF_ID)
+              return
+            }
+            const closed = closeLeafInTree(state.splitTree, otherLeaf.id, ROOT_LEAF_ID)
+            const nextTree = updateLeaf(closed.tree, ROOT_LEAF_ID, (leaf) => ({
+              ...leaf,
+              opened: [clean],
+              activeTab: clean,
+            }))
+            commit(nextTree, ROOT_LEAF_ID)
+            return
+          }
         }
         const nextTree = updateLeaf(state.splitTree, ROOT_LEAF_ID, (leaf) => ({
           ...leaf,
@@ -501,20 +570,42 @@ export function createChatSplitStore(
         const target = findLeaf(state.splitTree, leafId)
         if (!target) return null
         const edge = normalizeEdge(placement)
+        const existingLeaf = findLeafByAgent(state.splitTree, clean)
+        if (existingLeaf) {
+          set({ draggingAgentId: null, draggingLeafId: null, dropTarget: null })
+          if (existingLeaf.id === leafId) {
+            get().focusLeaf(existingLeaf.id)
+            return get().splitTree
+          }
+          const moved = get().moveLeaf(existingLeaf.id, leafId, edge)
+          return moved?.tree ?? null
+        }
         const direction: SplitDirection = edge === 'left' || edge === 'right' ? 'row' : 'column'
         const place: 'before' | 'after' = edge === 'left' || edge === 'top' ? 'before' : 'after'
         const res = splitLeaf(state.splitTree, leafId, direction, clean, place)
-        set({ draggingAgentId: null, dropTarget: null })
+        set({ draggingAgentId: null, draggingLeafId: null, dropTarget: null })
         return commit(res.tree, res.newLeafId)
       },
 
-      splitLeafDuplicate(leafId, direction, fallbackAgentId) {
+      splitLeafDuplicate(leafId, direction, candidates) {
         const state = get()
         const target = findLeaf(state.splitTree, leafId)
         if (!target) return null
-        const agentId = target.activeTab || fallbackAgentId?.trim() || ''
-        if (!agentId) return null
-        const res = splitLeaf(state.splitTree, leafId, direction, agentId, 'after')
+        const openedAgents = new Set(
+          listLeaves(state.splitTree)
+            .map((leaf) => leaf.activeTab?.trim())
+            .filter((id): id is string => Boolean(id)),
+        )
+        const candidateList = Array.isArray(candidates)
+          ? candidates
+          : typeof candidates === 'string' && candidates.trim()
+            ? [candidates]
+            : []
+        const nextAgentId = candidateList
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .find((id) => Boolean(id) && !openedAgents.has(id))
+        if (!nextAgentId) return null
+        const res = splitLeaf(state.splitTree, leafId, direction, nextAgentId, 'after')
         return commit(res.tree, res.newLeafId)
       },
 
@@ -522,24 +613,55 @@ export function createChatSplitStore(
         const clean = agentId.trim()
         if (!clean) return null
         const state = get()
-        if (!findLeaf(state.splitTree, leafId)) return null
+        const targetLeaf = findLeaf(state.splitTree, leafId)
+        if (!targetLeaf) return null
+        set({ draggingAgentId: null, draggingLeafId: null, dropTarget: null })
+        if (targetLeaf.activeTab === clean) {
+          get().focusLeaf(leafId)
+          return get().splitTree
+        }
+        const otherLeaf = findLeafByAgent(state.splitTree, clean)
+        if (otherLeaf && otherLeaf.id !== leafId) {
+          const swapped = get().moveLeaf(otherLeaf.id, leafId, 'center')
+          return swapped?.tree ?? null
+        }
         const nextTree = updateLeaf(state.splitTree, leafId, (leaf) => ({
           ...leaf,
           opened: [clean],
           activeTab: clean,
         }))
-        set({ draggingAgentId: null, dropTarget: null })
         return commit(nextTree, leafId)
       },
 
       dropAgentOnLeaf(agentId, leafId, zone) {
         const clean = agentId.trim()
         if (!clean) return null
-        set({ draggingAgentId: null, dropTarget: null })
+        set({ draggingAgentId: null, draggingLeafId: null, dropTarget: null })
         const state = get()
         if (!findLeaf(state.splitTree, leafId)) return null
+        const existingLeaf = findLeafByAgent(state.splitTree, clean)
+        if (existingLeaf) {
+          if (existingLeaf.id === leafId) {
+            get().focusLeaf(existingLeaf.id)
+            return { kind: 'updated', tree: get().splitTree }
+          }
+          const moved = get().moveLeaf(existingLeaf.id, leafId, zone)
+          if (!moved) return null
+          if (moved.rootAgentChanged) {
+            return { kind: 'navigate', agentId: moved.rootAgentChanged }
+          }
+          return { kind: 'updated', tree: moved.tree }
+        }
         if (zone === 'center') {
           if (leafId === ROOT_LEAF_ID) {
+            if (isSplitTree(state.splitTree)) {
+              const nextTree = updateLeaf(state.splitTree, ROOT_LEAF_ID, (leaf) => ({
+                ...leaf,
+                opened: [clean],
+                activeTab: clean,
+              }))
+              commit(nextTree, ROOT_LEAF_ID)
+            }
             return { kind: 'navigate', agentId: clean }
           }
           const tree = get().setLeafAgent(leafId, clean)

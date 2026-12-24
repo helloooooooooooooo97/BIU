@@ -42,7 +42,12 @@ import {
 } from '@biu/web-slots/app-modules'
 import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { ChatSplitStage, useChatLeafHeaderDragProps } from './chat-split-pane.tsx'
-import { chatSplitStore, getFocusedSplitAgentId } from './chat-split-store.ts'
+import {
+  chatSplitStore,
+  findLeafByAgent,
+  getFocusedSplitAgentId,
+  resolveColdStartSplitPrimaryAgent,
+} from './chat-split-store.ts'
 import { ROOT_LEAF_ID, findLeaf, isSplitTree } from './workbench-split-tree.ts'
 import { useStore } from 'zustand'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
@@ -423,18 +428,25 @@ function Shell(props: SlotProps) {
     if (lastAppliedRouteKeyRef.current === routeKey) return
     lastAppliedRouteKeyRef.current = routeKey
     const splitState = chatSplitStore.getState()
-    if (
-      !sessionView.get().agentId &&
-      route.kind === 'session' &&
-      isSplitTree(splitState.splitTree) &&
-      splitState.focusedLeafId !== ROOT_LEAF_ID
-    ) {
-      const focusedAgent = getFocusedSplitAgentId(splitState)
-      const rootAgent = findLeaf(splitState.splitTree, ROOT_LEAF_ID)?.activeTab?.trim() || ''
-      if (focusedAgent === route.agentId && rootAgent && rootAgent !== route.agentId) {
-        void sessionView.applyRoute({ ...route, agentId: rootAgent }).catch(() => {
+    if (!sessionView.get().agentId) {
+      const coldStart = resolveColdStartSplitPrimaryAgent(splitState, route)
+      if (coldStart) {
+        if (coldStart.focusLeafId && splitState.focusedLeafId !== coldStart.focusLeafId) {
+          chatSplitStore.getState().focusLeaf(coldStart.focusLeafId)
+        }
+        if (route.kind !== 'session') {
+          setActiveChatTarget({ kind: 'session', id: coldStart.rootAgent })
+        }
+        const targetRoute =
+          route.kind === 'session'
+            ? { ...route, agentId: coldStart.rootAgent }
+            : ({ kind: 'session', agentId: coldStart.rootAgent, view: 'chat' } as const)
+        void sessionView.applyRoute(targetRoute).catch(() => {
           if (lastAppliedRouteKeyRef.current === routeKey) {
             lastAppliedRouteKeyRef.current = ''
+          }
+          if (route.kind !== 'session') {
+            void sessionView.applyRoute(route).catch(() => undefined)
           }
         })
         return
@@ -479,22 +491,29 @@ function Shell(props: SlotProps) {
   const focusedSplitAgentId = useStore(chatSplitStore, (s) =>
     isSplitTree(s.splitTree) ? getFocusedSplitAgentId(s) : null,
   )
+  const routeAgentInSecondaryLeaf = useStore(chatSplitStore, (s) => {
+    if (!routeAgentId || !isSplitTree(s.splitTree)) return false
+    const leaf = findLeafByAgent(s.splitTree, routeAgentId)
+    return Boolean(leaf && leaf.id !== ROOT_LEAF_ID)
+  })
   const splitStagePrimaryAgentId =
     agentId ??
     (chatIsSplit &&
-    chatFocusedLeafId !== ROOT_LEAF_ID &&
-    focusedSplitAgentId &&
-    focusedSplitAgentId === routeAgentId &&
-    rootSplitAgentId
+    rootSplitAgentId &&
+    (!routeAgentId ||
+      routeAgentInSecondaryLeaf ||
+      (chatFocusedLeafId !== ROOT_LEAF_ID && focusedSplitAgentId && focusedSplitAgentId === routeAgentId))
       ? rootSplitAgentId
       : routeAgentId)
   const effectiveGlobalAgentId = chatIsSplit && focusedSplitAgentId ? focusedSplitAgentId : (routeAgentId ?? agentId)
   const handleChatSplitRight = useCallback(() => {
-    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'row', agentId)
-  }, [agentId])
+    const candidates = sessionView.get().sessions.map((item) => item.id)
+    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'row', candidates)
+  }, [sessionView])
   const handleChatSplitDown = useCallback(() => {
-    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'column', agentId)
-  }, [agentId])
+    const candidates = sessionView.get().sessions.map((item) => item.id)
+    chatSplitStore.getState().splitLeafDuplicate(ROOT_LEAF_ID, 'column', candidates)
+  }, [sessionView])
   const handleChatCollapseSplits = useCallback(() => {
     const nextTree = chatSplitStore.getState().collapseAll()
     const keepId = getFocusedSplitAgentId({ splitTree: nextTree, focusedLeafId: ROOT_LEAF_ID })
@@ -511,6 +530,9 @@ function Shell(props: SlotProps) {
   const handleOpenSplitAgentInMain = useCallback(
     (targetAgentId: string) => {
       if (!targetAgentId) return
+      if (isSplitTree(chatSplitStore.getState().splitTree)) {
+        chatSplitStore.getState().syncPrimaryAgent(targetAgentId)
+      }
       applyChatCollapsed(false)
       if (isWorkbenchAppPath(location.pathname)) {
         setActiveChatTarget({ kind: 'session', id: targetAgentId })
