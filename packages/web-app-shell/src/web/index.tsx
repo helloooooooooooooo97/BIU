@@ -556,7 +556,7 @@ function Shell(props: SlotProps) {
   const isPrimaryDragging = useStore(chatSplitStore, (s) => s.draggingLeafId === ROOT_LEAF_ID)
   const primaryHeaderDragProps = useChatLeafHeaderDragProps({
     leafId: ROOT_LEAF_ID,
-    agentId,
+    agentId: splitStagePrimaryAgentId,
     store: chatSplitStore,
     enabled: chatIsSplit && !renamingTitle,
   })
@@ -576,6 +576,7 @@ function Shell(props: SlotProps) {
             title={t('shell.expandLeftSidebar')}
             aria-label={t('shell.expandLeftSidebar')}
             data-testid="header-sidebar-expand"
+            data-no-drag=""
             onClick={expandSidebar}
           >
             <ChevronDoubleRightIcon {...chromeIcon} />
@@ -590,6 +591,7 @@ function Shell(props: SlotProps) {
             <button
               type="button"
               data-testid="agent-breadcrumb-parent"
+              data-leaf-drag-allowed=""
               className="inline-flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13.5px] font-medium text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
               title={t('shell.backTo', { title: currentAgentTitle })}
               onClick={closeAgentSubView}
@@ -650,6 +652,7 @@ function Shell(props: SlotProps) {
             title={t('workbench.tabMenu.closePane')}
             aria-label={t('workbench.tabMenu.closePane')}
             data-testid={`chat-split-close-${ROOT_LEAF_ID}`}
+            data-no-drag=""
             onClick={handleClosePrimarySplitLeaf}
           >
             <XMarkIcon {...chromeIcon} />
@@ -661,6 +664,7 @@ function Shell(props: SlotProps) {
             title={t('shell.collapseChat')}
             aria-label={t('shell.collapseChat')}
             data-testid="chat-pane-collapse"
+            data-no-drag=""
             onClick={() => applyChatCollapsed(true)}
           >
             <XMarkIcon {...chromeIcon} />
@@ -673,6 +677,7 @@ function Shell(props: SlotProps) {
             aria-label={inspectorOpen ? t('shell.collapseWorkbench') : t('shell.openWorkbench')}
             aria-pressed={inspectorOpen}
             data-testid="inspector-toggle"
+            data-no-drag=""
             onClick={toggleInspector}
           >
             {inspectorOpen ? (

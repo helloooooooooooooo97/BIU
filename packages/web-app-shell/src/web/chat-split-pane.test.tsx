@@ -15,8 +15,10 @@ import {
   extractDragAgentId,
   getFocusedSplitAgentId,
   hasAgentDragPayload,
+  hasLeafDragPayload,
   readStoredChatSplitState,
   setAgentDragPayload,
+  setLeafDragPayload,
 } from './chat-split-store.ts'
 import {
   ChatSplitStage,
@@ -123,6 +125,94 @@ describe('chat-split-store', () => {
     expect(dt.getData('text/plain')).toBe(`${CHAT_AGENT_DRAG_PREFIX}ag-42`)
     expect(hasAgentDragPayload(store, { dataTransfer: dt })).toBe(true)
     expect(extractDragAgentId(store, { dataTransfer: dt })).toBe('ag-42')
+
+    // Dragging a leaf with real-browser empty getData() during dragover is still recognized
+    const dtLeaf = makeDataTransfer()
+    setLeafDragPayload(dtLeaf, 'leaf-2', 'ag-2')
+    const restrictedDt = {
+      effectAllowed: dtLeaf.effectAllowed,
+      dropEffect: '',
+      types: dtLeaf.types,
+      getData: () => '',
+      setData: () => {},
+    } as unknown as DataTransfer
+    expect(hasLeafDragPayload(store, { dataTransfer: restrictedDt })).toBe(true)
+    expect(hasAgentDragPayload(store, { dataTransfer: restrictedDt })).toBe(true)
+    store.getState().setDraggingLeaf('leaf-2', 'ag-2')
+    expect(hasLeafDragPayload(store, { dataTransfer: { types: [], getData: () => '' } as unknown as DataTransfer })).toBe(true)
+  })
+
+  it('reorders 2-pane and 3-pane layouts accurately for both root and secondary leaves and persists order', () => {
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-a')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-b')
+    const leafBId = listLeaves(store.getState().splitTree)[1]!.id
+
+    // 2 panes [A, B]: dragging B to A's left -> [B, A]
+    expect(store.getState().moveLeaf(leafBId, ROOT_LEAF_ID, 'left')?.kind).toBe('moved')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a'])
+    expect(listLeaves(readStoredChatSplitState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a'])
+
+    // [B, A]: dragging ROOT(A) to B's left -> [A, B] (relocates ROOT cleanly without swapping agents)
+    const moveRootLeft = store.getState().moveLeaf(ROOT_LEAF_ID, leafBId, 'left')
+    expect(moveRootLeft?.kind).toBe('moved')
+    expect(moveRootLeft?.rootAgentChanged).toBeUndefined()
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-a')
+
+    // [A, B]: dragging ROOT(A) to B's left again stays [A, B] (no inverted swap!)
+    expect(store.getState().moveLeaf(ROOT_LEAF_ID, leafBId, 'left')?.rootAgentChanged).toBeUndefined()
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+
+    // [A, B]: dragging ROOT(A) to B's right -> [B, A] and persists
+    const moveRootRight = store.getState().moveLeaf(ROOT_LEAF_ID, leafBId, 'right')
+    expect(moveRootRight?.kind).toBe('moved')
+    expect(moveRootRight?.rootAgentChanged).toBeUndefined()
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a'])
+    expect(findLeaf(store.getState().splitTree, ROOT_LEAF_ID)?.activeTab).toBe('ag-a')
+    expect(listLeaves(readStoredChatSplitState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a'])
+
+    // [B, A]: dragging ROOT(A) to B's center swaps agents and reports rootAgentChanged
+    const swapFromRoot = store.getState().moveLeaf(ROOT_LEAF_ID, leafBId, 'center')
+    expect(swapFromRoot?.kind).toBe('moved')
+    expect(swapFromRoot?.rootAgentChanged).toBe('ag-b')
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-a', 'ag-b'])
+
+    // 3 panes: row(B, row(C, ROOT[A])) -> dragging ROOT(A) to C's left yields [B, A, C], preserving B on the far left!
+    const store3 = createChatSplitStore()
+    store3.getState().syncPrimaryAgent('ag-a')
+    store3.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'left', 'ag-b')
+    const bId = listLeaves(store3.getState().splitTree).find((l) => l.activeTab === 'ag-b')!.id
+    store3.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'left', 'ag-c')
+    const cId = listLeaves(store3.getState().splitTree).find((l) => l.activeTab === 'ag-c')!.id
+    expect(listLeaves(store3.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-c', 'ag-a'])
+
+    const move3 = store3.getState().moveLeaf(ROOT_LEAF_ID, cId, 'left')
+    expect(move3?.kind).toBe('moved')
+    expect(move3?.rootAgentChanged).toBeUndefined()
+    expect(listLeaves(store3.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a', 'ag-c'])
+    expect(listLeaves(readStoredChatSplitState().splitTree).map((l) => l.activeTab)).toEqual(['ag-b', 'ag-a', 'ag-c'])
+
+    // 3 panes: drag C to B's left -> [C, B, A]
+    expect(store3.getState().moveLeaf(cId, bId, 'left')?.kind).toBe('moved')
+    expect(listLeaves(store3.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-c', 'ag-b', 'ag-a'])
+    expect(listLeaves(readStoredChatSplitState().splitTree).map((l) => l.activeTab)).toEqual(['ag-c', 'ag-b', 'ag-a'])
+
+    // 3 panes nested geometry: row(B, column(ROOT[A], C)) -> dragging ROOT[A] to C's right keeps B on left
+    const nested = createChatSplitStore()
+    nested.getState().syncPrimaryAgent('ag-a')
+    nested.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'left', 'ag-b')
+    nested.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'bottom', 'ag-c')
+    const cNestedId = listLeaves(nested.getState().splitTree).find((l) => l.activeTab === 'ag-c')!.id
+    expect(nested.getState().moveLeaf(ROOT_LEAF_ID, cNestedId, 'right')?.kind).toBe('moved')
+    const nestedTree = nested.getState().splitTree
+    expect(nestedTree.kind).toBe('split')
+    if (nestedTree.kind === 'split') {
+      expect(nestedTree.direction).toBe('row')
+      expect(nestedTree.first.kind === 'leaf' && nestedTree.first.activeTab).toBe('ag-b')
+      expect(nestedTree.second.kind === 'split' && nestedTree.second.direction).toBe('row')
+      expect(listLeaves(nestedTree.second).map((l) => l.activeTab)).toEqual(['ag-c', 'ag-a'])
+    }
   })
 
   it('persists nested splits, ratios, duplicate agents, focus, and restores across hard reload', () => {
@@ -407,9 +497,13 @@ describe('ChatSplitStage', () => {
     expect(dt.getData(CHAT_LEAF_DRAG_MIME)).toBe(secondLeafId)
     expect(header.classList.contains('is-dragging')).toBe(true)
 
-    // Hover and drop on the center of root leaf swaps their agents
+    // Hover and drop on the center of root leaf swaps their agents, with move dropEffect matching effectAllowed='move'
     fireDragEvent(rootLeaf, 'dragover', { clientX: 200, clientY: 300, dataTransfer: dt })
+    expect(dt.dropEffect).toBe('move')
     expect(screen.getByTestId('inspector-split-drop-center')).toBeTruthy()
+    // Dragging over the source leaf itself does not overwrite dropTarget with itself
+    fireDragEvent(secondLeaf, 'dragover', { clientX: 200, clientY: 300, dataTransfer: dt })
+    expect(store.getState().dropTarget?.leafId).toBe(ROOT_LEAF_ID)
     fireDragEvent(rootLeaf, 'drop', { clientX: 200, clientY: 300, dataTransfer: dt })
 
     expect(onOpenInMain).toHaveBeenCalledWith('ag-2')
@@ -430,6 +524,156 @@ describe('ChatSplitStage', () => {
     fireEvent.dragEnd(header)
     expect(store.getState().draggingLeafId).toBeNull()
     expect(header.classList.contains('is-dragging')).toBe(false)
+  })
+
+  it('allows dragging from breadcrumb title buttons to reorder panes while keeping click menus working', () => {
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
+      agentId: 'ag-1',
+      sessions: [
+        { id: 'ag-1', title: 'Primary Agent', eventCount: 1, updatedAt: 10, project: { name: 'sxkh', path: '/sxkh', boundAt: 1 } },
+        { id: 'ag-2', title: '安全负责人1', eventCount: 1, updatedAt: 20, project: { name: 'sxkh', path: '/sxkh', boundAt: 1 } },
+      ],
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place('chat-split-pane', function FakeEmbedChat(props: SlotProps) {
+      const rec = props.record as { id?: string } | undefined
+      return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
+    }, { key: 'fake' })
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+    const secondLeafId = listLeaves(store.getState().splitTree)[1]!.id
+    const onOpenInMain = vi.fn()
+    const onFocusAgent = vi.fn()
+
+    function PrimaryHeaderWithDrag() {
+      const dragProps = useChatLeafHeaderDragProps({
+        leafId: ROOT_LEAF_ID,
+        agentId: 'ag-1',
+        store,
+        enabled: true,
+      })
+      return (
+        <header
+          className="chat-view-header chat-split-leaf-header"
+          data-testid={`chat-split-drag-${ROOT_LEAF_ID}`}
+          {...dragProps}
+        >
+          <button type="button" className="chat-crumb-btn" data-testid="primary-crumb-btn">
+            <span>Primary Agent</span>
+          </button>
+        </header>
+      )
+    }
+
+    render(
+      <ChatSplitStage
+        store={store}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={onOpenInMain}
+        onFocusAgent={onFocusAgent}
+      >
+        <PrimaryHeaderWithDrag />
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    const rootLeaf = screen.getByTestId(`chat-split-leaf-${ROOT_LEAF_ID}`)
+    const secondLeaf = screen.getByTestId(`chat-split-leaf-${secondLeafId}`)
+    Object.defineProperty(rootLeaf, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 400, height: 600, right: 400, bottom: 600 }),
+    })
+    Object.defineProperty(secondLeaf, 'getBoundingClientRect', {
+      value: () => ({ left: 400, top: 0, width: 400, height: 600, right: 800, bottom: 600 }),
+    })
+
+    // Drag secondary pane from its breadcrumb agent title text (the exact repro from annotation l6ruequeqyla)
+    const secondHeader = within(secondLeaf).getByTestId(`chat-split-drag-${secondLeafId}`)
+    const agentCrumbBtn = within(secondHeader).getByTestId('chat-crumb-agent')
+    const agentTitleText = agentCrumbBtn.querySelector('.chat-view-project-name')!
+    const dt = makeDataTransfer()
+    fireEvent.pointerDown(agentTitleText)
+    const dragStartFromTitle = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragStartFromTitle, 'dataTransfer', { value: dt })
+    fireEvent(secondHeader, dragStartFromTitle)
+
+    expect(dragStartFromTitle.defaultPrevented).toBe(false)
+    expect(store.getState().draggingLeafId).toBe(secondLeafId)
+    expect(dt.effectAllowed).toBe('move')
+    expect(dt.getData(CHAT_LEAF_DRAG_MIME)).toBe(secondLeafId)
+
+    // Drop on the left edge of root leaf (with empty getData during dragover like real browsers)
+    const restrictedDt = {
+      effectAllowed: dt.effectAllowed,
+      dropEffect: '',
+      types: dt.types,
+      getData: () => '',
+      setData: () => {},
+    } as unknown as DataTransfer
+    fireDragEvent(rootLeaf, 'dragover', { clientX: 20, clientY: 300, dataTransfer: restrictedDt })
+    expect(restrictedDt.dropEffect).toBe('move')
+    expect(screen.getByTestId('inspector-split-drop-left')).toBeTruthy()
+    fireDragEvent(rootLeaf, 'drop', { clientX: 20, clientY: 300, dataTransfer: dt })
+
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    expect(listLeaves(readStoredChatSplitState().splitTree).map((l) => l.activeTab)).toEqual(['ag-2', 'ag-1'])
+    // Both leaf DOM nodes stay mounted with stable IDs across directional reorder
+    expect(screen.getByTestId(`chat-split-leaf-${ROOT_LEAF_ID}`)).toBe(rootLeaf)
+    expect(screen.getByTestId(`chat-split-leaf-${secondLeafId}`)).toBe(secondLeaf)
+
+    // Drag primary pane from its breadcrumb button onto the left edge of secondary leaf -> [ag-1, ag-2]
+    const primaryHeader = within(rootLeaf).getByTestId(`chat-split-drag-${ROOT_LEAF_ID}`)
+    const primaryCrumbSpan = within(primaryHeader).getByTestId('primary-crumb-btn').querySelector('span')!
+    const dtRoot = makeDataTransfer()
+    fireEvent.pointerDown(primaryCrumbSpan)
+    const dragStartRoot = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragStartRoot, 'dataTransfer', { value: dtRoot })
+    fireEvent(primaryHeader, dragStartRoot)
+
+    expect(dragStartRoot.defaultPrevented).toBe(false)
+    expect(store.getState().draggingLeafId).toBe(ROOT_LEAF_ID)
+    fireDragEvent(secondLeaf, 'dragover', { clientX: 420, clientY: 300, dataTransfer: dtRoot })
+    expect(dtRoot.dropEffect).toBe('move')
+    expect(screen.getByTestId('inspector-split-drop-left')).toBeTruthy()
+    fireDragEvent(secondLeaf, 'drop', { clientX: 420, clientY: 300, dataTransfer: dtRoot })
+
+    expect(listLeaves(store.getState().splitTree).map((l) => l.activeTab)).toEqual(['ag-1', 'ag-2'])
+    expect(onOpenInMain).not.toHaveBeenCalled()
+
+    // Center swap on root calls onOpenInMain and does not race by calling onFocusAgent during drop
+    const dtSwap = makeDataTransfer()
+    fireEvent.pointerDown(agentTitleText)
+    const dragStartSwap = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragStartSwap, 'dataTransfer', { value: dtSwap })
+    fireEvent(secondHeader, dragStartSwap)
+    fireDragEvent(rootLeaf, 'dragover', { clientX: 200, clientY: 300, dataTransfer: dtSwap })
+    onOpenInMain.mockClear()
+    onFocusAgent.mockClear()
+    fireDragEvent(rootLeaf, 'drop', { clientX: 200, clientY: 300, dataTransfer: dtSwap })
+    expect(onOpenInMain).toHaveBeenCalledWith('ag-2')
+    expect(onFocusAgent).not.toHaveBeenCalled()
+
+    // Clicking the breadcrumb button still opens its popover menu normally, and menu carries data-no-drag
+    fireEvent.click(agentCrumbBtn)
+    const crumbMenu = screen.getByTestId('chat-crumb-menu')
+    expect(crumbMenu).toBeTruthy()
+    expect(crumbMenu.hasAttribute('data-no-drag')).toBe(true)
+    expect(isHeaderInteractiveTarget(crumbMenu.querySelector('button') ?? crumbMenu)).toBe(true)
   })
 
   it('does not intercept clicks or start drag from interactive header controls', () => {
@@ -490,6 +734,16 @@ describe('ChatSplitStage', () => {
     expect(store.getState().draggingLeafId).toBeNull()
     expect(dt.getData(CHAT_LEAF_DRAG_MIME)).toBe('')
 
+    // Blocked pointer state is consumed by that dragstart and does NOT stick across subsequent drags
+    const dtAfter = makeDataTransfer()
+    const nextHeaderDrag = new Event('dragstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(nextHeaderDrag, 'dataTransfer', { value: dtAfter })
+    fireEvent(header, nextHeaderDrag)
+    expect(nextHeaderDrag.defaultPrevented).toBe(false)
+    expect(store.getState().draggingLeafId).toBe(secondLeafId)
+    fireEvent.dragEnd(header)
+    expect(store.getState().draggingLeafId).toBeNull()
+
     // Synthetic dragstart directly on button/svg target is also blocked
     fireEvent.pointerUp(moreBtn)
     const closeIcon = closeBtn.querySelector('svg') ?? closeBtn
@@ -518,6 +772,9 @@ describe('ChatSplitStage', () => {
       '<div contenteditable="" data-ce-empty>edit</div>',
       '<div contenteditable="false" data-ce-false>ro</div>',
       '<div class="chat-header-drag-space" data-blank></div>',
+      '<button type="button" class="chat-crumb-btn" data-crumb-btn><span data-crumb-label>Agent</span></button>',
+      '<button type="button" data-leaf-drag-allowed="" data-allowed-btn><span>Parent</span></button>',
+      '<div data-no-drag=""><button type="button" class="chat-crumb-btn" data-blocked-crumb>NoDrag</button></div>',
     ].join('')
     expect(isHeaderInteractiveTarget(host.querySelector('button'))).toBe(true)
     expect(isHeaderInteractiveTarget(host.querySelector('[data-icon]'))).toBe(true)
@@ -530,6 +787,10 @@ describe('ChatSplitStage', () => {
     expect(isHeaderInteractiveTarget(host.querySelector('[data-ce-empty]'))).toBe(true)
     expect(isHeaderInteractiveTarget(host.querySelector('[data-ce-false]'))).toBe(false)
     expect(isHeaderInteractiveTarget(host.querySelector('[data-blank]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-crumb-btn]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-crumb-label]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-allowed-btn]'))).toBe(false)
+    expect(isHeaderInteractiveTarget(host.querySelector('[data-blocked-crumb]'))).toBe(true)
     expect(isHeaderInteractiveTarget(host)).toBe(false)
 
     const store = createChatSplitStore()

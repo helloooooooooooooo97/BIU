@@ -648,6 +648,7 @@
 
 .chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] {
   cursor: grab;
+  user-select: none;
 }
 
 .chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true']:active,
@@ -656,7 +657,25 @@
 }
 
 .chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] :is(
-  button:not(:disabled),
+  button.chat-crumb-btn:not(:disabled),
+  button[data-leaf-drag-allowed]:not(:disabled)
+) {
+  cursor: grab;
+}
+
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] :is(
+  button.chat-crumb-btn:not(:disabled),
+  button[data-leaf-drag-allowed]:not(:disabled)
+):active,
+.chat-split-stage .chat-view-header.chat-split-leaf-header.is-dragging :is(
+  button.chat-crumb-btn,
+  button[data-leaf-drag-allowed]
+) {
+  cursor: grabbing;
+}
+
+.chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] :is(
+  button:not(:disabled):not(.chat-crumb-btn):not([data-leaf-drag-allowed]),
   a,
   [role='button'],
   [role='link']
@@ -670,6 +689,7 @@
   [contenteditable]:not([contenteditable='false'])
 ) {
   cursor: text;
+  user-select: text;
 }
 
 .chat-split-stage .chat-view-header.chat-split-leaf-header[draggable='true'] select {

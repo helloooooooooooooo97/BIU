@@ -343,6 +343,7 @@ function ChatCrumbPopover({
         className="chat-crumb-menu"
         role="menu"
         data-testid="chat-crumb-menu"
+        data-no-drag=""
         style={{
           left: pos.left,
           top: pos.top,
@@ -803,6 +804,7 @@ export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
             title={t('shell.more')}
             aria-label={t('shell.more')}
             data-testid="chat-header-more"
+            data-no-drag=""
           >
             <EllipsisHorizontalIcon {...chromeIcon} />
           </button>
