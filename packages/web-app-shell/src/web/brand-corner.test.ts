@@ -16,6 +16,7 @@ import { bindSessionView, type SessionViewService, type SessionViewState } from 
 import { isAgentPagePath, isChatPagePath } from './chat-overlay.ts'
 import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './shell-route-utils.ts'
 import { ChatSessionTitle } from './chat-session-title.tsx'
+import { DockSessionMascot, ShellDockPins } from './shell-dock-pins.tsx'
 import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
 
 afterEach(() => {
@@ -237,4 +238,36 @@ test('shell columns stay three tracks without animating on window resize and col
   assert.match(css, /\.app-side-bar\s*\{[^}]*min-width:\s*0/s)
   assert.doesNotMatch(css, /\.app-side-bar\s*\{[^}]*min-width:\s*var\(--biu-sidebar-min\)/s)
   assert.match(css, /\.app-side-bar\.is-closed,\s*\.session-inspector\.is-closed\s*\{[^}]*min-width:\s*0/s)
+})
+
+test('workbench no longer mounts bottom-right brand-corner-mascot via ShellDockPins or DockSessionMascot', () => {
+  const state = {
+    agentId: 's-corner',
+    sessions: [{ id: 's-corner', title: 'Corner Agent' }],
+    agentStates: {},
+  } as unknown as SessionViewState
+  const sessionView = {
+    subscribe: () => () => undefined,
+    get: () => state,
+  } as unknown as SessionViewService
+  const useSessionView = bindSessionView(sessionView)
+
+  render(createElement(ShellDockPins, { useSessionView, inline: true }))
+  assert.equal(screen.queryByTestId('brand-corner-mascot'), null)
+  assert.equal(screen.queryByTestId('brand-corner-mascot-toggle'), null)
+  cleanup()
+
+  render(createElement(ShellDockPins, { useSessionView }))
+  assert.equal(screen.queryByTestId('brand-corner-mascot'), null)
+  assert.equal(screen.queryByTestId('brand-corner-mascot-toggle'), null)
+  cleanup()
+
+  render(createElement(DockSessionMascot, { useSessionView }))
+  assert.equal(screen.queryByTestId('brand-corner-mascot'), null)
+  assert.equal(screen.queryByTestId('brand-corner-mascot-toggle'), null)
+  cleanup()
+
+  const shellSource = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
+  assert.doesNotMatch(shellSource, /<ShellDockPins\b/)
+  assert.match(shellSource, /data-agent-id=\{effectiveGlobalAgentId \|\| undefined\}/)
 })

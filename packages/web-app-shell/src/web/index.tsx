@@ -57,7 +57,6 @@ import {
   ShellChannelStagePane,
   ShellChannelsHeader,
   ShellDanceStage,
-  ShellDockPins,
   ShellLeftSidebarPane,
   ShellSearchPortal,
   ShellSessionConfigModal,
@@ -726,11 +725,6 @@ function Shell(props: SlotProps) {
     [props.renderSlot, routeChannelId, sidebarIconRail, slots],
   )
 
-  const inspectorCornerDock = useMemo(
-    () => (inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline onExpandChat={expandChatPane} /> : null),
-    [expandChatPane, inspectorVisible, useSessionView],
-  )
-
   return (
     <div
       ref={shellRef}
@@ -740,6 +734,7 @@ function Shell(props: SlotProps) {
           : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${inspectorFullOverlay ? ' is-inspector-overlay-full' : ''}`
       }${leftHidden ? ' is-left-hidden' : ''}`}
       data-testid="app-shell"
+      data-agent-id={effectiveGlobalAgentId || undefined}
     >
       {leftPane ? (
         <ShellLeftSidebarPane
@@ -768,7 +763,6 @@ function Shell(props: SlotProps) {
       ) : null}
 
       <ShellDanceStage useSessionView={useSessionView} />
-      {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} onExpandChat={expandChatPane} /> : null}
 
       <main
         className="app-stage"
@@ -845,7 +839,6 @@ function Shell(props: SlotProps) {
           locationPathname={location.pathname}
           locationSearch={location.search}
           onNavigate={navigate}
-          cornerDock={inspectorCornerDock}
         />
       </Suspense>
 

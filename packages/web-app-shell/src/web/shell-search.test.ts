@@ -15,6 +15,7 @@ import {
   pluginRecordEnabled,
   visibleRowActions,
 } from './shell-search.tsx'
+import { postSearchHitAction } from './shell-search/data-sources.ts'
 import { useShellSearchState } from './use-shell-workspace-sync.ts'
 import { registerShellDataBridge } from './data-bridge.ts'
 import { consumeComposerFocusPending, isComposerFocusPending } from './chat-overlay.ts'
@@ -360,6 +361,25 @@ test('search hit actions delegate to registered collection chrome.Actions and em
       assert.deepEqual(ranCalls, [{ path: '/pages/p-act', action: 'deliver' }])
       assert.equal(fsdbChanges, 1)
     })
+
+    // Verify deliver action picks up active agentId from app-shell without brand-corner-mascot
+    ranCalls.length = 0
+    const shellStub = document.createElement('div')
+    shellStub.setAttribute('data-testid', 'app-shell')
+    shellStub.setAttribute('data-agent-id', 'agent-from-shell')
+    document.body.appendChild(shellStub)
+    try {
+      const ok = await postSearchHitAction(
+        { kind: 'page', id: 'p-act', title: 'Actionable Page', updatedAt: 100 },
+        { id: 'deliver', label: '派工', placement: ['row'] },
+      )
+      assert.equal(ok, true)
+      assert.deepEqual(ranCalls, [
+        { path: '/pages/p-act', action: 'deliver', args: { agentId: 'agent-from-shell', wait: false } },
+      ])
+    } finally {
+      shellStub.remove()
+    }
   } finally {
     unregister()
     window.removeEventListener('fsdb:change', onChange)

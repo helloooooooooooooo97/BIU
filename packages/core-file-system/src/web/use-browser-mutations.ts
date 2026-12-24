@@ -239,9 +239,19 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         flashNotice?.(res?.notice || fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
         return
       }
-      const cornerEl =
-        typeof document === 'undefined' ? null : document.querySelector('[data-testid="brand-corner-mascot"]')
-      const cornerAgentId = String(cornerEl?.getAttribute('data-agent-id') ?? '').trim()
+      const shellEl =
+        typeof document === 'undefined' ? null : document.querySelector('[data-testid="app-shell"]')
+      let activeAgentId = String(shellEl?.getAttribute('data-agent-id') ?? '').trim()
+      if (!activeAgentId && typeof window !== 'undefined') {
+        const match = window.location.pathname.match(/^\/agents\/([^/?#]+)/)
+        if (match?.[1]) {
+          try {
+            activeAgentId = decodeURIComponent(match[1]).trim()
+          } catch {
+            activeAgentId = match[1].trim()
+          }
+        }
+      }
       const actionRes = await readJson<{
         result?: { agentId?: string }
         agentId?: string
@@ -251,7 +261,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         body: JSON.stringify({
           path: actionPath,
           action: action.id,
-          ...(action.id === 'deliver' && cornerAgentId ? { args: { agentId: cornerAgentId, wait: false } } : {}),
+          ...(action.id === 'deliver' && activeAgentId ? { args: { agentId: activeAgentId, wait: false } } : {}),
         }),
       })
       if (action.id === 'start') {
