@@ -556,6 +556,8 @@ test('CSS cascade layers keep embedded scroll, sticky overrides, and grid stage 
   const styleUtilities = extractLayer(styleCss, 'utilities')
   const overlayComponents = extractLayer(overlayCss, 'components')
   const overlayUtilities = extractLayer(overlayCss, 'utilities')
+  const workbenchComponents = extractLayer(workbenchCss, 'components')
+  const workbenchUtilities = extractLayer(workbenchCss, 'utilities')
 
   // .sticky -> position: static overrides must live in @layer utilities so Tailwind @layer utilities .sticky cannot override them
   assert.doesNotMatch(styleComponents, /\.chat-pane \.chat-stage \.sticky\s*\{/)
@@ -580,13 +582,160 @@ test('CSS cascade layers keep embedded scroll, sticky overrides, and grid stage 
   )
   assert.match(styleComponents, /\.chat-pane-embed-composer\s*\{[^}]*overflow-anchor:\s*none;/s)
 
-  // Secondary split leaf & embedded chat pane must not add extra bottom padding below .chat-pane-embed-composer
-  // so short and long conversations share the exact same 21px (calc(1rem + 5px)) bottom baseline as primary .chat-composer-dock
+  // Secondary split leaf separates non-scrolling .chat-split-body / .chat-pane-embed from scrolling .chat-stage
+  // and pins .chat-pane-embed-composer via position: absolute at the exact same 21px (calc(1rem + 5px)) bottom baseline as primary .chat-composer-dock
   assert.match(styleComponents, /\.chat-pane-embed\s*\{[^}]*padding:\s*0 10px 0;/s)
   assert.match(styleComponents, /\.chat-pane-embed-composer\s*\{[^}]*padding:\s*0 0 calc\(1rem \+ 5px\);/s)
-  assert.match(workbenchCss, /\.chat-split-body\s*\{[^}]*scroll-padding-bottom:\s*0;/s)
-  assert.match(workbenchCss, /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*padding-bottom:\s*0;/s)
-  assert.match(workbenchCss, /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*box-sizing:\s*border-box;/s)
+  assert.match(workbenchComponents, /\.chat-split-body\s*\{[^}]*position:\s*relative;[^}]*overflow:\s*hidden;/s)
+  assert.doesNotMatch(workbenchComponents, /\.chat-split-body\s*\{[^}]*overflow-y:\s*auto;/s)
+  assert.match(workbenchComponents, /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*flex:\s*1 1 0%;[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;[^}]*padding-bottom:\s*0;[^}]*box-sizing:\s*border-box;/s)
+  assert.match(workbenchComponents, /\.chat-split-body\s+\.chat-overlay-thread\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/s)
+  assert.match(workbenchComponents, /\.chat-split-body\s+\.chat-pane-embed-composer\s*\{[^}]*position:\s*absolute;[^}]*left:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*padding:\s*0 10px calc\(1rem \+ 5px\);/s)
+  assert.match(workbenchUtilities, /\.chat-split-body\s+\.chat-stage\s*\{[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scroll-padding-bottom:\s*0;[^}]*padding-bottom:\s*18rem;/s)
+})
+
+test('SessionRecordChat inside .chat-split-body binds scroll, auto-scroll, prefetch, and scroll-to-bottom to .chat-stage with composer detached outside scroll layer', async () => {
+  const resizeTargets: Element[] = []
+  const resizeCallbacks: Array<() => void> = []
+  class FakeResizeObserver {
+    private cb: () => void
+    constructor(cb: () => void) {
+      this.cb = cb
+      resizeCallbacks.push(cb)
+    }
+    observe(target: Element) {
+      resizeTargets.push(target)
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+
+  const recentEvents = Array.from({ length: 8 }, (_, idx) => {
+    const turn = idx + 1
+    const base = turn * 3
+    return [
+      { type: 'user/message' as const, text: `分栏问题-${turn}`, kind: 'wake' as const, seq: base, ts: 1000 + base },
+      { type: 'assistant/message' as const, text: `分栏回复-${turn}`, seq: base + 1, ts: 1001 + base },
+      { type: 'turn/end' as const, turn, reason: 'complete' as const, seq: base + 2, ts: 1002 + base },
+    ]
+  }).flat()
+
+  const fetchedUrls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      fetchedUrls.push(`${url.pathname}${url.search}`)
+      if (url.pathname === '/api/chat/config') {
+        return new Response(JSON.stringify({ provider: 'deepseek', model: 'deepseek-v4-flash', toolCatalog: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/agent-split' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ id: 'agent-split', busy: false, hasMore: true, events: recentEvents }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }),
+  )
+
+  const { service } = makeFakeSessionView('agent-sidebar')
+  const view = render(
+    <MemoryRouter>
+      <div className="chat-split-body" data-testid="split-body">
+        <SessionRecordChat
+          record={{ id: 'agent-split', title: '副分栏代理' }}
+          field="events"
+          spec={{ type: 'file', label: '会话' }}
+          value={null}
+          sessionView={service}
+        />
+      </div>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByText('分栏回复-8'))
+    assert.ok(view.getByTestId('session-record-composer'))
+  })
+
+  const splitBody = view.getByTestId('split-body')
+  const stage = view.container.querySelector('.chat-stage') as HTMLElement | null
+  const composer = view.getByTestId('session-record-composer')
+  const scrollBtn = view.getByTestId('chat-scroll-to-bottom')
+  assert.ok(stage)
+  // Composer must live outside .chat-stage (sibling of .chat-overlay-thread under .chat-pane-embed)
+  assert.equal(stage.contains(composer), false)
+  assert.equal(composer.parentElement, view.getByTestId('session-record-chat'))
+  assert.equal(composer.previousElementSibling?.classList.contains('chat-overlay-thread'), true)
+
+  // ResizeObserver must observe .chat-stage (and inner children once mounted)
+  assert.ok(resizeTargets.includes(stage))
+
+  let splitBodyScrollTop = 0
+  Object.defineProperty(splitBody, 'scrollTop', {
+    get: () => splitBodyScrollTop,
+    set: (v: number) => {
+      splitBodyScrollTop = v
+    },
+    configurable: true,
+  })
+
+  let stageScrollHeight = 1600
+  let stageScrollTop = 0
+  const scrollToSpy = vi.fn(({ top }: { top: number }) => {
+    stageScrollTop = top
+  })
+  Object.defineProperty(stage, 'scrollHeight', { get: () => stageScrollHeight, configurable: true })
+  Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true })
+  Object.defineProperty(stage, 'scrollTop', {
+    get: () => stageScrollTop,
+    set: (v: number) => {
+      stageScrollTop = v
+    },
+    configurable: true,
+  })
+  Object.defineProperty(stage, 'scrollTo', { value: scrollToSpy, configurable: true })
+
+  // Trigger resize auto-scroll: .chat-stage scrolls to bottom, .chat-split-body remains untouched at 0
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(stage.scrollTop, 1600)
+  assert.equal(splitBody.scrollTop, 0)
+
+  // Scrolling up far from top shows scroll-to-bottom button WITHOUT prematurely loading older turns
+  fireEvent.wheel(stage, { deltaY: -80 })
+  stageScrollTop = 500
+  fireEvent.scroll(stage)
+  assert.ok(scrollBtn.classList.contains('is-visible'))
+  assert.equal(view.queryByText('分栏回复-1'), null)
+
+  // Scrolling back near top (scrollTop <= 240) triggers lazy reveal of older turns
+  stageScrollTop = 100
+  fireEvent.scroll(stage)
+  await waitFor(() => {
+    assert.ok(view.getByText('分栏回复-1'))
+  })
+
+  // Clicking scroll-to-bottom button scrolls .chat-stage back to bottom
+  fireEvent.click(scrollBtn)
+  assert.equal(scrollToSpy.mock.calls.length, 1)
+  assert.equal(scrollToSpy.mock.calls[0]?.[0]?.top, 1600)
+  assert.equal(splitBody.scrollTop, 0)
+  assert.equal(scrollBtn.classList.contains('is-visible'), false)
+
+  // Growing content while pinned keeps .chat-stage stuck at bottom
+  stageScrollHeight = 2000
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(stage.scrollTop, 2000)
+  assert.equal(splitBody.scrollTop, 0)
 })
 
 test('typing or focusing inside SessionRecordChat embedded composer while scrolled up does not scroll messages down or re-pin to bottom', async () => {

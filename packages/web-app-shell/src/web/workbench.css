@@ -560,19 +560,39 @@
   flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scroll-padding-bottom: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  overscroll-behavior: contain;
 }
 
 .chat-split-body > .chat-pane-embed {
-  flex: 1 0 auto;
-  min-height: 100%;
+  position: relative;
+  flex: 1 1 0%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   padding-bottom: 0;
   box-sizing: border-box;
+}
+
+.chat-split-body .chat-overlay-thread {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-split-body .chat-pane-embed-composer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin-top: 0;
+  padding: 0 10px calc(1rem + 5px);
 }
 
 .chat-split-stage .chat-view-header-left {
@@ -1731,5 +1751,18 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
 .workbench-switcher-action-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+}
+
+@layer utilities {
+.chat-split-body .chat-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 0;
+  padding-bottom: 18rem;
 }
 }

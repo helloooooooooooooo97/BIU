@@ -147,7 +147,11 @@ function loadOlderSessionEvents(agentId: string, beforeSeq: number, signal?: Abo
 }
 
 function findEmbedScroller(el: HTMLElement | null): HTMLElement | null {
-  return el?.closest<HTMLElement>('.fsdb-right-body') ?? null
+  if (!el) return null
+  if (el.closest('.chat-split-body')) {
+    return el.querySelector<HTMLElement>('.chat-stage')
+  }
+  return el.closest<HTMLElement>('.fsdb-right-body') ?? null
 }
 
 const NOOP_INSPECT = () => undefined
@@ -837,7 +841,10 @@ export function SessionRecordChat({
       ) {
         const stageEl = stageRef.current
         if (stageEl) {
-          const nearTop = stageEl.getBoundingClientRect().top >= scroller.getBoundingClientRect().top - EMBED_PREFETCH_TOP_PX
+          const nearTop =
+            stageEl === scroller
+              ? scroller.scrollTop <= EMBED_PREFETCH_TOP_PX
+              : stageEl.getBoundingClientRect().top >= scroller.getBoundingClientRect().top - EMBED_PREFETCH_TOP_PX
           if (nearTop) void loadMoreOlderRef.current()
         }
       }
@@ -944,8 +951,34 @@ export function SessionRecordChat({
         setScrollerTop(scroller, scroller.scrollHeight)
       }
     }
+    const observed = new Set<Element>()
     const ro = new ResizeObserver(syncBottom)
+    const observeChildren = () => {
+      if (stageEl !== scroller) return
+      const next = new Set<Element>(Array.from(stageEl.children))
+      for (const el of observed) {
+        if (!next.has(el)) {
+          ro.unobserve(el)
+          observed.delete(el)
+        }
+      }
+      for (const el of next) {
+        if (!observed.has(el)) {
+          ro.observe(el)
+          observed.add(el)
+        }
+      }
+    }
     ro.observe(stageEl)
+    observeChildren()
+    const mo =
+      stageEl === scroller && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            observeChildren()
+            syncBottom()
+          })
+        : null
+    mo?.observe(stageEl, { childList: true })
     const onResizeEnd = () => {
       if (!deferredByResize) return
       deferredByResize = false
@@ -953,6 +986,7 @@ export function SessionRecordChat({
     }
     window.addEventListener('biu:split-resize-end', onResizeEnd)
     return () => {
+      mo?.disconnect()
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }

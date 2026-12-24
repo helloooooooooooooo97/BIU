@@ -239,7 +239,7 @@ const SecondaryLeafBody = memo(function SecondaryLeafBody({
     [agentId, session],
   )
   return (
-    <div className="chat-split-body fsdb-right-body" data-testid={`chat-split-body-${agentId}`}>
+    <div className="chat-split-body" data-testid={`chat-split-body-${agentId}`}>
       {entries.map((entry) => {
         const extra = entry.props ? entry.props() : {}
         const PaneComponent = entry.Component as unknown as ComponentType<Record<string, unknown>>

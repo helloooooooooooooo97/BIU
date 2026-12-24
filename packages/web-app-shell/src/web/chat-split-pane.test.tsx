@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Context } from 'cordis'
@@ -635,5 +637,92 @@ describe('ChatSplitStage', () => {
     expect(screen.getByTestId('fake-embed-ag-2')).toBeTruthy()
     expect(screen.queryByTestId('fake-embed-ag-deleted')).toBeNull()
     expect(reloadedStore.getState().focusedLeafId).toBe(leaf2Id)
+  })
+
+  it('decouples .chat-split-body scrolling from .chat-pane-embed-composer so composer stays fixed on overscroll bounce', () => {
+    const ctx = new Context()
+    const slots = new SlotsService(ctx)
+    const sessionView = new SessionViewService(ctx)
+    const useSessionView = bindSessionView(sessionView)
+    const replaceSession = (
+      sessionView as unknown as { replace: (patch: Record<string, unknown>) => void }
+    ).replace.bind(sessionView)
+    replaceSession({
+      agentId: 'ag-1',
+      sessions: [
+        { id: 'ag-1', title: 'Primary', eventCount: 1, updatedAt: 10 },
+        { id: 'ag-2', title: 'Secondary', eventCount: 1, updatedAt: 20 },
+      ],
+    })
+    slots.fill('root', () => null, {
+      key: 'root-shell',
+      children: { 'chat-split-pane': { kind: 'single' } },
+    })
+    slots.place(
+      'chat-split-pane',
+      function FakeEmbedChat(props: SlotProps) {
+        const rec = props.record as { id?: string } | undefined
+        return <div data-testid={`fake-embed-${rec?.id}`}>chat:{rec?.id}</div>
+      },
+      { key: 'fake' },
+    )
+
+    const store = createChatSplitStore()
+    store.getState().syncPrimaryAgent('ag-1')
+    store.getState().splitLeafWithAgent(ROOT_LEAF_ID, 'right', 'ag-2')
+
+    render(
+      <ChatSplitStage
+        store={store}
+        sessionSource={sessionView}
+        sessionView={sessionView}
+        useSessionView={useSessionView}
+        primaryAgentId="ag-1"
+        slots={slots}
+        onOpenInMain={vi.fn()}
+      >
+        <div data-testid="primary-chat-node">primary</div>
+      </ChatSplitStage>,
+    )
+
+    // Secondary leaf body must not carry fsdb-right-body (which injects overflow: auto from fsdb.css)
+    const splitBody = screen.getByTestId('chat-split-body-ag-2')
+    expect(splitBody.classList.contains('chat-split-body')).toBe(true)
+    expect(splitBody.classList.contains('fsdb-right-body')).toBe(false)
+
+    // Verify workbench.css layer rules separate scroll container (.chat-stage) from absolute composer
+    const workbenchCss = readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8')
+    const extractLayer = (css: string, layerName: string): string => {
+      const marker = `@layer ${layerName} {`
+      const start = css.indexOf(marker)
+      if (start < 0) return ''
+      let depth = 0
+      for (let i = start + marker.length - 1; i < css.length; i += 1) {
+        const ch = css[i]
+        if (ch === '{') depth += 1
+        else if (ch === '}') {
+          depth -= 1
+          if (depth === 0) return css.slice(start + marker.length, i)
+        }
+      }
+      return ''
+    }
+    const components = extractLayer(workbenchCss, 'components')
+    const utilities = extractLayer(workbenchCss, 'utilities')
+
+    expect(components).toMatch(/\.chat-split-body\s*\{[^}]*position:\s*relative;[^}]*overflow:\s*hidden;/s)
+    expect(components).not.toMatch(/\.chat-split-body\s*\{[^}]*overflow-y:\s*auto;/s)
+    expect(components).toMatch(
+      /\.chat-split-body\s*>\s*\.chat-pane-embed\s*\{[^}]*position:\s*relative;[^}]*flex:\s*1 1 0%;[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*padding-bottom:\s*0;[^}]*box-sizing:\s*border-box;/s,
+    )
+    expect(components).toMatch(
+      /\.chat-split-body\s+\.chat-overlay-thread\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/s,
+    )
+    expect(components).toMatch(
+      /\.chat-split-body\s+\.chat-pane-embed-composer\s*\{[^}]*position:\s*absolute;[^}]*left:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*padding:\s*0 10px calc\(1rem \+ 5px\);/s,
+    )
+    expect(utilities).toMatch(
+      /\.chat-split-body\s+\.chat-stage\s*\{[^}]*flex:\s*1 1 0%;[^}]*min-height:\s*0;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*padding-bottom:\s*18rem;/s,
+    )
   })
 })
