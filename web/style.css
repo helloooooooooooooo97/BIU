@@ -1269,7 +1269,7 @@ html.dark .traj-usage-ring.is-hist {
 
 .chat-pane-embed {
   min-height: min(72vh, 720px);
-  padding: 0 10px 10px;
+  padding: 0 10px 0;
   border: 0;
   border-radius: 14px;
   background: var(--biu-color-bg);

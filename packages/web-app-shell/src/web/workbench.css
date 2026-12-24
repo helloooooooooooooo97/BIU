@@ -562,6 +562,7 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-padding-bottom: 0;
   display: flex;
   flex-direction: column;
   overscroll-behavior: contain;
@@ -570,6 +571,8 @@
 .chat-split-body > .chat-pane-embed {
   flex: 1 0 auto;
   min-height: 100%;
+  padding-bottom: 0;
+  box-sizing: border-box;
 }
 
 .chat-split-stage .chat-view-header-left {
