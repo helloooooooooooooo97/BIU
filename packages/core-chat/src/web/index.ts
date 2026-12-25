@@ -47,7 +47,7 @@ const ChatComposer = lazySlot(async () => ({ default: (await import('./composer-
 const ChatConfigBanner = lazySlot(async () => ({ default: (await import('./config-banner.tsx')).ChatConfigBanner }))
 const ApprovalsRail = lazySlot(async () => ({ default: (await import('./approvals.tsx')).ApprovalsRail }))
 const SessionRecordChatSlot = lazySlot(async () => ({
-  default: (await import('./sessions-chrome.tsx')).SessionRecordChat,
+  default: (await import('./sessions-chrome.tsx')).SessionRecordChat as unknown as ComponentType<SlotProps>,
 }))
 
 function StageChatMessageOutline(props: SlotProps) {

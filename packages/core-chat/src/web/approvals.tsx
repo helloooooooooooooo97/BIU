@@ -744,7 +744,7 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
     const activeAcp = activeSession?.runtime === 'acp' ? activeSession.acp : undefined
     const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
     if (activeAcp && acpCliId) {
-      emitAppEvent('biu:open-terminal-tab', {
+      emitAppEvent('biu:open-chat-terminal', {
         cliId: acpCliId,
         mode: 'interactive',
         cwd,
@@ -753,7 +753,7 @@ export function ApprovalsRail(props: ApprovalsRailProps) {
       })
       return
     }
-    emitAppEvent('biu:open-terminal-tab', {
+    emitAppEvent('biu:open-chat-terminal', {
       cliId: 'biu',
       mode: 'interactive',
       cwd,

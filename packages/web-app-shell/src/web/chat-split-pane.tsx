@@ -236,10 +236,12 @@ const SecondaryLeafBody = memo(function SecondaryLeafBody({
   agentId,
   session,
   slots,
+  focused,
 }: {
   agentId: string
   session?: SessionListItem
   slots: SlotsService
+  focused: boolean
 }) {
   const entries = useSlotEntries(slots, 'chat-split-pane')
   const record = useMemo(
@@ -260,7 +262,7 @@ const SecondaryLeafBody = memo(function SecondaryLeafBody({
         const PaneComponent = entry.Component as unknown as ComponentType<Record<string, unknown>>
         return (
           <RenderBoundary key={`${entry.id}:${agentId}`} label={`chat-split/${agentId}`}>
-            <PaneComponent {...extra} record={record} value={null} readOnly={false} />
+            <PaneComponent {...extra} record={record} value={null} readOnly={false} focused={focused} />
           </RenderBoundary>
         )
       })}
@@ -421,7 +423,7 @@ const ChatSplitLeaf = memo(function ChatSplitLeaf({
             onCollapseAll={onCollapseAll}
             onOpenConfig={onOpenConfig}
           />
-          <SecondaryLeafBody agentId={leafAgentId} session={session} slots={slots} />
+          <SecondaryLeafBody agentId={leafAgentId} session={session} slots={slots} focused={isFocused} />
         </>
       )}
       <WorkbenchDropOverlay zone={dropZone} />

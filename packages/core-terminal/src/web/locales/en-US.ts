@@ -21,4 +21,11 @@ export const enUS = {
   'banner.restartNow': 'Restart',
   'banner.desktopOnly': 'Local interactive terminal is only available on Desktop.',
   'cli.installTitle': 'Install {label}',
+  'inline.modeBadge': 'Terminal',
+  'inline.backToChat': 'Back to chat',
+  'inline.releaseTerminal': 'Switch to Web',
+  'inline.releaseConfirmTitle': 'Stop terminal and switch to Web chat?',
+  'inline.releaseConfirmMessage': 'This will stop the {cli} terminal process and restore the Web composer.',
+  'inline.releaseConfirmMessageWorking': '{cli} is currently running. Stopping the terminal process will interrupt the active task and restore the Web composer.',
+  'inline.releaseConfirmAction': 'Stop & switch to Web',
 } as const

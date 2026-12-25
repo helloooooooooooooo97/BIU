@@ -8,8 +8,13 @@ import {
 } from '@biu/web-client/agent-status'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import {
+  closeChatInlineTerminal,
+  getChatInlineTerminal,
+  subscribeChatInlineTerminals,
+} from '@biu/web-client/chat-terminal-mode'
 import { runWithFinally } from '@biu/web-client/async-utils'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChatDockStack, ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
 import { TimelineGanttIcon } from '@biu/biu-ui/timeline-icon'
@@ -17,7 +22,7 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { MASCOT_COLOR_NAME, MASCOT_EYE_NAME, MASCOT_SHAPE_NAME } from '@biu/types/session'
 import type { CollectionChrome, FsCellProps, FsContentProps, FsDetailTabProps } from '@biu/type-file-system/ui'
 import type { DbRecord } from '@biu/type-file-system'
-import { SlotOutlet, useCordisService, type SlotKind, type SlotsService } from '@biu/web-slots'
+import { SlotEvent, SlotOutlet, useCordisService, type SlotEntry, type SlotKind, type SlotsService } from '@biu/web-slots'
 import { normalizeSessionProjectMeta, type SessionProjectMeta } from '@biu/web-slots/project-view'
 import {
   applySessionEvent,
@@ -363,6 +368,58 @@ function projectFromRecord(record: DbRecord): SessionProjectMeta | undefined {
   return projectFromRaw(record.project)
 }
 
+const EMPTY_SLOT_ENTRIES: readonly SlotEntry[] = []
+const NOOP_UNSUBSCRIBE = () => {}
+
+function useOptionalSlotEntries(slots: SlotsService | undefined, name: string): readonly SlotEntry[] {
+  const subscribe = useCallback(
+    (fn: () => void) => (slots ? slots.subscribe(name, SlotEvent.Entries, fn) : NOOP_UNSUBSCRIBE),
+    [slots, name],
+  )
+  const getVersion = useCallback(() => (slots ? slots.getVersion(name) : -1), [slots, name])
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion)
+  if (!slots || version < 0) return EMPTY_SLOT_ENTRIES
+  return typeof slots.snapshot === 'function' ? slots.snapshot(name) : slots.list(name)
+}
+
+function SessionInlineTerminalHost({
+  entries,
+  paneId,
+  agentId,
+  focused,
+  onBackToChat,
+}: {
+  entries: readonly SlotEntry[]
+  paneId: string
+  agentId: string
+  focused: boolean
+  onBackToChat: () => void
+}) {
+  if (entries.length === 0) return null
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      data-testid={`session-record-terminal-${agentId}`}
+    >
+      {entries.map((entry) => {
+        const extra = entry.props ? entry.props() : {}
+        const InlineTerminalComp = entry.Component as unknown as ComponentType<Record<string, unknown>>
+        return (
+          <InlineTerminalComp
+            key={`${entry.id}:${agentId}:${paneId}`}
+            {...extra}
+            paneId={paneId}
+            agentId={agentId}
+            active={true}
+            focused={focused}
+            onBackToChat={onBackToChat}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
 export function SessionRecordChat({
   record,
   value,
@@ -370,10 +427,12 @@ export function SessionRecordChat({
   sessionView,
   snapshot,
   slots,
+  focused = true,
 }: FsContentProps & {
   sessionView?: SessionViewService
   snapshot?: SessionSnapshotBus
   slots?: SlotsService
+  focused?: boolean
 }) {
   const t = useT(CHAT_I18N_NS)
   const agentId = String(record.id)
@@ -383,6 +442,16 @@ export function SessionRecordChat({
   const composerWrapRef = useRef<HTMLDivElement>(null)
   const cordisSlots = useCordisService<SlotsService>('slots')
   const resolvedSlots = slots ?? cordisSlots
+  const getInlineTerminalSnapshot = useCallback(() => getChatInlineTerminal(agentId), [agentId])
+  const inlineTerminal = useSyncExternalStore(
+    subscribeChatInlineTerminals,
+    getInlineTerminalSnapshot,
+    getInlineTerminalSnapshot,
+  )
+  const inlineTerminalEntries = useOptionalSlotEntries(resolvedSlots, 'chat-inline-terminal')
+  const handleBackToChat = useCallback(() => {
+    closeChatInlineTerminal(agentId)
+  }, [agentId])
   const renderSlot = useCallback(
     (name: string, options?: { kind?: SlotKind }) =>
       resolvedSlots ? <SlotOutlet slots={resolvedSlots} name={name} kind={options?.kind} /> : null,
@@ -1207,6 +1276,18 @@ export function SessionRecordChat({
     emitAppEvent('fsdb:change')
     navigate(`/agents/${id}`)
   }, [agentId, navigate])
+
+  if (inlineTerminal?.active && inlineTerminalEntries.length > 0) {
+    return (
+      <SessionInlineTerminalHost
+        entries={inlineTerminalEntries}
+        paneId={inlineTerminal.paneId}
+        agentId={inlineTerminal.agentId}
+        focused={focused}
+        onBackToChat={handleBackToChat}
+      />
+    )
+  }
 
   return (
     <ChatPane

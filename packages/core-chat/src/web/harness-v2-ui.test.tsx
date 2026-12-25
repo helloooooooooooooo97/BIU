@@ -276,11 +276,15 @@ test('running composer keeps clean Cursor UX: submits to queue by default, click
   assert.deepEqual(sent[0]?.extraTools, ['search'])
 })
 
-test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and emits biu:open-terminal-tab for native and ACP sessions', async () => {
+test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and emits biu:open-chat-terminal (not workbench tab) for native and ACP sessions', async () => {
   stubConfigFetch()
-  const events: Array<Record<string, unknown>> = []
-  const off = onAppEvent('biu:open-terminal-tab', (payload) => {
-    events.push((payload ?? {}) as Record<string, unknown>)
+  const chatTerminalEvents: Array<Record<string, unknown>> = []
+  const workbenchTerminalEvents: Array<Record<string, unknown>> = []
+  const offChat = onAppEvent('biu:open-chat-terminal', (payload) => {
+    chatTerminalEvents.push((payload ?? {}) as Record<string, unknown>)
+  })
+  const offWorkbench = onAppEvent('biu:open-terminal-tab', (payload) => {
+    workbenchTerminalEvents.push((payload ?? {}) as Record<string, unknown>)
   })
   try {
     // 1. Native BIU session -> `biu attach <agentId>` with session cwd
@@ -300,8 +304,9 @@ test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and em
     const btn = await screen.findByTestId('dock-open-terminal')
     assert.ok(btn.closest('.chat-dock-toolbar-start'), 'button sits in toolbar-start right after folder/pick icons')
     fireEvent.click(btn)
-    assert.equal(events.length, 1)
-    assert.deepEqual(events[0], {
+    assert.equal(workbenchTerminalEvents.length, 0)
+    assert.equal(chatTerminalEvents.length, 1)
+    assert.deepEqual(chatTerminalEvents[0], {
       cliId: 'biu',
       mode: 'interactive',
       cwd: '/tmp/demo-proj',
@@ -328,8 +333,9 @@ test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and em
     })
     renderRail(acp.view)
     fireEvent.click(await screen.findByTestId('dock-open-terminal'))
-    assert.equal(events.length, 2)
-    assert.deepEqual(events[1], {
+    assert.equal(workbenchTerminalEvents.length, 0)
+    assert.equal(chatTerminalEvents.length, 2)
+    assert.deepEqual(chatTerminalEvents[1], {
       cliId: 'claude-code',
       mode: 'interactive',
       cwd: '/tmp/demo-acp',
@@ -337,6 +343,7 @@ test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and em
       agentId: 'sess-acp-1',
     })
   } finally {
-    off()
+    offChat()
+    offWorkbench()
   }
 })
