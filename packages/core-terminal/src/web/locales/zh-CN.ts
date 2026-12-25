@@ -21,4 +21,11 @@ export const zhCN = {
   'banner.restartNow': '重新启动',
   'banner.desktopOnly': '本地交互式终端仅在桌面端可用。',
   'cli.installTitle': '安装 {label}',
+  'inline.modeBadge': '终端模式',
+  'inline.backToChat': '返回聊天',
+  'inline.releaseTerminal': '切回 Web',
+  'inline.releaseConfirmTitle': '停止终端并切回 Web 对话？',
+  'inline.releaseConfirmMessage': '将停止 {cli} 终端进程并恢复 Web 输入框。',
+  'inline.releaseConfirmMessageWorking': '{cli} 正在运行中，停止终端进程将中断当前任务并恢复 Web 输入框。',
+  'inline.releaseConfirmAction': '停止并切回 Web',
 } as const

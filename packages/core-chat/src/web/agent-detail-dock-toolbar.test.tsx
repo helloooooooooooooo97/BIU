@@ -114,8 +114,12 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
   it('renders dock toolbar above embedded composer with project, header-tools, terminal, template, and approval controls while hiding overlay-only controls', async () => {
     setChatOverlay(true)
     const terminalEvents: Array<Record<string, unknown>> = []
-    const offTerminal = onAppEvent('biu:open-terminal-tab', (detail) => {
+    const workbenchTerminalEvents: Array<Record<string, unknown>> = []
+    const offTerminal = onAppEvent('biu:open-chat-terminal', (detail) => {
       terminalEvents.push((detail ?? {}) as Record<string, unknown>)
+    })
+    const offWorkbenchTerminal = onAppEvent('biu:open-terminal-tab', (detail) => {
+      workbenchTerminalEvents.push((detail ?? {}) as Record<string, unknown>)
     })
 
     vi.stubGlobal(
@@ -185,14 +189,16 @@ describe('Agent detail dock toolbar & multi-instance isolation', () => {
       // Main-overlay-only toggle must NOT appear in detail page even when overlayOpen=true
       assert.equal(within(toolbar).queryByTestId('chat-overlay-thread-toggle'), null)
 
-      // Terminal button targets detail agent & its project cwd
+      // Terminal button targets detail agent & its project cwd inline (not workbench tab)
       fireEvent.click(termBtn)
+      assert.equal(workbenchTerminalEvents.length, 0)
       assert.equal(terminalEvents.length, 1)
       assert.equal(terminalEvents[0]?.agentId, 'agent-detail')
       assert.equal(terminalEvents[0]?.cwd, '/workspace/detail-repo')
       assert.equal(terminalEvents[0]?.title, '详情页子代理')
     } finally {
       offTerminal()
+      offWorkbenchTerminal()
     }
   })
 

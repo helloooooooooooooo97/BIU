@@ -345,3 +345,100 @@
   color: var(--biu-color-text-muted);
   font-size: 13px;
 }
+
+.biu-chat-inline-terminal {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  overflow: hidden;
+}
+
+.biu-chat-terminal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: var(--biu-stroke-width, 1px) solid var(--biu-color-border);
+  background: var(--biu-color-bg);
+  flex: none;
+  user-select: none;
+}
+
+.biu-chat-terminal-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.biu-chat-terminal-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.biu-chat-terminal-cli-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.biu-chat-terminal-cli-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--biu-color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.biu-chat-terminal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--biu-radius-md, 6px);
+  border: var(--biu-stroke-width, 1px) solid var(--biu-color-border);
+  background: var(--biu-color-surface, var(--biu-color-bg));
+  color: var(--biu-color-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.biu-chat-terminal-btn:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.biu-chat-terminal-btn.is-release {
+  color: var(--biu-color-text-muted);
+}
+
+.biu-chat-terminal-btn.is-release:hover {
+  color: var(--biu-color-text);
+}
+
+.biu-chat-inline-terminal-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}

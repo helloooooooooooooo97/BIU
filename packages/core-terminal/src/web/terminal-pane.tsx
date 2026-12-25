@@ -32,6 +32,7 @@ export interface TerminalWorkbenchPaneProps {
   paneId?: string
   active?: boolean
   focused?: boolean
+  onConnStateChange?: (state: TerminalConnectionState, exitCode?: number) => void
 }
 
 const MODIFIER_ONLY_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock'])
@@ -42,6 +43,7 @@ export function TerminalWorkbenchPane({
   paneId = 'terminal',
   active = true,
   focused,
+  onConnStateChange,
 }: TerminalWorkbenchPaneProps) {
   const t = useT('terminal')
   const isFocused = focused ?? active
@@ -155,10 +157,14 @@ export function TerminalWorkbenchPane({
     })
   }, [paneId, handleRename])
 
-  const handleStateChange = useCallback((next: TerminalConnectionState, code?: number) => {
-    setConnState(next)
-    setExitCode(code)
-  }, [])
+  const handleStateChange = useCallback(
+    (next: TerminalConnectionState, code?: number) => {
+      setConnState(next)
+      setExitCode(code)
+      onConnStateChange?.(next, code)
+    },
+    [onConnStateChange],
+  )
 
   const handleSessionMeta = useCallback(
     (session: TerminalSessionSummary) => {

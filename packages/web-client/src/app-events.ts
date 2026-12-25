@@ -203,6 +203,7 @@ export interface BiuEventMap {
   'biu:workbench-pane-closed': string | Record<string, unknown> | undefined
   'biu:workbench-rename-tab': WorkbenchRenameTabEventDetail | undefined
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
+  'biu:open-chat-terminal': OpenTerminalTabEventDetail | undefined
   'biu:focus-terminal-tab': { paneId: string }
   'biu:open-pipeline-tab': OpenPipelineTabEventDetail
   'biu:open-view-templates': OpenViewTemplatesEventDetail

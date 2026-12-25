@@ -11,6 +11,14 @@ import {
   switchAgentEngine,
 } from '@biu/web-client/agent-status'
 import {
+  findChatInlineTerminalByPaneId,
+  getChatInlineTerminal,
+  getChatInlineTerminalsSnapshot,
+  openChatInlineTerminalSession,
+  removeChatInlineTerminal,
+  setChatInlineTerminalActive,
+} from '@biu/web-client/chat-terminal-mode'
+import {
   TERMINAL_TAB_ID,
   buildAgentTerminalPaneId,
   buildAgentTerminalSessionId,
@@ -42,6 +50,7 @@ import {
 } from './terminal-store.ts'
 
 const LazyTerminalWorkbenchPane = lazy(() => import('./terminal-pane.tsx'))
+const LazyChatInlineTerminalPane = lazy(() => import('./chat-inline-terminal-pane.tsx'))
 
 function TerminalPaneEntry(props: SlotProps) {
   const paneId = typeof props.paneId === 'string' ? props.paneId : undefined
@@ -50,6 +59,26 @@ function TerminalPaneEntry(props: SlotProps) {
   return (
     <Suspense fallback={<div className="biu-terminal-loading">{tTerminal('status.connecting')}</div>}>
       <LazyTerminalWorkbenchPane paneId={paneId} active={active} focused={focused} />
+    </Suspense>
+  )
+}
+
+function ChatInlineTerminalEntry(props: SlotProps) {
+  const paneId = typeof props.paneId === 'string' ? props.paneId : ''
+  const agentId = typeof props.agentId === 'string' ? props.agentId : ''
+  const active = typeof props.active === 'boolean' ? props.active : true
+  const focused = typeof props.focused === 'boolean' ? props.focused : active
+  const onBackToChat = typeof props.onBackToChat === 'function' ? (props.onBackToChat as () => void) : undefined
+  if (!paneId || !agentId) return null
+  return (
+    <Suspense fallback={<div className="biu-terminal-loading">{tTerminal('status.connecting')}</div>}>
+      <LazyChatInlineTerminalPane
+        paneId={paneId}
+        agentId={agentId}
+        active={active}
+        focused={focused}
+        onBackToChat={onBackToChat}
+      />
     </Suspense>
   )
 }
@@ -235,6 +264,140 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
   })
 }
 
+function openPreparedInlineTerminalPane(
+  paneId: string,
+  agentId: string,
+  detail: ExtendedOpenTerminalTabDetail | undefined,
+  opts: {
+    cliId?: string
+    title?: string
+    cwd?: string
+    pendingCommand?: string
+    incrementLaunchSeq?: boolean
+  },
+): string {
+  const launcher = findTerminalCliLauncher(opts.cliId)
+  const agentSnap = getAgentStatus(agentId)
+  const mode = detail?.mode ?? (opts.cliId ? 'interactive' : 'shell')
+  const fallbackTitle =
+    agentSnap?.title?.trim() ||
+    opts.title?.trim() ||
+    detail?.title?.trim() ||
+    (launcher
+      ? mode === 'install'
+        ? tTerminal('cli.installTitle', { label: launcher.label })
+        : launcher.label
+      : tTerminal('title'))
+  const cwd = opts.cwd?.trim() || detail?.cwd?.trim() || undefined
+  const launchSeq = opts.incrementLaunchSeq ? ++terminalLaunchSeqCounter : undefined
+  const effectiveCliId = launcher?.id ?? opts.cliId
+
+  upsertTerminalPaneMeta(paneId, {
+    title: fallbackTitle,
+    titleLocked: true,
+    cliId: effectiveCliId,
+    cwd,
+    agentId,
+    ...(opts.pendingCommand !== undefined ? { pendingCommand: opts.pendingCommand } : {}),
+    ...(launchSeq !== undefined ? { launchSeq } : {}),
+  })
+  openChatInlineTerminalSession({
+    agentId,
+    paneId,
+    cliId: effectiveCliId,
+    cwd,
+    title: fallbackTitle,
+    active: true,
+  })
+  detail?.onOpened?.(paneId)
+  return paneId
+}
+
+export function openChatInlineTerminal(detail?: ExtendedOpenTerminalTabDetail): string {
+  const boundAgentId = detail?.agentId?.trim() || ''
+  if (!boundAgentId) {
+    return openTerminalWorkbenchTab(detail)
+  }
+
+  const mode = detail?.mode ?? (detail?.cliId ? 'interactive' : 'shell')
+  const launcher = findTerminalCliLauncher(detail?.cliId)
+  const reuseExisting = detail?.reuseExisting !== false
+  const provisionedSessionId = detail?.terminalSessionId?.trim() || undefined
+  const requestedCliId = normalizeTerminalCliId(launcher?.id ?? detail?.cliId)
+  const existingInline = getChatInlineTerminal(boundAgentId)
+
+  // Bound external CLI (`agy`, `claude-code`, `codex`, `gemini`, ...):
+  // Host `POST /api/agents/:id/engine` owns the atomic transition & PTY provisioning.
+  if (isExternalCliTakeover(boundAgentId, launcher?.id ?? detail?.cliId)) {
+    const existingBinding = getAgentTerminalBinding(boundAgentId)
+    const existingCliId = normalizeTerminalCliId(existingBinding?.cliId)
+
+    if (provisionedSessionId) {
+      const paneId = buildTerminalPaneId(provisionedSessionId)
+      const isSameAlreadyOpen =
+        reuseExisting &&
+        existingBinding?.terminalSessionId === provisionedSessionId &&
+        existingInline?.paneId === paneId &&
+        normalizeTerminalCliId(getTerminalPaneMeta(paneId)?.cliId) === requestedCliId
+      return openPreparedInlineTerminalPane(paneId, boundAgentId, detail, {
+        cliId: launcher?.id ?? detail?.cliId,
+        incrementLaunchSeq: !isSameAlreadyOpen,
+      })
+    }
+
+    if (reuseExisting && existingBinding && existingCliId && existingCliId === requestedCliId) {
+      const paneId = buildTerminalPaneId(existingBinding.terminalSessionId)
+      return openPreparedInlineTerminalPane(paneId, boundAgentId, detail, {
+        cliId: existingBinding.cliId,
+        incrementLaunchSeq: false,
+      })
+    }
+
+    const targetCli = launcher?.id ?? detail?.cliId?.trim() ?? ''
+    const expectedPaneId = buildAgentTerminalPaneId(boundAgentId)
+    void switchAgentEngine(boundAgentId, {
+      kind: 'terminal-cli',
+      cliId: targetCli,
+      ...(detail?.cwd?.trim() ? { cwd: detail.cwd.trim() } : {}),
+      ...(detail?.title?.trim() ? { title: detail.title.trim() } : {}),
+    })
+      .then((res) => {
+        const sid = res.terminalSessionId ?? res.agentState.engine.terminal?.terminalSessionId
+        const paneId = sid ? buildTerminalPaneId(sid) : expectedPaneId
+        openPreparedInlineTerminalPane(paneId, boundAgentId, detail, {
+          cliId: res.terminalSession?.cliId ?? targetCli,
+          title: res.terminalSession?.title,
+          cwd: res.terminalSession?.cwd,
+          incrementLaunchSeq: true,
+        })
+      })
+      .catch((error: unknown) => {
+        detail?.onError?.(error instanceof Error ? error.message : String(error))
+      })
+    return expectedPaneId
+  }
+
+  // Collaborative `biu attach` or local shell bound to this agent: open inline without touching right workbench.
+  const sessionId = provisionedSessionId || buildAgentTerminalSessionId(boundAgentId)
+  const paneId = provisionedSessionId ? buildTerminalPaneId(sessionId) : buildAgentTerminalPaneId(boundAgentId)
+  const isSameInline =
+    reuseExisting &&
+    existingInline?.paneId === paneId &&
+    normalizeTerminalCliId(existingInline.cliId ?? getTerminalPaneMeta(paneId)?.cliId) === requestedCliId
+  if (isSameInline) {
+    return openPreparedInlineTerminalPane(paneId, boundAgentId, detail, {
+      cliId: launcher?.id ?? detail?.cliId,
+      incrementLaunchSeq: false,
+    })
+  }
+  const command = resolveTerminalLaunchCommand(detail?.cliId, mode, detail?.initialCommand)
+  return openPreparedInlineTerminalPane(paneId, boundAgentId, detail, {
+    cliId: launcher?.id ?? detail?.cliId,
+    pendingCommand: command,
+    incrementLaunchSeq: true,
+  })
+}
+
 function focusTerminalTab(paneId: string, detail?: ExtendedOpenTerminalTabDetail): void {
   const split = normalizeTerminalSplit(detail?.split)
   const payload: Record<string, unknown> = { tabId: paneId }
@@ -273,8 +436,13 @@ export function apply(ctx: Context) {
         requiresSession: false,
       }),
     })
+    const inlineHandle = ctx.slots.place('chat-inline-terminal', ChatInlineTerminalEntry, {
+      key: 'chat-inline-terminal',
+      order: 10,
+    })
     slotDispose = () => {
       void disposeSlot(handle)
+      void disposeSlot(inlineHandle)
     }
     return true
   }
@@ -302,6 +470,20 @@ export function apply(ctx: Context) {
         removeTerminalPaneMeta(paneId)
         clearTerminalCaption(paneId)
         emitAppEvent('biu:workbench-pane-closed', paneId)
+      }
+    }
+    for (const entry of [...getChatInlineTerminalsSnapshot().values()]) {
+      const meta = getTerminalPaneMeta(entry.paneId)
+      const effectiveCliId = entry.cliId ?? meta?.cliId
+      if (!isExternalCliTakeover(entry.agentId, effectiveCliId)) continue
+      const snap = getAgentStatus(entry.agentId)
+      if (!snap) continue
+      const binding = getAgentTerminalBinding(entry.agentId)
+      const sessionId = meta?.sessionId ?? extractTerminalSessionId(entry.paneId)
+      if (!binding || binding.terminalSessionId !== sessionId) {
+        removeChatInlineTerminal(entry.agentId)
+        clearTerminalPaneRuntimeState(entry.paneId)
+        removeTerminalPaneMeta(entry.paneId)
       }
     }
     syncCaptions()
@@ -350,6 +532,24 @@ export function apply(ctx: Context) {
     })
   })
 
+  const offOpenChatInline = onAppEvent('biu:open-chat-terminal', (rawDetail) => {
+    const detail = rawDetail as ExtendedOpenTerminalTabDetail | undefined
+    const cached = getTerminalSupportSnapshot()
+    if (cached?.supported) {
+      registerTerminalSlot()
+      openChatInlineTerminal(detail)
+      return
+    }
+    void probeTerminalSupport().then((status) => {
+      if (!status.supported) {
+        detail?.onError?.('Terminal is not supported in this environment')
+        return
+      }
+      registerTerminalSlot()
+      openChatInlineTerminal(detail)
+    })
+  })
+
   const offClosed = onAppEvent('biu:inspector-pane-closed', (rawId) => {
     const paneId = typeof rawId === 'string' ? rawId : ''
     if (!paneId || !isTerminalPaneId(paneId)) return
@@ -377,6 +577,12 @@ export function apply(ctx: Context) {
   const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) => {
     const paneId = detail?.paneId
     if (!paneId || !isTerminalPaneId(paneId)) return
+    const inlineEntry = findChatInlineTerminalByPaneId(paneId)
+    if (inlineEntry && !openedTerminalPaneIds.has(paneId)) {
+      registerTerminalSlot()
+      setChatInlineTerminalActive(inlineEntry.agentId, true)
+      return
+    }
     openedTerminalPaneIds.add(paneId)
     syncTerminalPaneCaption(paneId, tTerminal('title'))
     focusTerminalTab(paneId)
@@ -408,6 +614,7 @@ export function apply(ctx: Context) {
       offTerminalPanes()
       offOpened()
       offOpen()
+      offOpenChatInline()
       offClosed()
       offFocus()
       offSessionExit()

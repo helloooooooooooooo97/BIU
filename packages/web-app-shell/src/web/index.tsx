@@ -4,10 +4,15 @@ import {
   isAgentStateActive,
   subscribeAgentStatuses,
 } from '@biu/web-client/agent-status'
+import {
+  closeChatInlineTerminal,
+  getChatInlineTerminal,
+  subscribeChatInlineTerminals,
+} from '@biu/web-client/chat-terminal-mode'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { useT } from '@biu/public-i18n/react'
 import './locales/index.ts'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   getChatOverlay,
@@ -143,16 +148,35 @@ const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
 /** 主区承载 Agent 对话、轨迹与用量（原地切换）；悬浮形态可挂到任意页面最顶层。 */
 const AgentMainPanels = memo(function AgentMainPanels({
   renderSlot,
+  slots,
+  agentId,
+  focused = true,
   header,
   showCenter,
   agentView = 'chat',
 }: {
   renderSlot: SlotProps['renderSlot']
+  slots: SlotsService
+  agentId?: string | null
+  focused?: boolean
   header: ReactNode
   showCenter: boolean
   agentView?: AgentMainView
 }) {
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
+  const getInlineTerminalSnapshot = useCallback(() => getChatInlineTerminal(agentId), [agentId])
+  const inlineTerminal = useSyncExternalStore(
+    subscribeChatInlineTerminals,
+    getInlineTerminalSnapshot,
+    getInlineTerminalSnapshot,
+  )
+  const inlineTerminalEntries = useSlotEntries(slots, 'chat-inline-terminal')
+  const showInlineTerminal = Boolean(
+    agentView === 'chat' && inlineTerminal?.active && inlineTerminalEntries.length > 0,
+  )
+  const handleBackToChat = useCallback(() => {
+    if (inlineTerminal?.agentId) closeChatInlineTerminal(inlineTerminal.agentId)
+  }, [inlineTerminal?.agentId])
   const [overlayMounted, setOverlayMounted] = useState(false)
   const [heldCenter, setHeldCenter] = useState(showCenter)
   if (showCenter && !heldCenter) setHeldCenter(true)
@@ -203,6 +227,24 @@ const AgentMainPanels = memo(function AgentMainPanels({
         {agentView === 'trajectory' ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="agent-stage-trajectory">
             {renderSlot('trajectory')}
+          </div>
+        ) : showInlineTerminal && inlineTerminal ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="agent-stage-terminal">
+            {inlineTerminalEntries.map((entry) => {
+              const extra = entry.props ? entry.props() : {}
+              const InlineTerminalComp = entry.Component as unknown as ComponentType<Record<string, unknown>>
+              return (
+                <InlineTerminalComp
+                  key={`${entry.id}:${inlineTerminal.agentId}:${inlineTerminal.paneId}`}
+                  {...extra}
+                  paneId={inlineTerminal.paneId}
+                  agentId={inlineTerminal.agentId}
+                  active={showCenter}
+                  focused={showCenter && focused}
+                  onBackToChat={handleBackToChat}
+                />
+              )
+            })}
           </div>
         ) : (
           <div className="absolute inset-0 z-1 flex min-h-0 overflow-hidden">
@@ -601,6 +643,7 @@ function Shell(props: SlotProps) {
   )
 
   const isPrimaryDragging = useStore(chatSplitStore, (s) => s.draggingLeafId === ROOT_LEAF_ID)
+  const primaryLeafFocused = useStore(chatSplitStore, (s) => s.focusedLeafId === ROOT_LEAF_ID)
   const primaryHeaderDragProps = useChatLeafHeaderDragProps({
     leafId: ROOT_LEAF_ID,
     agentId: splitStagePrimaryAgentId,
@@ -891,6 +934,9 @@ function Shell(props: SlotProps) {
               {chatHeader}
               <AgentMainPanels
                 renderSlot={props.renderSlot}
+                slots={slots}
+                agentId={agentId}
+                focused={primaryLeafFocused}
                 header={overlayHeader}
                 showCenter={activeModule === 'agent'}
                 agentView={activeAgentView}
@@ -1027,6 +1073,7 @@ export function apply(ctx: Context) {
         stage: { kind: 'list' },
         'stage-aside': { kind: 'single' },
         'chat-split-pane': { kind: 'single' },
+        'chat-inline-terminal': { kind: 'single' },
         trajectory: { kind: 'list' },
         usage: { kind: 'list' },
         project: { kind: 'single' },
