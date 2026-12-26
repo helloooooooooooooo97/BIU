@@ -2,50 +2,6 @@ import { ROLE_RANK, type ResourceRole } from '../authorization.ts'
 import type { StoreCore } from '../store-core.ts'
 import type { GrantableChannelSummary } from './types.ts'
 
-export async function channelBatchParticipantsAsync(
-  core: StoreCore,
-  workspaceId: string,
-  channelId: string,
-): Promise<{ accountIds: string[]; agentIds: string[] }> {
-  if (!workspaceId || !channelId) return { accountIds: [], agentIds: [] }
-  try {
-    const wsSql = core.workspaceSql(workspaceId)
-    const channel = await wsSql.queryOne<{ id: string; access_mode?: string }>(
-      `SELECT id, access_mode FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`,
-      [channelId, workspaceId],
-    )
-    if (!channel) return { accountIds: [], agentIds: [] }
-    const rows = await wsSql.query<{ member_type: string; member_id: string }>(
-      `SELECT member_type, member_id FROM channel_members WHERE channel_id = ?`,
-      [channelId],
-    )
-    const accountIds = new Set<string>()
-    const agentIds = new Set<string>()
-    for (const row of rows) {
-      const cleanId = String(row.member_id ?? '').trim()
-      if (!cleanId) continue
-      if (row.member_type === 'agent') agentIds.add(cleanId)
-      else if (row.member_type === 'account' && (await core.isMemberAsync(cleanId, workspaceId))) {
-        accountIds.add(cleanId)
-      }
-    }
-    if (channel.access_mode === 'workspace') {
-      const internal = await core.sql.query<{ account_id: string }>(
-        `SELECT account_id FROM workspace_members
-         WHERE workspace_id = ? AND COALESCE(member_kind, 'member') = 'member'`,
-        [workspaceId],
-      )
-      for (const row of internal) {
-        const cleanId = String(row.account_id ?? '').trim()
-        if (cleanId) accountIds.add(cleanId)
-      }
-    }
-    return { accountIds: [...accountIds], agentIds: [...agentIds] }
-  } catch {
-    return { accountIds: [], agentIds: [] }
-  }
-}
-
 export async function listGrantableChannelsAsync(
   core: StoreCore,
   actorId: string,

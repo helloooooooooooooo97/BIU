@@ -165,7 +165,7 @@ function McpActivationAction({ action, record, busy, renderDefault }: FsActionPr
           summary={String(record?.activationScope ?? '')}
           builtin={false}
           disabled={busy}
-          variant="shield"
+          variant="caret"
           tone={actionTone(action.id, action.tone)}
           align="start"
         />

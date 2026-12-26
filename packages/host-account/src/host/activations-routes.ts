@@ -49,9 +49,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       throw new CollabError('不在这个空间', 403)
     }
     const workspaceId = requestedWs || 'default'
-    const canManageWorkspace =
-      !rbac || (await account.store.canManageWorkspaceActivationAsync(effectiveAccount, workspaceId))
-    return { accountId: effectiveAccount, workspaceId, rbac, canManageWorkspace }
+    return { accountId: effectiveAccount, workspaceId, rbac }
   }
 
   const canReadAsync = async (
@@ -134,15 +132,25 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     await activations().setRuleAsync(input)
   }
 
-  const listAgents = async (): Promise<Array<{ id: string; title: string }>> => {
+  const listOwnAgents = async (actor: {
+    accountId: string
+    rbac: boolean
+  }): Promise<Array<{ id: string; title: string }>> => {
     const db = getDatabasePort(ctx)
     if (!db?.list) return []
     try {
       const res = await db.list('/agents', { limit: 200 })
-      return (res.items ?? []).map((item) => ({
+      const all = (res.items ?? []).map((item) => ({
         id: String(item.id ?? ''),
         title: String(item.title ?? item.name ?? item.id ?? ''),
       })).filter((a) => a.id)
+      if (!actor.rbac || actor.accountId === 'local') return all
+      const own: Array<{ id: string; title: string }> = []
+      for (const agent of all) {
+        const owner = (await account.store.tenantForRecordAsync('/agents', agent.id))?.accountId?.trim() || ''
+        if (!owner || owner === actor.accountId) own.push(agent)
+      }
+      return own
     } catch {
       return []
     }
@@ -192,11 +200,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
       const effective = resolveViewerActivation(kind, bundle, legacyEnabled)
       const isPrivate = await isRecordPrivateAsync(actor.workspaceId, actor.rbac, kind, id)
-      const agents = kind === 'plugin' ? [] : await listAgents()
+      const agents = kind === 'plugin' ? [] : await listOwnAgents(actor)
       route.send(200, {
         kind,
         id,
-        canManageWorkspace: actor.canManageWorkspace && !isPrivate,
         isPrivate,
         effective,
         agents,
@@ -231,16 +238,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const agentOwner =
         (await account.store.tenantForRecordAsync('/agents', agentId))?.accountId?.trim() || actor.accountId
       const isOwner = !actor.rbac || actor.accountId === 'local' || actor.accountId === agentOwner
-      const canEditAgentOverride =
-        !actor.rbac ||
-        isOwner ||
-        (
-          await account.store.authorization.authorizeAsync(
-            { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-            'resource:update',
-            { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
-          )
-        ).allowed
+      const canEditAgentOverride = isOwner
 
       const mcpSvc = getMcpPort(ctx)
       const [mcpBundles, skillBundles] = await Promise.all([
@@ -327,7 +325,6 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         agentId,
         isOwner,
         canEdit: canEditAgentOverride,
-        canManageWorkspace: actor.canManageWorkspace,
         mcps,
         skills,
       })
@@ -411,20 +408,9 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         }
         const agentOwner =
           (await account.store.tenantForRecordAsync('/agents', agentId))?.accountId?.trim() || actor.accountId
-        if (actor.rbac) {
-          const editable =
-            actor.accountId === agentOwner ||
-            (
-              await account.store.authorization.authorizeAsync(
-                { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-                'resource:update',
-                { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
-              )
-            ).allowed
-          if (!editable) {
-            route.send(403, { error: '无权修改该代理的能力配置', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
-            return
-          }
+        if (actor.rbac && actor.accountId !== 'local' && actor.accountId !== agentOwner) {
+          route.send(403, { error: '只能修改自己代理的能力配置', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
+          return
         }
         const targetOwner = agentOwner || actor.accountId
         const on =
@@ -468,157 +454,6 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         kind === 'plugin' ? await account.store.hasPluginLoadAsync(actor.accountId, actor.workspaceId, resourceId) : false,
       )
       route.send(200, { ok: true, effective })
-    } catch (error) {
-      fail(route, error)
-    }
-  })
-
-  // 4. 非动态一次性批量启停：按群聊、成员视图或 Agent 视图直接批量写入每个成员 / Agent 的独立开关
-  ctx.http.route('POST', '/api/activations/batch', async (route) => {
-    try {
-      const actor = await resolveActorAsync(route)
-      const body = (await route.json().catch(() => ({}))) as {
-        resourceKind?: unknown
-        resourceId?: unknown
-        enabled?: unknown
-        channelIds?: unknown
-        accountIds?: unknown
-        agentIds?: unknown
-      }
-      const kind = parseKind(body.resourceKind)
-      const resourceId = String(body.resourceId ?? '').trim()
-      if (!kind || !resourceId) {
-        route.send(400, { error: '参数无效：需要 resourceKind 与 resourceId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
-        return
-      }
-      if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId))) {
-        route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
-        return
-      }
-      const enabled = body.enabled !== false
-      const toIdList = (raw: unknown): string[] =>
-        Array.isArray(raw)
-          ? [...new Set(raw.map((v) => String(v ?? '').trim()).filter(Boolean))]
-          : []
-      const channelIds = toIdList(body.channelIds)
-      const targetAccounts = new Set<string>(toIdList(body.accountIds))
-      const targetAgents = new Set<string>(kind === 'plugin' ? [] : toIdList(body.agentIds))
-
-      for (const channelId of channelIds) {
-        const participants = await account.store.channelBatchParticipantsAsync(actor.workspaceId, channelId)
-        for (const accId of participants.accountIds) {
-          if (actor.canManageWorkspace || accId === actor.accountId) {
-            targetAccounts.add(accId)
-          }
-        }
-        if (kind !== 'plugin') {
-          for (const agId of participants.agentIds) {
-            targetAgents.add(agId)
-          }
-        }
-      }
-
-      if (targetAccounts.size === 0 && targetAgents.size === 0) {
-        route.send(400, { error: '请至少选择一个群聊、成员视图或代理视图', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
-        return
-      }
-
-      let updatedAccounts = 0
-      let updatedAgents = 0
-      let skipped = 0
-
-      for (const targetAccountId of targetAccounts) {
-        const canTouchAccount = actor.canManageWorkspace || targetAccountId === actor.accountId
-        if (!canTouchAccount || !(await canReadAsync(targetAccountId, actor.workspaceId, actor.rbac, kind, resourceId))) {
-          skipped += 1
-          continue
-        }
-        if (kind === 'plugin') {
-          await account.store.setPluginLoadAsync(targetAccountId, actor.workspaceId, resourceId, enabled)
-          await setRuleAsync({
-            workspaceId: actor.workspaceId,
-            resourceKind: 'plugin',
-            resourceId,
-            scopeKind: 'account',
-            accountId: targetAccountId,
-            enabled,
-            targetMode: 'all',
-            updatedBy: actor.accountId,
-          })
-        } else {
-          await setRuleAsync({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'account',
-            accountId: targetAccountId,
-            enabled,
-            targetMode: 'all',
-            updatedBy: actor.accountId,
-          })
-        }
-        updatedAccounts += 1
-      }
-
-      if (kind !== 'plugin') {
-        for (const targetAgentId of targetAgents) {
-          const agentOwner =
-            (await account.store.tenantForRecordAsync('/agents', targetAgentId))?.accountId?.trim() || actor.accountId
-          if (actor.rbac) {
-            const editable =
-              actor.canManageWorkspace ||
-              actor.accountId === agentOwner ||
-              (
-                await account.store.authorization.authorizeAsync(
-                  { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-                  'resource:update',
-                  { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: targetAgentId },
-                )
-              ).allowed
-            if (!editable) {
-              skipped += 1
-              continue
-            }
-          }
-          await setRuleAsync({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'agent',
-            accountId: agentOwner || actor.accountId,
-            agentId: targetAgentId,
-            enabled,
-            targetMode: 'all',
-            updatedBy: actor.accountId,
-          })
-          updatedAgents += 1
-        }
-      }
-
-      if (updatedAccounts === 0 && updatedAgents === 0) {
-        route.send(403, {
-          error: '没有可批量修改的成员或代理（请确认权限及记录可见范围）',
-          code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED,
-        })
-        return
-      }
-
-      if (kind === 'plugin') {
-        const pluginStore = getPluginStorePort(ctx)
-        await pluginStore?.syncActivationMount?.(resourceId)
-      } else if (kind === 'mcp') {
-        const mcpSvc = getMcpPort(ctx)
-        await mcpSvc?.syncActivationConnection?.(resourceId)
-      }
-      broadcastCollection(collectionForKind(kind))
-
-      route.send(200, {
-        ok: true,
-        enabled,
-        updatedAccounts,
-        updatedAgents,
-        skipped,
-      })
     } catch (error) {
       fail(route, error)
     }

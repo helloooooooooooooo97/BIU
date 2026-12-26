@@ -212,17 +212,6 @@ export async function workspaceOwnerIdAsync(core: StoreCore, workspaceId: string
   return ownerId?.trim() || null
 }
 
-export async function canManageWorkspaceActivationAsync(
-  core: StoreCore,
-  accountId: string,
-  workspaceId: string,
-): Promise<boolean> {
-  if (!accountId || !workspaceId) return false
-  if (await core.isSuperAdminAsync(accountId)) return true
-  const role = await core.memberRoleAsync(accountId, workspaceId)
-  return role === 'owner' || role === 'admin'
-}
-
 /** 远程工作区在本机留一份成员关系，方便文件权限查询。 */
 export async function upsertPulledWorkspaceAsync(
   core: StoreCore,

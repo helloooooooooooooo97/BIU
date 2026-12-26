@@ -594,10 +594,6 @@ export class CollabStore implements AccountStorePort {
     return this.workspaces.listWorkspacesAsync(accountId)
   }
 
-  canManageWorkspaceActivationAsync(accountId: string, workspaceId: string): Promise<boolean> {
-    return this.workspaces.canManageWorkspaceActivationAsync(accountId, workspaceId)
-  }
-
   // ---------------------------------------------------------------------------
   // Plugins: takedowns, user installs, public releases & loads
   // ---------------------------------------------------------------------------
@@ -846,10 +842,6 @@ export class CollabStore implements AccountStorePort {
     now = Date.now(),
   ) {
     return this.recordAccessStore.grantMemberViewAsync(actorId, collection, recordId, viewId, role, now)
-  }
-
-  channelBatchParticipantsAsync(workspaceId: string, channelId: string) {
-    return this.recordAccessStore.channelBatchParticipantsAsync(workspaceId, channelId)
   }
 
   listGrantableChannelsAsync(actorId: string, workspaceId: string) {

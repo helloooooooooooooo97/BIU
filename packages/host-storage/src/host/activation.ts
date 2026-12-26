@@ -1,9 +1,9 @@
 /**
  * 统一的资源启用模型（/plugins、/mcp、/skills 共用，无动态继承）：
  *
+ * - 分享负责可见性/权限，启用仅管「我自己」和「我自己的 Agent」。
  * - account：每个账号对资源独立的个人开/关与（针对 mcp / skill 的）生效代理范围（all / selected / manual）
  * - agent：单个 Agent 的独立开/关（直接生效，不存在继承与覆盖链）
- * - 批量启停（群聊 / 成员视图 / Agent 视图）通过一次性写入对应 account / agent 独立开关完成。
  */
 
 import type {

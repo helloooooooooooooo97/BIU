@@ -15,7 +15,7 @@ function asRecord(
     description: skill.description,
     builtin,
     enabled: skill.enabled,
-    activationScope: skill.activationScope ?? (skill.enabled ? '仅自己 · 全部代理' : '停用'),
+    activationScope: skill.activationScope ?? (skill.enabled ? '全部代理' : '停用'),
     source: skill.source,
     notes: withNotes ? skill.notes : '',
     fileList: files.join('\n'),
@@ -66,7 +66,7 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
           type: 'string',
           label: '启用范围',
           writable: false,
-          description: '谁启用（停用/仅自己/空间默认）以及对哪些代理生效（全部/指定/仅手动）',
+          description: '是否对自己启用以及对哪些自己的代理生效（全部/指定/仅手动）',
         },
         enabled: { type: 'boolean', label: '已启用', writable: true },
         builtin: {

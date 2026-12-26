@@ -18,7 +18,6 @@ test('AgentCapabilitiesPanel shows tabbed MCP & skill lists with direct switches
           agentId: 'ag-1',
           isOwner: true,
           canEdit: true,
-          canManageWorkspace: true,
           mcps: [
             {
               id: 'prod-db',
