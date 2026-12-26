@@ -16,6 +16,10 @@ describe('AC-11: buildAcpHandoffPrefix biu-orchestrate pointer and templateSkill
       zhCli,
       /多代理协同\/派活\/赛马\/流水线编排请先按需读取内置技能：`biu content \/skills\/biu-orchestrate`（或 `skill_read\(\{ id: "biu-orchestrate" \}\)`）。/,
     )
+    assert.match(
+      zhCli,
+      /默认通过 `biu create \/pages` 创建为 BIU 页面并在回复中贴出 `\[标题\]\(\/pages\/<id>\)`/,
+    )
     assert.doesNotMatch(zhCli, /Worktree 隔离铁律/)
     assert.doesNotMatch(zhCli, /agent-state-notifier/)
 
@@ -29,6 +33,10 @@ describe('AC-11: buildAcpHandoffPrefix biu-orchestrate pointer and templateSkill
     assert.match(
       enMcp,
       /For multi-agent delegation, racing, or DAG pipelines, read the built-in guide on demand first: `biu content \/skills\/biu-orchestrate` \(or `skill_read\(\{ id: "biu-orchestrate" \}\)`\)\./,
+    )
+    assert.match(
+      enMcp,
+      /default to creating a BIU page via `biu create \/pages` and linking `\[Title\]\(\/pages\/<id>\)`/,
     )
     assert.doesNotMatch(enMcp, /[\u4e00-\u9fff]/)
 

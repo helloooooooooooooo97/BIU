@@ -69,6 +69,8 @@ const BIU_ORCHESTRATE_NOTES = `# BIU 多代理编排指南（biu-orchestrate）
 
 ## 6. 流水线 DAG 约定（dependsOn / handoffMode / pipelinePrompt）
 
+- **同 worktree 铁律**：所有通过 \`dependsOn\` 相连的节点（包括只读规划棒）必须处于同一 \`projectPath\`（同一 worktree），否则不会成线也不会自动交接。
+- **\`pipelineTitle\` 语义**：\`--pipeline-title\` 是整条流水线的共用名称，单棒名称写在 \`biu spawn "<单棒标题>"\` 的 \`<title>\` 参数里。
 - 有先后依赖的多棒接力任务，通过代理配置字段声明有向无环图（DAG）：
   - \`dependsOn\`：声明前置上游代理 ID 数组，所有上游完成后才触发下游。
   - \`handoffMode\`：\`manual\`（默认，上游完成后等待人工或 Coordinator 确认再接棒）或 \`auto\`（上游完成后自动携带交接上下文唤醒下游）。

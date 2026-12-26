@@ -145,10 +145,13 @@ export function buildAcpHandoffPrefix(opts: {
     const refLinkHint = isEn
       ? '\nWhen mentioning BIU agents/pages/skills/tasks/notices, prefer standard internal Markdown links (e.g. `[Title](/pages/<id>)`, `/agents/<id>`); the UI renders them as clickable chips.'
       : '\n提到 BIU 的代理/页面/技能/任务/通知时，优先输出标准站内 Markdown 链接（如 `[标题](/pages/<id>)`、`/agents/<id>`），前端会自动渲染为可点击 chip。'
+    const pagesDefaultHint = isEn
+      ? '\nWhen asked for retainable outputs such as plans, research reports, proposals, docs, or notes, default to creating a BIU page via `biu create /pages` and linking `[Title](/pages/<id>)` in your reply rather than leaving them only in chat (and avoid writing repo `.md` files unless explicitly requested).'
+      : '\n用户要求产出规划书/调研报告/方案/文档/笔记等可留存内容时，默认通过 `biu create /pages` 创建为 BIU 页面并在回复中贴出 `[标题](/pages/<id>)`，不要只留在聊天回复里（也不要随意写进仓库 `.md` 文件，除非用户明确指定）。'
     const orchestratePointer = isEn
       ? '\nFor multi-agent delegation, racing, or DAG pipelines, read the built-in guide on demand first: `biu content /skills/biu-orchestrate` (or `skill_read({ id: "biu-orchestrate" })`).'
       : '\n多代理协同/派活/赛马/流水线编排请先按需读取内置技能：`biu content /skills/biu-orchestrate`（或 `skill_read({ id: "biu-orchestrate" })`）。'
-    const hints = refLinkHint + orchestratePointer
+    const hints = refLinkHint + pagesDefaultHint + orchestratePointer
     if (cliAttached && opts.biuMcpAttached) {
       parts.push(
         (isEn

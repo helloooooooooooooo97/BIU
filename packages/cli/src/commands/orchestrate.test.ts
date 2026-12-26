@@ -10,6 +10,7 @@ import { createTestIO, startMockHost, type MockHost } from '../test-utils/mock-h
 import {
   cmdSpawn,
   normalizeAgentId,
+  normalizePipelineWorktreeKey,
   normalizeRaceBranch,
   parseWorktreeListPorcelain,
   resolveWorktree,
@@ -641,12 +642,135 @@ describe('biu spawn (AC-15)', () => {
     expect(badAcpOpt.err).toContain('--acp-option can only be used with an ACP')
   })
 
+  it('normalizes pipeline worktree keys consistently with pipeline-dag.ts', () => {
+    expect(normalizePipelineWorktreeKey('/repo/.worktrees/wt-a/')).toBe('/repo/.worktrees/wt-a')
+    expect(normalizePipelineWorktreeKey('  /repo/.worktrees/wt-a///  ')).toBe('/repo/.worktrees/wt-a')
+    expect(normalizePipelineWorktreeKey('/')).toBe('/')
+    expect(normalizePipelineWorktreeKey('')).toBe('__ungrouped__')
+    expect(normalizePipelineWorktreeKey(undefined)).toBe('__ungrouped__')
+  })
+
+  it('inherits upstream projectPath and pipelineTitle when --depends-on is passed without path flags', async () => {
+    host.route('GET /api/agents/up-1', () => ({
+      body: {
+        id: 'up-1',
+        title: 'Stage 1 Plan',
+        project: { path: '/repo/.worktrees/feat-dag' },
+        config: { pipelineTitle: 'Auth Revamp Pipeline' },
+      },
+    }))
+
+    const res = await cli(['spawn', 'Stage 2 Impl', '--depends-on', 'up-1', '--json'])
+    expect(res.code).toBe(0)
+    expect(host.find('POST', '/api/agents')[0]!.body).toEqual({
+      title: 'Stage 2 Impl',
+      projectPath: '/repo/.worktrees/feat-dag',
+      dependsOn: ['up-1'],
+      pipelineTitle: 'Auth Revamp Pipeline',
+    })
+    expect(JSON.parse(res.out)).toMatchObject({
+      projectPath: '/repo/.worktrees/feat-dag',
+      pipelineTitle: 'Auth Revamp Pipeline',
+      dependsOn: ['up-1'],
+    })
+
+    const overrideTitle = await cli([
+      'spawn',
+      'Stage 3 Verify',
+      '--depends-on',
+      'up-1',
+      '--pipeline-title',
+      'Custom Pipeline',
+      '--json',
+    ])
+    expect(overrideTitle.code).toBe(0)
+    expect(host.find('POST', '/api/agents')[1]!.body).toEqual({
+      title: 'Stage 3 Verify',
+      projectPath: '/repo/.worktrees/feat-dag',
+      dependsOn: ['up-1'],
+      pipelineTitle: 'Custom Pipeline',
+    })
+  })
+
+  it('allows explicit --cwd matching upstream projectPath after trailing-slash normalization', async () => {
+    host.route('GET /api/agents/up-1', () => ({
+      body: {
+        id: 'up-1',
+        project: { path: '/repo/.worktrees/feat-dag/' },
+      },
+    }))
+
+    const res = await runSpawnWithGit(['Stage 2 Impl', '--depends-on', 'up-1', '--cwd', '/repo/.worktrees/feat-dag', '--json'])
+    expect(res.code).toBe(0)
+    expect(host.find('POST', '/api/agents')[0]!.body).toMatchObject({
+      projectPath: '/repo/.worktrees/feat-dag',
+      dependsOn: ['up-1'],
+    })
+  })
+
+  it('fails fast when explicit --cwd or --worktree differs from upstream projectPath', async () => {
+    host.route('GET /api/agents/up-1', () => ({
+      body: {
+        id: 'up-1',
+        project: { path: '/repo/.worktrees/feat-dag' },
+      },
+    }))
+
+    const badCwd = await cli(['spawn', 'Stage 2', '--depends-on', 'up-1', '--cwd', '/repo/.worktrees/other'])
+    expect(badCwd.code).toBe(2)
+    expect(badCwd.err).toContain('同一 worktree/projectPath')
+    expect(badCwd.err).toContain('DAG 连线与自动交接')
+    expect(badCwd.err).toContain('/repo/.worktrees/feat-dag')
+    expect(host.find('POST', '/api/agents')).toHaveLength(0)
+
+    const fakeGit: GitRunner = async (args) => {
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { code: 0, stdout: '/repo\n', stderr: '' }
+      if (args[0] === 'rev-parse' && args[1] === '--git-common-dir') return { code: 0, stdout: '.git\n', stderr: '' }
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return {
+          code: 0,
+          stdout: 'worktree /repo/.worktrees/wrong\nbranch refs/heads/feat/wrong\n\n',
+          stderr: '',
+        }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    await expect(
+      runSpawnWithGit(['Stage 2', '--depends-on', 'up-1', '--worktree', 'feat/wrong'], {
+        runGit: fakeGit,
+        cwd: '/repo',
+      }),
+    ).rejects.toThrow(/跨 worktree 依赖被拒绝[\s\S]*\/repo\/\.worktrees\/wrong[\s\S]*\/repo\/\.worktrees\/feat-dag/)
+    expect(host.find('POST', '/api/agents')).toHaveLength(0)
+  })
+
+  it('fails fast when multiple --depends-on upstreams reside in different projectPaths', async () => {
+    host.route('GET /api/agents/up-a', () => ({
+      body: { id: 'up-a', project: { path: '/repo/.worktrees/wt-a' } },
+    }))
+    host.route('GET /api/agents/up-b', () => ({
+      body: { id: 'up-b', project: { path: '/repo/.worktrees/wt-b' } },
+    }))
+
+    const res = await cli(['spawn', 'Stage 2', '--depends-on', 'up-a,up-b'])
+    expect(res.code).toBe(2)
+    expect(res.err).toContain('不同 worktree/projectPath')
+    expect(res.err).toContain('up-a')
+    expect(res.err).toContain('up-b')
+    expect(host.find('POST', '/api/agents')).toHaveLength(0)
+  })
+
   it('lists send, spawn, and loop in biu --help', async () => {
     const help = await cli(['--help'])
     expect(help.code).toBe(0)
     expect(help.out).toContain('send <agentId> [prompt]')
     expect(help.out).toContain('spawn <title> [options]')
     expect(help.out).toContain('loop <start|status|continue|stop>')
+    expect(help.out).toContain('--depends-on <id>...')
+    expect(help.out).toContain('inherits projectPath/pipelineTitle')
+    expect(help.out).toContain('--handoff-mode manual|auto')
+    expect(help.out).toContain('--pipeline-title <title>')
+    expect(help.out).toContain('shared name for the whole pipeline')
   })
 
   it('supports biu loop start, status, continue, and stop with --json', async () => {
