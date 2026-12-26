@@ -62,7 +62,7 @@ export function isRecordInWorkspace(membership: WorkspaceMembership, collection:
   return membership.active === membership.home
 }
 
-const BUILTIN_SKILL_IDS: ReadonlySet<string> = new Set(['biu-orchestrate'])
+const BUILTIN_SKILL_IDS: ReadonlySet<string> = new Set()
 
 export function isKnownBuiltinReadOnlyId(collection: string, id: string): boolean {
   const clean = String(id ?? '').trim()

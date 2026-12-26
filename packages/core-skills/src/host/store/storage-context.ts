@@ -14,6 +14,7 @@ import {
   assertSkillRelPath,
   loadSkill,
   sanitizeSkillWorkspaceId,
+  SEEDED_DEFAULTS_MARKER,
   skillFile,
   sortSkillRecords,
   type SkillRecord,
@@ -73,6 +74,14 @@ export class SkillStorageContext {
 
   blobSkillKey(id: string): string {
     return `${this.blobWorkspacePrefix()}${assertSkillId(id)}.md`
+  }
+
+  blobSeedMarkerKey(): string {
+    return `${this.blobWorkspacePrefix()}${SEEDED_DEFAULTS_MARKER}`
+  }
+
+  seedMarkerFile(): string {
+    return join(this.root, SEEDED_DEFAULTS_MARKER)
   }
 
   blobSkillFilesPrefix(id: string): string {

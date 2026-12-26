@@ -1,5 +1,4 @@
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
-import { createBuiltinReadOnlyError, isBuiltinSkill } from './builtin-skills.ts'
 import type { SkillsService } from './index.ts'
 import type { SkillImportFile, SkillRecord } from './store.ts'
 
@@ -8,12 +7,11 @@ function asRecord(
   withNotes = true,
   files: string[] = [],
 ): DbRecord {
-  const builtin = isBuiltinSkill(skill.id)
   return {
     id: skill.id,
     title: skill.name,
     description: skill.description,
-    builtin,
+    builtin: Boolean(skill.builtin),
     enabled: skill.enabled,
     activationScope: skill.activationScope ?? (skill.enabled ? '全部代理' : '停用'),
     source: skill.source,
@@ -170,10 +168,6 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         ...(patch.emoji !== undefined ? { emoji: patch.emoji } : {}),
       }
-      if (isBuiltinSkill(id)) {
-        if (skills.patchAsync) await skills.patchAsync(id, payload, options)
-        throw createBuiltinReadOnlyError(id, 'update')
-      }
       const next = skills.patchAsync
         ? await skills.patchAsync(id, payload, options)
         : skills.patch(id, payload, options)
@@ -182,9 +176,6 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
     },
     remove: async (query) => {
       const ids = query.ids ?? []
-      for (const id of ids) {
-        if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'delete')
-      }
       for (const id of ids) {
         if (skills.removeAsync) await skills.removeAsync(id)
         else skills.remove(id)
@@ -197,20 +188,14 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         label: '启用',
         when: { enabled: false, builtin: false },
         requiredAction: 'resource:read',
-        run: (id) => {
-          if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
-          return skills.setEnabledAsync ? skills.setEnabledAsync(id, true) : skills.setEnabled(id, true)
-        },
+        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, true) : skills.setEnabled(id, true)),
       },
       {
         id: 'disable',
         label: '停用',
         when: { enabled: true, builtin: false },
         requiredAction: 'resource:read',
-        run: (id) => {
-          if (isBuiltinSkill(id)) throw createBuiltinReadOnlyError(id, 'update')
-          return skills.setEnabledAsync ? skills.setEnabledAsync(id, false) : skills.setEnabled(id, false)
-        },
+        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, false) : skills.setEnabled(id, false)),
       },
       {
         id: 'delete',

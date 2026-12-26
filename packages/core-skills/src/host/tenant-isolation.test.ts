@@ -127,7 +127,7 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
 
   // Workspace B must not see Workspace A's skill in list, promptSection, read, or fileText
   await runWithRequestWorkspace('ws-beta', async () => {
-    assert.deepEqual((await skills.listAsync()).filter((s) => !s.builtin), [])
+    assert.deepEqual((await skills.listAsync()).filter((s) => s.id !== 'biu-orchestrate'), [])
     assert.doesNotMatch(await skills.promptSectionAsync(), /INJECT_ALPHA_ONLY/)
     await assert.rejects(() => skills.readAsync('alpha-secret'), /unknown skill/)
     await assert.rejects(() => skills.fileTextAsync('alpha-secret', 'script.sh'), /unknown skill/)
@@ -135,7 +135,7 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
 
   // Workspace A sees its own skill
   await runWithRequestWorkspace('ws-alpha', async () => {
-    assert.equal((await skills.listAsync()).filter((s) => !s.builtin).length, 1)
+    assert.equal((await skills.listAsync()).filter((s) => s.id !== 'biu-orchestrate').length, 1)
     assert.match(await skills.promptSectionAsync(), /INJECT_ALPHA_ONLY/)
     assert.equal(await skills.fileTextAsync('alpha-secret', 'script.sh'), 'echo alpha-secret')
   })
@@ -257,7 +257,7 @@ test('core-skills isolates enabled/disabled state per account within the same wo
 
   // Bob can see the shared skill, but it defaults to disabled for Bob (no prompt pollution)
   await asUser('acc-bob', async () => {
-    assert.equal((await skills.listAsync()).filter((s) => !s.builtin).length, 1)
+    assert.equal((await skills.listAsync()).filter((s) => s.id !== 'biu-orchestrate').length, 1)
     assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, false)
     assert.doesNotMatch(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })

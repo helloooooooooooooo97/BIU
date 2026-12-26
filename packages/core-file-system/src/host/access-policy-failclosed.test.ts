@@ -51,20 +51,24 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
   const skillRows = await policy.visibleRecordsAsync(
     '/skills',
     [
-      { id: 'biu-orchestrate', builtin: true },
+      { id: 'builtin-skill-1', builtin: true },
+      { id: 'biu-orchestrate', builtin: false },
       { id: 'custom-skill', builtin: false },
     ] as Array<{ id: string; builtin?: boolean }>,
     'resource:read',
   )
   assert.deepEqual(
     skillRows.map((r) => r.id),
-    ['biu-orchestrate'],
+    ['builtin-skill-1'],
   )
 
-  // Missing-record assertLiveRecordAsync recognizes known builtin skill IDs for read and rejects write/delete
-  await policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'biu-orchestrate', 'resource:read')
+  // Missing-record assertLiveRecordAsync rejects biu-orchestrate (now a regular workspace skill, not hardcoded builtin)
   await assert.rejects(
-    () => policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'biu-orchestrate', 'resource:update'),
+    () => policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'biu-orchestrate', 'resource:read'),
+    /unknown record/,
+  )
+  await assert.rejects(
+    () => policy.assertLiveRecordAsync({ id: 'skills', path: '/skills' } as never, 'builtin-skill-1', 'resource:update', { id: 'builtin-skill-1', builtin: true } as never),
     (err: Error & { status?: number }) => err.status === 403,
   )
   await assert.rejects(

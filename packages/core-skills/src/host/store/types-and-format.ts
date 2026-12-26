@@ -82,6 +82,7 @@ export const MAX_WALK_DEPTH = 16
 export const MAX_TOTAL_CHARS = 5_000_000
 export const SKIP_DIR = new Set(['node_modules', '.git', '__pycache__'])
 export const LEGACY_MIGRATED = '.biu-migrated'
+export const SEEDED_DEFAULTS_MARKER = '.biu-seeded-defaults.json'
 
 export function skillRoot(cwd = dataHome()) {
   return getSkillsEnvConfig().skillRoot || dataPath(cwd, 'skill')

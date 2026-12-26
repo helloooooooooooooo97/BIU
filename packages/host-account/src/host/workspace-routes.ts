@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { getCloudBridgePort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
+import { emitWorkspaceCreated, emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import {
@@ -178,6 +178,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       const name = String(body.name ?? '').trim() || (body.location === 'device' ? '本机空间' : '云端空间')
       if (!getRuntimePolicy().allowCloudLinking) {
         const workspace = await account.store.createWorkspaceAsync(me.id, name)
+        emitWorkspaceCreated(ctx, { workspaceId: workspace.id, ownerId: me.id })
         route.send(201, { ...workspace, location: 'cloud' })
         return
       }
@@ -211,6 +212,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         return
       }
       const workspace = await account.store.createWorkspaceAsync(me.id, name)
+      emitWorkspaceCreated(ctx, { workspaceId: workspace.id, ownerId: me.id })
       route.send(201, { ...workspace, location: 'device' })
     },
     { scope: 'host' },
