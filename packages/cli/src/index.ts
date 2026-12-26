@@ -38,7 +38,9 @@ Agent plane
   spawn <title> [options]          create and optionally dispatch a new agent
       --worktree <branch> [--base <ref>] | --race <topic>/<variant> | --cwd <path>
       -m, --model <preset[:submodel]|model>  --acp-option <k=v>...  --template <id>
-      --depends-on <id>...  --handoff-mode manual|auto  --pipeline-title <title>
+      --depends-on <id>...             upstream agent id(s); inherits projectPath/pipelineTitle, must share worktree
+      --handoff-mode manual|auto       wait for confirmation (default) or auto-trigger downstream on completion
+      --pipeline-title <title>         shared name for the whole pipeline (put stage name in <title>)
       --prompt <text> | --file <file> | --stdin  --send-now  --wait
   loop <start|status|continue|stop>  manage bounded outer loops over a pipeline DAG
       loop start <agentId> [--max-iterations 3] [--mode manual|auto] [--prompt <text>] [--no-stop-on-no-change]

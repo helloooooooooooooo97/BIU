@@ -432,6 +432,71 @@ function parseDependsOn(rawList: string[]): string[] {
   return out
 }
 
+const UNGROUPED_WORKTREE_KEY = '__ungrouped__'
+
+/** Matches `normalizePipelineWorktreeKey` in `@biu/types/session` (`pipeline-dag.ts`). */
+export function normalizePipelineWorktreeKey(projectPath?: string | null): string {
+  const raw = typeof projectPath === 'string' ? projectPath.trim() : ''
+  if (!raw) return UNGROUPED_WORKTREE_KEY
+  if (/^[\\/]+$/.test(raw)) return raw[0]!
+  if (/^[A-Za-z]:[\\/]+$/.test(raw)) return `${raw.slice(0, 2)}${raw[2]!}`
+  return raw.replace(/[\\/]+$/, '') || UNGROUPED_WORKTREE_KEY
+}
+
+interface UpstreamAgentInfo {
+  id: string
+  projectPath?: string
+  pipelineTitle?: string
+}
+
+async function fetchUpstreamAgents(
+  client: BiuClient,
+  dependsOn: readonly string[],
+): Promise<UpstreamAgentInfo[]> {
+  const results = await Promise.all(
+    dependsOn.map(async (id): Promise<UpstreamAgentInfo | null> => {
+      try {
+        const agent = await client.getAgent(id)
+        const rawPath = typeof agent?.project?.path === 'string' ? agent.project.path.trim() : ''
+        const cfgTitle =
+          agent?.config && typeof agent.config.pipelineTitle === 'string'
+            ? agent.config.pipelineTitle.trim()
+            : ''
+        const topTitle = typeof agent?.pipelineTitle === 'string' ? agent.pipelineTitle.trim() : ''
+        return {
+          id,
+          ...(rawPath ? { projectPath: rawPath } : {}),
+          ...(cfgTitle || topTitle ? { pipelineTitle: cfgTitle || topTitle } : {}),
+        }
+      } catch {
+        return null
+      }
+    }),
+  )
+  return results.filter((item): item is UpstreamAgentInfo => item !== null)
+}
+
+function assertSameUpstreamWorktree(upstreams: readonly UpstreamAgentInfo[]): UpstreamAgentInfo | undefined {
+  const withPath = upstreams.filter((u) => Boolean(u.projectPath))
+  if (withPath.length === 0) return undefined
+  const byKey = new Map<string, UpstreamAgentInfo[]>()
+  for (const u of withPath) {
+    const key = normalizePipelineWorktreeKey(u.projectPath)
+    const group = byKey.get(key)
+    if (group) group.push(u)
+    else byKey.set(key, [u])
+  }
+  if (byKey.size > 1) {
+    const details = [...byKey.entries()]
+      .map(([key, items]) => `${items.map((i) => i.id).join(', ')} -> "${key}"`)
+      .join('; ')
+    throw new ArgError(
+      `--depends-on 上游代理处于不同 worktree/projectPath（${details}）。流水线上下游必须在同一 worktree/projectPath 下，否则不会触发 DAG 连线与自动交接。请确保所有上游节点都在同一 worktree/projectPath 下。`,
+    )
+  }
+  return withPath[0]
+}
+
 /** `biu send <agentId> [prompt]` → `POST /api/db/action` `{ path: '/agents/<id>', action: 'send', args: { text, wait } }`. */
 export async function cmdSend(ctx: CommandContext): Promise<number> {
   const rawAgentId = requirePositional(ctx.args, 1, 'agentId')
@@ -502,7 +567,7 @@ export async function cmdSpawn(ctx: CommandContext, deps: SpawnDeps = {}): Promi
   const handoffMode = rawHandoffMode as 'manual' | 'auto' | undefined
 
   const templateId = flagString(ctx.args, 'template')?.trim() || undefined
-  const pipelineTitle = flagString(ctx.args, 'pipeline-title')?.trim() || undefined
+  const explicitPipelineTitle = flagString(ctx.args, 'pipeline-title')?.trim() || undefined
   const dependsOn = parseDependsOn(flagList(ctx.args, 'depends-on'))
   const sendNow = flagBool(ctx.args, 'send-now')
   const wait = flagBool(ctx.args, 'wait')
@@ -523,6 +588,11 @@ export async function cmdSpawn(ctx: CommandContext, deps: SpawnDeps = {}): Promi
     flagList(ctx.args, 'acp-option'),
   )
 
+  const upstreamAgents = dependsOn.length > 0 ? await fetchUpstreamAgents(ctx.client, dependsOn) : []
+  const upstreamWithPath = assertSameUpstreamWorktree(upstreamAgents)
+  const pipelineTitle =
+    explicitPipelineTitle ?? upstreamAgents.find((u) => Boolean(u.pipelineTitle))?.pipelineTitle
+
   let projectPath: string | undefined
   let branch: string | undefined
   let worktreeReused: boolean | undefined
@@ -539,6 +609,19 @@ export async function cmdSpawn(ctx: CommandContext, deps: SpawnDeps = {}): Promi
     worktreeReused = wt.reused
   } else if (rawCwd) {
     projectPath = resolve(deps.cwd ?? process.cwd(), rawCwd)
+  } else if (upstreamWithPath?.projectPath) {
+    projectPath = upstreamWithPath.projectPath
+  }
+
+  if (
+    upstreamWithPath?.projectPath &&
+    projectPath &&
+    (targetBranch || rawCwd) &&
+    normalizePipelineWorktreeKey(projectPath) !== normalizePipelineWorktreeKey(upstreamWithPath.projectPath)
+  ) {
+    throw new ArgError(
+      `跨 worktree 依赖被拒绝：目标路径 "${projectPath}" 与上游代理 ${upstreamWithPath.id} 的 projectPath "${upstreamWithPath.projectPath}" 不一致。流水线上下游必须在同一 worktree/projectPath 下，否则不会触发 DAG 连线与自动交接。修正示例：去掉 --worktree/--race/--cwd 以自动继承上游路径，或改为 --cwd "${upstreamWithPath.projectPath}"`,
+    )
   }
 
   const deferAsPipelinePrompt = Boolean(prompt && dependsOn.length > 0 && !sendNow)
