@@ -39,7 +39,6 @@ interface AgentCapabilitiesPayload {
   agentId: string
   isOwner: boolean
   canEdit: boolean
-  canManageWorkspace: boolean
   mcps: AgentMcpCapability[]
   skills: AgentSkillCapability[]
 }

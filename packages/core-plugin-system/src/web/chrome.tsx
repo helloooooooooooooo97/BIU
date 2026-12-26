@@ -111,18 +111,7 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
             <span>{t('action.open')}</span>
           </button>
         ) : null}
-        <span className="fsdb-action-split">
-          {renderDefault?.()}
-          <ActivationScopeCell
-            kind="plugin"
-            resourceId={String(record?.id ?? '')}
-            summary={String(record?.activationScope ?? '')}
-            disabled={busy}
-            variant="shield"
-            tone={actionTone(action.id, action.tone)}
-            align="start"
-          />
-        </span>
+        {renderDefault?.()}
       </>
     )
   }

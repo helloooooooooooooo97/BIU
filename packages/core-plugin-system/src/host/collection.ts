@@ -48,7 +48,7 @@ function asInstalledRecord(row: StoreListing, store: PluginStoreService): DbReco
     installed: true,
     pluginPath: store.pluginPath(row.id),
     enabled: row.enabled,
-    activationScope: row.activationScope ?? (row.enabled ? '仅自己' : '停用'),
+    activationScope: row.activationScope ?? (row.enabled ? '已启用' : '停用'),
     running: row.running,
     bytes: row.bytes,
     createdAt: row.createdAt,

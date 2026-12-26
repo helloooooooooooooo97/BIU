@@ -149,10 +149,6 @@ export class WorkspaceMemberStore {
     return workspaceLifecycle.listWorkspacesAsync(this.core, accountId)
   }
 
-  canManageWorkspaceActivationAsync(accountId: string, workspaceId: string): Promise<boolean> {
-    return workspaceLifecycle.canManageWorkspaceActivationAsync(this.core, accountId, workspaceId)
-  }
-
   cleanupExternalMembershipAsync(workspaceId: string, accountId: string, tx?: SqlTx): Promise<void> {
     return members.cleanupExternalMembershipAsync(this.core, this.deps, workspaceId, accountId, tx)
   }

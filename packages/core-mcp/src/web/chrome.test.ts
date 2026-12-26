@@ -148,7 +148,7 @@ test('mcp tools detail tab panel renders full-width tool cards, status dot, allo
   }
 })
 
-test('McpActivationAction hides enable/disable buttons and shield for builtin servers', () => {
+test('McpActivationAction hides enable/disable buttons and caret for builtin servers', () => {
   const Action = mcpChrome.Action
   assert.ok(Action)
 
@@ -174,5 +174,5 @@ test('McpActivationAction hides enable/disable buttons and shield for builtin se
     }),
   )
   assert.ok(normalView.container.querySelector('[data-testid="default-btn"]'))
-  assert.ok(normalView.container.querySelector('[data-testid="activation-batch-shield-mcp-safety-agent-os"]'))
+  assert.ok(normalView.container.querySelector('[data-testid="activation-scope-caret-mcp-safety-agent-os"]'))
 })

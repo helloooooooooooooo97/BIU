@@ -172,13 +172,6 @@ export class RecordAccessStore {
     return grantMutations.grantMemberViewAsync(this.core, actorId, collection, recordId, viewId, role, now)
   }
 
-  channelBatchParticipantsAsync(
-    workspaceId: string,
-    channelId: string,
-  ): Promise<{ accountIds: string[]; agentIds: string[] }> {
-    return channelAndViewGrants.channelBatchParticipantsAsync(this.core, workspaceId, channelId)
-  }
-
   listGrantableChannelsAsync(actorId: string, workspaceId: string): Promise<GrantableChannelSummary[]> {
     return channelAndViewGrants.listGrantableChannelsAsync(this.core, actorId, workspaceId)
   }

@@ -188,7 +188,7 @@ test('SkillFilesCell renders read-only /api/skills/file download links and hides
   )
 })
 
-test('SkillActivationAction hides enable/disable buttons and shield for builtin skills and renders them for normal skills', () => {
+test('SkillActivationAction hides enable/disable buttons and caret for builtin skills and renders them for normal skills', () => {
   const builtinView = render(
     createElement(coreSkillsUi.SkillActivationAction, {
       action: { id: 'disable', label: '停用' },
@@ -211,7 +211,7 @@ test('SkillActivationAction hides enable/disable buttons and shield for builtin 
     }),
   )
   assert.ok(normalView.container.querySelector('[data-testid="default-btn"]'))
-  assert.ok(normalView.container.querySelector('[data-testid="activation-batch-shield-skill-custom-skill"]'))
+  assert.ok(normalView.container.querySelector('[data-testid="activation-scope-caret-skill-custom-skill"]'))
 })
 
 test('SkillActivationCell renders static read-only pill for builtin skills', () => {

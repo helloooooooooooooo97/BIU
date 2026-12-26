@@ -63,7 +63,7 @@ export function SkillActivationAction({ action, record, busy, renderDefault }: F
           summary={String(record?.activationScope ?? '')}
           builtin={false}
           disabled={busy}
-          variant="shield"
+          variant="caret"
           tone={actionTone(action.id, action.tone)}
           align="start"
         />

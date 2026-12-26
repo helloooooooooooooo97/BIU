@@ -376,7 +376,6 @@ export interface AccountStorePort {
     input: BatchPermissionApplyInputPort,
     now?: number,
   ): Promise<BatchPermissionApplyResultPort>
-  canManageWorkspaceActivationAsync?(accountId: string, workspaceId: string): Promise<boolean>
 }
 
 /**
