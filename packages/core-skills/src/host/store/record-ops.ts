@@ -1,9 +1,8 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { randomBytes } from 'node:crypto'
-import { readdirSync } from 'node:fs'
-import { readdir, rm } from 'node:fs/promises'
+import { readdirSync, readFileSync } from 'node:fs'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createBuiltinReadOnlyError, isBuiltinSkill } from '../builtin-skills.ts'
 import {
   deleteBlobFilesAsync,
   listSkillFilesAsync,
@@ -31,6 +30,72 @@ import {
   type SkillPatchInput,
   type SkillRecord,
 } from './types-and-format.ts'
+
+function parseSeededDefaults(rawText: string): Set<string> {
+  try {
+    const parsed = JSON.parse(rawText) as { seeded?: unknown }
+    if (!Array.isArray(parsed?.seeded)) return new Set()
+    return new Set(parsed.seeded.map((item) => String(item ?? '').trim()).filter(Boolean))
+  } catch {
+    return new Set()
+  }
+}
+
+export function readSeededDefaultsSync(ctx: SkillStorageContext): Set<string> {
+  if (ctx.isCloudOrDistributed()) return new Set()
+  try {
+    return parseSeededDefaults(readFileSync(ctx.seedMarkerFile(), 'utf8'))
+  } catch {
+    return new Set()
+  }
+}
+
+export async function readSeededDefaultsAsync(ctx: SkillStorageContext): Promise<Set<string>> {
+  const blob = ctx.resolveBlobStore()
+  if (blob) {
+    try {
+      const raw = await blob.get(ctx.blobSeedMarkerKey())
+      return raw ? parseSeededDefaults(raw.toString('utf8')) : new Set()
+    } catch {
+      return new Set()
+    }
+  }
+  if (ctx.isCloudOrDistributed()) return new Set()
+  try {
+    return parseSeededDefaults(await readFile(ctx.seedMarkerFile(), 'utf8'))
+  } catch {
+    return new Set()
+  }
+}
+
+export function writeSeededDefaultsSync(ctx: SkillStorageContext, seeded: Iterable<string>): void {
+  ctx.assertLocalFsAllowed('writeSeededDefaultsSync')
+  const payload = JSON.stringify({
+    version: 1,
+    seeded: [...new Set([...seeded].map((s) => String(s ?? '').trim()).filter(Boolean))].sort(),
+    seededAt: Date.now(),
+  })
+  ctx.ensureRoot()
+  writeFileAtomicSync(ctx.seedMarkerFile(), payload)
+}
+
+export async function writeSeededDefaultsAsync(ctx: SkillStorageContext, seeded: Iterable<string>): Promise<void> {
+  const payload = JSON.stringify({
+    version: 1,
+    seeded: [...new Set([...seeded].map((s) => String(s ?? '').trim()).filter(Boolean))].sort(),
+    seededAt: Date.now(),
+  })
+  const blob = ctx.resolveBlobStore()
+  if (blob) {
+    await blob.put(ctx.blobSeedMarkerKey(), payload, {
+      contentType: 'application/json; charset=utf-8',
+    })
+    return
+  }
+  ctx.assertLocalFsAllowed('writeSeededDefaultsAsync')
+  await ctx.ensureRootAsync()
+  await writeFileAtomicAsync(ctx.seedMarkerFile(), payload)
+}
 
 export function listSkillsSync(
   ctx: SkillStorageContext,
@@ -145,7 +210,7 @@ export async function putSkillAsync(
 
 function allocateIdFromListSync(ctx: SkillStorageContext, base: string, items: SkillRecord[]): string {
   const existingIds = new Set(items.map((item) => item.id))
-  const taken = (id: string) => existingIds.has(id) || isBuiltinSkill(id) || ctx.isExternallyTaken(id)
+  const taken = (id: string) => existingIds.has(id) || ctx.isExternallyTaken(id)
   const root = trySkillId(base) || 'new-skill'
   if (ctx.workspaceId) {
     // 云端多工作区下，resource_policies / record_meta 以 (collection, record_id) 唯一定位；
@@ -168,7 +233,7 @@ function allocateIdFromListSync(ctx: SkillStorageContext, base: string, items: S
 
 async function allocateIdFromListAsync(ctx: SkillStorageContext, base: string, items: SkillRecord[]): Promise<string> {
   const existingIds = new Set(items.map((item) => item.id))
-  const taken = async (id: string) => existingIds.has(id) || isBuiltinSkill(id) || (await ctx.isExternallyTakenAsync(id))
+  const taken = async (id: string) => existingIds.has(id) || (await ctx.isExternallyTakenAsync(id))
   const root = trySkillId(base) || 'new-skill'
   if (ctx.workspaceId) {
     if (root !== 'new-skill' && !(await taken(root))) return root
@@ -212,7 +277,6 @@ export function createSkillSync(ctx: SkillStorageContext, input: SkillCreateInpu
   const description = String(input.description ?? '').trim()
   const notes = String(input.notes ?? '')
   const requested = trySkillId(String(input.id ?? '').trim())
-  if (requested && isBuiltinSkill(requested)) throw createBuiltinReadOnlyError(requested, 'write')
   const blank = !description && !notes.trim() && name === '新技能'
   if (!requested && blank) {
     const existing = blankDraftSync(ctx)
@@ -244,7 +308,6 @@ export async function createSkillAsync(ctx: SkillStorageContext, input: SkillCre
   const description = String(input.description ?? '').trim()
   const notes = String(input.notes ?? '')
   const requested = trySkillId(String(input.id ?? '').trim())
-  if (requested && isBuiltinSkill(requested)) throw createBuiltinReadOnlyError(requested, 'write')
   const blank = !description && !notes.trim() && !input.files?.length && name === '新技能'
   if (!requested && blank) {
     const existing = await blankDraftAsync(ctx)

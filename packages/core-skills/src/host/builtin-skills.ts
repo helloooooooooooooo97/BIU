@@ -1,5 +1,17 @@
 import type { SkillRecord } from './store.ts'
 
+export interface DefaultSkillTemplate {
+  readonly id: string
+  readonly name: string
+  readonly nameEn: string
+  readonly description: string
+  readonly descriptionEn: string
+  readonly source: string
+  readonly tags: readonly string[]
+  readonly emoji: string
+  readonly notes: string
+}
+
 export interface BuiltinSkillDef {
   readonly id: string
   readonly name: string
@@ -14,7 +26,7 @@ export interface BuiltinSkillDef {
   readonly notes: string
 }
 
-const BUILTIN_SKILL_TIMESTAMP = Date.UTC(2025, 0, 1)
+export const DEFAULT_ORCHESTRATE_SKILL_ID = 'biu-orchestrate'
 
 const BIU_ORCHESTRATE_NOTES = `# BIU 多代理编排指南（biu-orchestrate）
 
@@ -98,66 +110,52 @@ const BIU_ORCHESTRATE_NOTES = `# BIU 多代理编排指南（biu-orchestrate）
 - 一旦触发深度上限或检测到环路拦截，应**立即停止继续派生并如实上报告知父代理**，由父代理决定后续调度。
 `
 
-export const BUILTIN_SKILLS: readonly BuiltinSkillDef[] = Object.freeze([
+export const DEFAULT_SKILL_TEMPLATES: readonly DefaultSkillTemplate[] = Object.freeze([
   Object.freeze({
-    id: 'biu-orchestrate',
+    id: DEFAULT_ORCHESTRATE_SKILL_ID,
     name: 'BIU 多代理编排指南',
     nameEn: 'BIU Multi-Agent Orchestration Guide',
     description: '多代理并行开发、worktree 隔离、异步派活、赛马（race）与流水线 DAG 编排规范（按需读取）',
     descriptionEn:
       'Multi-agent parallel development, worktree isolation, async dispatch, racing, and DAG pipeline conventions (read on demand)',
-    builtin: true,
-    enabled: true,
-    source: 'builtin',
-    tags: Object.freeze(['orchestration', 'builtin']),
+    source: '',
+    tags: Object.freeze(['orchestration']),
     emoji: '🧭',
     notes: BIU_ORCHESTRATE_NOTES,
   }),
 ])
 
-const BUILTIN_SKILL_BY_ID = new Map<string, BuiltinSkillDef>(
-  BUILTIN_SKILLS.map((skill) => [skill.id, skill]),
+const DEFAULT_SKILL_TEMPLATE_BY_ID = new Map<string, DefaultSkillTemplate>(
+  DEFAULT_SKILL_TEMPLATES.map((skill) => [skill.id, skill]),
 )
 
-export function getBuiltinSkill(id: string): BuiltinSkillDef | null {
+export function getDefaultSkillTemplate(id: string): DefaultSkillTemplate | null {
   const key = String(id ?? '').trim()
   if (!key) return null
-  return BUILTIN_SKILL_BY_ID.get(key) ?? null
+  return DEFAULT_SKILL_TEMPLATE_BY_ID.get(key) ?? null
 }
 
-export function isBuiltinSkill(id: string): boolean {
-  return getBuiltinSkill(id) !== null
-}
-
-export function builtinSkillToRecord(def: BuiltinSkillDef): SkillRecord & { builtin: true } {
+export function defaultSkillTemplateToRecord(tpl: DefaultSkillTemplate, now = Date.now()): SkillRecord {
   return {
-    id: def.id,
-    name: def.name,
-    description: def.description,
-    enabled: def.enabled,
-    source: def.source,
-    notes: def.notes,
-    tags: [...def.tags],
-    emoji: def.emoji,
-    createdAt: BUILTIN_SKILL_TIMESTAMP,
-    updatedAt: BUILTIN_SKILL_TIMESTAMP,
-    builtin: true,
+    id: tpl.id,
+    name: tpl.name,
+    description: tpl.description,
+    enabled: true,
+    source: tpl.source,
+    notes: tpl.notes.trim(),
+    tags: [...tpl.tags],
+    emoji: tpl.emoji,
+    createdAt: now,
+    updatedAt: now,
   }
 }
 
-export function builtinSkillRecords(): Array<SkillRecord & { builtin: true }> {
-  return BUILTIN_SKILLS.map(builtinSkillToRecord)
+export const BUILTIN_SKILLS: readonly BuiltinSkillDef[] = Object.freeze([])
+
+export function getBuiltinSkill(_id: string): BuiltinSkillDef | null {
+  return null
 }
 
-export function createBuiltinReadOnlyError(
-  id: string,
-  op: 'update' | 'delete' | 'write',
-): Error & { status: number } {
-  const actionLabel =
-    op === 'delete' ? '删除' : op === 'update' ? '修改' : '覆盖'
-  const err = new Error(
-    `内置只读技能 ${id} 不允许${actionLabel}；如需自定义请新建一条技能记录`,
-  ) as Error & { status: number }
-  err.status = 403
-  return err
+export function isBuiltinSkill(_id: string): boolean {
+  return false
 }

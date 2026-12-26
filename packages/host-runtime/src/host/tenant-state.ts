@@ -64,6 +64,11 @@ export interface TenantRevokedEvent {
   affectedChannelIds?: string[]
 }
 
+export interface WorkspaceCreatedEvent {
+  workspaceId: string
+  ownerId?: string
+}
+
 export interface WorkspaceDeletedEvent {
   workspaceId: string
 }
@@ -71,6 +76,7 @@ export interface WorkspaceDeletedEvent {
 declare module 'cordis' {
   interface Events {
     'tenant/revoked'(payload: TenantRevokedEvent): void
+    'workspace/created'(payload: WorkspaceCreatedEvent): void
     'workspace/deleted'(payload: WorkspaceDeletedEvent): void
   }
 }
@@ -199,6 +205,12 @@ export function emitTenantRevoked(ctx: Context, payload: TenantRevokedEvent) {
       /* ignore publish errors */
     }
   }
+}
+
+/** 触发空间创建事件，通知技能等模块为新空间初始化默认种子记录。 */
+export function emitWorkspaceCreated(ctx: Context, payload: WorkspaceCreatedEvent) {
+  if (!payload.workspaceId) return
+  ctx.emit('workspace/created', payload)
 }
 
 /** 触发空间删除事件，联动回收该空间下所有租户内存状态与子进程（分布式模式下跨节点广播）。 */

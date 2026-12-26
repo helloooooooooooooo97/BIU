@@ -1,26 +1,84 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'vitest'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
-import { runWithAgent } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithAgent, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { emitWorkspaceCreated } from '@biu/host-runtime/tenant-state'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from '@biu/core-file-system/host'
-import { BUILTIN_SKILLS, getBuiltinSkill, isBuiltinSkill } from './builtin-skills.ts'
+import {
+  BUILTIN_SKILLS,
+  DEFAULT_ORCHESTRATE_SKILL_ID,
+  DEFAULT_SKILL_TEMPLATES,
+  getDefaultSkillTemplate,
+  isBuiltinSkill,
+} from './builtin-skills.ts'
 import * as skillsPlugin from './index.ts'
 import type { SkillsService } from './index.ts'
 
+function createMemoryBlobStore(): BlobStorePort & { objects: Map<string, Buffer> } {
+  const objects = new Map<string, Buffer>()
+  return {
+    driver: 's3',
+    isDistributed: true,
+    objects,
+    async put(key, data) {
+      const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data)
+      objects.set(key, buf)
+      return { key, size: buf.length, updatedAt: Date.now() }
+    },
+    async get(key) {
+      const buf = objects.get(key)
+      return buf ? Buffer.from(buf) : null
+    },
+    async head(key) {
+      const buf = objects.get(key)
+      return buf ? { key, size: buf.length, updatedAt: Date.now() } : null
+    },
+    async delete(key) {
+      return objects.delete(key)
+    },
+    async list(prefix = '') {
+      const out: string[] = []
+      for (const k of objects.keys()) {
+        if (!prefix || k.startsWith(prefix)) out.push(k)
+      }
+      return out.sort()
+    },
+    async putCas() {
+      throw new Error('not implemented in mock')
+    },
+    async getCas() {
+      return null
+    },
+    signAssetTicket() {
+      return { uid: '', ws: '', exp: 0, sig: '' }
+    },
+    verifyAssetTicket() {
+      return null
+    },
+    resolveDownloadUrl(name) {
+      return `/api/db/file/${name}`
+    },
+  }
+}
+
 let dir = ''
+const originalOnline = process.env.BIU_ONLINE
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'biu-builtin-skills-'))
+  dir = mkdtempSync(join(tmpdir(), 'biu-default-skills-'))
   process.env.BIU_SKILL_ROOT = join(dir, 'skill')
   process.env.BIU_SKILLS_DIR = join(dir, 'legacy-skills')
   process.env.BIU_DATA_DIR = join(dir, 'data')
   process.env.BIU_HOME = dir
+  delete process.env.BIU_ONLINE
 })
 
 afterEach(() => {
@@ -28,6 +86,8 @@ afterEach(() => {
   delete process.env.BIU_SKILLS_DIR
   delete process.env.BIU_DATA_DIR
   delete process.env.BIU_HOME
+  if (originalOnline === undefined) delete process.env.BIU_ONLINE
+  else process.env.BIU_ONLINE = originalOnline
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -63,18 +123,17 @@ async function bootWithDatabase(opts?: {
   }
 }
 
-describe('AC-10: builtin read-only skill biu-orchestrate', () => {
-  test('exports BUILTIN_SKILLS and lookup helpers with complete orchestration conventions', () => {
-    assert.ok(BUILTIN_SKILLS.length >= 1)
-    assert.equal(isBuiltinSkill('biu-orchestrate'), true)
-    assert.equal(isBuiltinSkill('non-existent'), false)
+describe('Default seeded skill biu-orchestrate (editable & deletable workspace record)', () => {
+  test('exports DEFAULT_SKILL_TEMPLATES and no read-only builtin skills', () => {
+    assert.equal(BUILTIN_SKILLS.length, 0)
+    assert.equal(isBuiltinSkill('biu-orchestrate'), false)
+    assert.ok(DEFAULT_SKILL_TEMPLATES.length >= 1)
 
-    const def = getBuiltinSkill('biu-orchestrate')
+    const def = getDefaultSkillTemplate(DEFAULT_ORCHESTRATE_SKILL_ID)
     assert.ok(def)
     assert.equal(def.id, 'biu-orchestrate')
-    assert.equal(def.builtin, true)
-    assert.equal(def.enabled, true)
-    assert.equal(def.source, 'builtin')
+    assert.equal(def.source, '')
+    assert.deepEqual(def.tags, ['orchestration'])
 
     // Must cover all 9 conventions from Section 5.1
     const body = def.notes
@@ -107,23 +166,24 @@ describe('AC-10: builtin read-only skill biu-orchestrate', () => {
     assert.match(body, /3 层/)
   })
 
-  test('visible in /skills list, readable via skill_read and db.content, and protected against update/write/delete', async () => {
+  test('seeds biu-orchestrate once as a plain skill, supports edit/disable/delete, and does not resurrect after restart', async () => {
     const env = await bootWithDatabase()
     try {
-      // Visible in SkillsService list / listAsync without any prior import
-      const listSync = env.skills.list()
-      assert.ok(listSync.some((s) => s.id === 'biu-orchestrate' && s.builtin === true && s.enabled === true))
-
+      // Seeded automatically on first listAsync
       const listAsync = await env.skills.listAsync()
-      assert.ok(listAsync.some((s) => s.id === 'biu-orchestrate' && s.builtin === true && s.enabled === true))
+      const seeded = listAsync.find((s) => s.id === 'biu-orchestrate')
+      assert.ok(seeded)
+      assert.equal(seeded.enabled, true)
+      assert.equal(seeded.source, '')
+      assert.equal(seeded.builtin, undefined)
 
-      // Visible in FSDB /skills list (`biu ls /skills`)
+      // Visible in FSDB /skills list (`biu ls /skills`) as non-builtin
       const dbListed = await env.db.list('/skills')
       const row = dbListed.items.find((item) => item.id === 'biu-orchestrate') as Record<string, unknown> | undefined
       assert.ok(row)
-      assert.equal(row.builtin, true)
+      assert.equal(row.builtin, false)
       assert.equal(row.enabled, true)
-      assert.equal(row.source, 'builtin')
+      assert.equal(row.source, '')
 
       // Readable via FSDB `db.content('/skills/biu-orchestrate')` (`biu content /skills/biu-orchestrate`)
       const contentRes = await env.db.content('/skills/biu-orchestrate')
@@ -133,7 +193,7 @@ describe('AC-10: builtin read-only skill biu-orchestrate', () => {
       assert.match(String(contentRes.value), /race\/<topic>\/<variant>/)
       assert.match(String(contentRes.value), /agent-state-notifier/)
 
-      // Readable via `skill_read` tool and `skills.readAsync` / `skills.read`
+      // Readable via `skill_read` tool and `skills.read`
       const toolRead = (await env.ctx.tools.invoke('skill_read', { id: 'biu-orchestrate' })) as {
         id: string
         body: string
@@ -144,66 +204,156 @@ describe('AC-10: builtin read-only skill biu-orchestrate', () => {
       assert.match(toolRead.body, /单人管 Git/)
       assert.equal(env.skills.read('biu-orchestrate').body, toolRead.body)
 
-      // Update / setEnabled / remove rejected with 403 error
-      await assert.rejects(
-        () => env.skills.patchAsync('biu-orchestrate', { name: 'Hacked' }),
-        (err: Error & { status?: number }) => err.status === 403 && /内置只读技能/.test(err.message),
-      )
-      assert.throws(
-        () => env.skills.patch('biu-orchestrate', { description: 'Hacked' }),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      await assert.rejects(
-        () => env.skills.setEnabledAsync('biu-orchestrate', false),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      await assert.rejects(
-        () => env.skills.removeAsync('biu-orchestrate'),
-        (err: Error & { status?: number }) => err.status === 403 && /内置只读技能/.test(err.message),
-      )
-      await assert.rejects(
-        () => env.skills.createAsync({ id: 'biu-orchestrate', name: 'Shadow', description: 'nope' }),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      // Case-folded reserved ID is also rejected, and slugified name collision allocates a non-builtin ID
-      await assert.rejects(
-        () => env.skills.createAsync({ id: 'BIU-ORCHESTRATE', name: 'Shadow Upper', description: 'nope' }),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      const slugged = await env.skills.createAsync({ name: 'biu-orchestrate', description: 'custom guide' })
-      assert.notEqual(slugged.id, 'biu-orchestrate')
-      assert.equal((slugged as { builtin?: boolean }).builtin, undefined)
-      // Client cannot spoof builtin: true via db.create
+      // Client still cannot spoof builtin: true via db.create
       await assert.rejects(
         () => env.db.create('/skills', [{ title: 'Spoof Skill', description: 'spoof', builtin: true }]),
         /field not writable: builtin/,
       )
 
-      // FSDB update, writeContent, and purge remove also rejected, and content stays intact
-      await assert.rejects(
-        () => env.db.update('/skills/biu-orchestrate', { title: 'Tampered' }),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      await assert.rejects(
-        () => env.db.writeContent('/skills/biu-orchestrate', 'tampered content'),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
-      const afterTamperAttempt = await env.db.content('/skills/biu-orchestrate')
-      assert.match(String(afterTamperAttempt.value), /Worktree 隔离铁律/)
-      assert.doesNotMatch(String(afterTamperAttempt.value), /tampered content/)
+      // Editable via FSDB update & writeContent
+      await env.db.update('/skills/biu-orchestrate', { title: '团队编排手册', description: '团队自定义说明' })
+      await env.db.writeContent('/skills/biu-orchestrate', '# 团队自定义正文\n保留我。')
+      const editedContent = await env.db.content('/skills/biu-orchestrate')
+      assert.equal(String(editedContent.value), '# 团队自定义正文\n保留我。')
 
-      await assert.rejects(
-        () => env.db.remove('/skills', { ids: ['biu-orchestrate'], purge: true }),
-        (err: Error & { status?: number }) => err.status === 403,
-      )
+      // Can be disabled and re-enabled
+      await env.skills.setEnabledAsync('biu-orchestrate', false)
+      assert.equal((await env.skills.recordOrNullAsync('biu-orchestrate'))?.enabled, false)
+      await env.skills.setEnabledAsync('biu-orchestrate', true)
+      assert.equal((await env.skills.recordOrNullAsync('biu-orchestrate'))?.enabled, true)
+
+      // User edits survive restart (seed marker prevents overwriting)
     } finally {
       await env.dispose()
+    }
+
+    const env2 = await bootWithDatabase()
+    try {
+      const afterRestart = await env2.skills.recordOrNullAsync('biu-orchestrate')
+      assert.ok(afterRestart)
+      assert.equal(afterRestart.name, '团队编排手册')
+      assert.equal(afterRestart.notes, '# 团队自定义正文\n保留我。')
+
+      // Delete (purge) succeeds cleanly
+      await env2.db.remove('/skills', { ids: ['biu-orchestrate'], purge: true })
+      assert.equal((await env2.skills.listAsync()).some((s) => s.id === 'biu-orchestrate'), false)
+      assert.equal(await env2.skills.recordOrNullAsync('biu-orchestrate'), null)
+      assert.equal(env2.skills.list().some((s) => s.id === 'biu-orchestrate'), false)
+    } finally {
+      await env2.dispose()
+    }
+
+    // Restart after delete: biu-orchestrate MUST NOT resurrect
+    const env3 = await bootWithDatabase()
+    try {
+      assert.equal((await env3.skills.listAsync()).some((s) => s.id === 'biu-orchestrate'), false)
+      assert.equal(env3.skills.list().some((s) => s.id === 'biu-orchestrate'), false)
+      assert.equal(await env3.skills.recordOrNullAsync('biu-orchestrate'), null)
+      await assert.rejects(() => env3.skills.readAsync('biu-orchestrate'), /unknown skill/)
+      const dbAfterRestart = await env3.db.list('/skills')
+      assert.equal(dbAfterRestart.items.some((item) => item.id === 'biu-orchestrate'), false)
+    } finally {
+      await env3.dispose()
+    }
+  })
+
+  test('new workspaces in cloud multi-tenant mode each get their own editable/deletable biu-orchestrate on workspace/created', async () => {
+    process.env.BIU_ONLINE = '1'
+    const blob = createMemoryBlobStore()
+    const sqlDriver = new SqliteAsyncDriver({ path: join(dir, 'cloud.sqlite') })
+    const collab = new CollabStore(sqlDriver)
+    const ctx = new Context()
+    ctx.provide('sqlDriver')
+    ctx.set('sqlDriver', sqlDriver as never)
+    ctx.provide('blob' as never)
+    ctx.set('blob' as never, blob as never)
+    ctx.provide('tools')
+    ctx.set('tools', { register: () => {} } as never)
+    ctx.provide('http')
+    ctx.set('http', { route: () => {} } as never)
+    class AccountBridge extends Service {
+      store = collab
+      authorization = collab.authorization
+      workspaceLocation = () => 'cloud' as const
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
+    }
+    await ctx.plugin(AccountBridge)
+    const db = new DatabaseService(ctx)
+    await ctx.plugin(skillsPlugin)
+    const skills = ctx.get('skills') as unknown as SkillsService
+
+    try {
+      const ada = await collab.registerAsync('', Date.now(), 'secret1', 'seed-ada@example.com')
+      const bob = await collab.registerAsync('', Date.now(), 'secret1', 'seed-bob@example.com')
+      const wsA = await collab.createWorkspaceAsync(ada.id, 'Seed WS A')
+      emitWorkspaceCreated(ctx, { workspaceId: wsA.id, ownerId: ada.id })
+      const wsB = await collab.createWorkspaceAsync(bob.id, 'Seed WS B')
+      emitWorkspaceCreated(ctx, { workspaceId: wsB.id, ownerId: bob.id })
+
+      const asCtx = <T>(workspaceId: string, accountId: string, fn: () => T) =>
+        runWithRequestWorkspace(workspaceId, () => runWithAccount(accountId, fn))
+
+      // Both workspaces receive their own independent biu-orchestrate
+      await asCtx(wsA.id, ada.id, async () => {
+        const listed = await db.list('/skills')
+        const row = listed.items.find((item) => item.id === 'biu-orchestrate') as Record<string, unknown> | undefined
+        assert.ok(row)
+        assert.equal(row.builtin, false)
+        await db.writeContent('/skills/biu-orchestrate', 'WS A custom orchestration')
+      })
+
+      await asCtx(wsB.id, bob.id, async () => {
+        const read = await skills.readAsync('biu-orchestrate')
+        assert.match(read.body, /Worktree 隔离铁律/)
+        assert.doesNotMatch(read.body, /WS A custom/)
+        // Deleting in wsB works and does not affect wsA
+        await db.remove('/skills', { ids: ['biu-orchestrate'], purge: true })
+        assert.equal((await skills.listAsync()).some((s) => s.id === 'biu-orchestrate'), false)
+      })
+
+      // wsA still keeps its customized copy
+      await asCtx(wsA.id, ada.id, async () => {
+        const content = await db.content('/skills/biu-orchestrate')
+        assert.equal(String(content.value), 'WS A custom orchestration')
+      })
+
+      // Re-mount a fresh SkillsService against the same blob/SQL (simulated pod restart)
+      const ctx2 = new Context()
+      ctx2.provide('sqlDriver')
+      ctx2.set('sqlDriver', sqlDriver as never)
+      ctx2.provide('blob' as never)
+      ctx2.set('blob' as never, blob as never)
+      ctx2.provide('tools')
+      ctx2.set('tools', { register: () => {} } as never)
+      ctx2.provide('http')
+      ctx2.set('http', { route: () => {} } as never)
+      await ctx2.plugin(AccountBridge)
+      new DatabaseService(ctx2)
+      await ctx2.plugin(skillsPlugin)
+      const skills2 = ctx2.get('skills') as unknown as SkillsService
+      try {
+        await asCtx(wsB.id, bob.id, async () => {
+          assert.equal((await skills2.listAsync()).some((s) => s.id === 'biu-orchestrate'), false)
+        })
+        await asCtx(wsA.id, ada.id, async () => {
+          assert.equal((await skills2.readAsync('biu-orchestrate')).body, 'WS A custom orchestration')
+        })
+      } finally {
+        await ctx2.fiber.dispose()
+      }
+
+      assert.equal(existsSync(join(dir, 'skill')), false, 'cloud mode must not create local skill directory')
+    } finally {
+      await ctx.fiber.dispose()
+      await sqlDriver.close()
     }
   })
 })
 
 describe('AC-12: promptSection 1-line summary and template-bound skills[] auto-inclusion', () => {
-  test('promptSectionAsync includes biu-orchestrate as 1-line summary only (never full body)', async () => {
+  test('promptSectionAsync includes biu-orchestrate as 1-line summary only, and honors user edits in en-US', async () => {
     const env = await bootWithDatabase()
     try {
       const zhPrompt = await env.skills.promptSectionAsync('zh-CN')
@@ -217,6 +367,14 @@ describe('AC-12: promptSection 1-line summary and template-bound skills[] auto-i
       assert.match(enPrompt, /- biu-orchestrate \(BIU Multi-Agent Orchestration Guide\):/)
       assert.doesNotMatch(enPrompt, /[\u4e00-\u9fff]/)
       assert.doesNotMatch(enPrompt, /Worktree/)
+
+      // Editing title/description overrides the default English template label
+      await env.skills.patchAsync('biu-orchestrate', {
+        name: 'Custom Team Guide',
+        description: 'Custom team orchestration rules',
+      })
+      const editedEn = await env.skills.promptSectionAsync('en-US')
+      assert.match(editedEn, /- biu-orchestrate \(Custom Team Guide\): Custom team orchestration rules/)
     } finally {
       await env.dispose()
     }

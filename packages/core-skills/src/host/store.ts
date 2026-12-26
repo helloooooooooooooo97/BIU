@@ -17,7 +17,12 @@ import {
   patchSkillAsync,
   patchSkillSync,
   putSkillAsync,
+  putSkillSync,
+  readSeededDefaultsAsync,
+  readSeededDefaultsSync,
   removeSkillAsync,
+  writeSeededDefaultsAsync,
+  writeSeededDefaultsSync,
 } from './store/record-ops.ts'
 import { SkillStorageContext } from './store/storage-context.ts'
 import {
@@ -60,6 +65,30 @@ export class SkillsStore {
     return this.storage.isBlobBacked()
   }
 
+  isCloudOrDistributed(): boolean {
+    return this.storage.isCloudOrDistributed()
+  }
+
+  readSeededDefaultsSync(): Set<string> {
+    return readSeededDefaultsSync(this.storage)
+  }
+
+  readSeededDefaultsAsync(): Promise<Set<string>> {
+    return readSeededDefaultsAsync(this.storage)
+  }
+
+  writeSeededDefaultsSync(seeded: Iterable<string>): void {
+    writeSeededDefaultsSync(this.storage, seeded)
+  }
+
+  writeSeededDefaultsAsync(seeded: Iterable<string>): Promise<void> {
+    return writeSeededDefaultsAsync(this.storage, seeded)
+  }
+
+  async hasRecordAsync(id: string): Promise<boolean> {
+    return (await this.storage.readFileRecordAsync(id)) !== null
+  }
+
   filesDirAsync(id: string) {
     return this.storage.filesDirAsync(id)
   }
@@ -98,6 +127,10 @@ export class SkillsStore {
 
   getAsync(id: string): Promise<SkillRecord | null> {
     return getSkillAsync(this.storage, id)
+  }
+
+  put(record: SkillRecord, options?: CollectionUpdateOptions) {
+    return putSkillSync(this.storage, record, options)
   }
 
   putAsync(record: SkillRecord, options?: CollectionUpdateOptions) {

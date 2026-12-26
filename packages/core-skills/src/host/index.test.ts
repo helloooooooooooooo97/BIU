@@ -150,13 +150,13 @@ test('/skills rows are Skill records, not Page pointers', async () => {
   const spec = (ctx.database as FakeDatabase).specs.find((item) => item.path === '/skills')!
   await spec.create!([{ title: 'ABC', description: '需要执行 ABC 流程时使用', files: fixture.files }])
   const rows = await spec.list()
-  const userRows = rows.filter((row) => !row.builtin)
+  const userRows = rows.filter((row) => row.id !== 'biu-orchestrate')
 
   assert.equal(userRows.length, 1)
   assert.equal(userRows[0]?.title, 'ABC')
   assert.equal(userRows[0]?.enabled, true)
   assert.equal(userRows[0]?.rootPageId, undefined)
-  assert.ok(rows.some((row) => row.id === 'biu-orchestrate' && row.builtin === true))
+  assert.ok(rows.some((row) => row.id === 'biu-orchestrate' && row.builtin === false))
   assert.equal(spec.schema.fields.source?.type, 'url')
   assert.equal(spec.schema.fields.files?.type, 'file')
   assert.equal(spec.schema.fields.fileList?.writable, false)
@@ -179,8 +179,9 @@ test('import stays a disabled draft when nothing carries a description', async (
   const spec = (ctx.database as FakeDatabase).specs.find((item) => item.path === '/skills')!
   await spec.create!([{ files: [{ path: 'SKILL.md', content: '# 没有 frontmatter 说明' }] }])
   const rows = await spec.list()
+  const imported = rows.find((row) => row.id !== 'biu-orchestrate')
 
-  assert.equal(rows[0]?.enabled, false)
+  assert.equal(imported?.enabled, false)
 })
 
 test('fileList is a read-only field derived from disk', async () => {
@@ -189,7 +190,7 @@ test('fileList is a read-only field derived from disk', async () => {
   await spec.create!([{ title: 'ABC', description: '需要执行 ABC 流程时使用', files: fixture.files }])
 
   const rows = await spec.list()
-  assert.equal(rows[0]?.fileList, '')
+  assert.equal(rows.find((row) => row.id === 'abc')?.fileList, '')
 
   const detail = await spec.get!('abc')
   assert.equal(detail?.fileList, 'cap/cap1.md')
@@ -299,9 +300,9 @@ test('legacy empty placeholder directories are not imported on boot', async () =
 
   const { ctx } = await boot()
   await new Promise((resolve) => setTimeout(resolve, 25))
-  assert.equal(new SkillsStore().list().length, 0)
+  assert.equal(new SkillsStore().list().filter((s) => s.id !== 'biu-orchestrate').length, 0)
   assert.equal(await ctx.skills.migrateLegacyDirectories(), 0)
-  assert.equal(new SkillsStore().list().length, 0)
+  assert.equal(new SkillsStore().list().filter((s) => s.id !== 'biu-orchestrate').length, 0)
 })
 
 test('startup migrates legacy .biu/skills directories once', async () => {
