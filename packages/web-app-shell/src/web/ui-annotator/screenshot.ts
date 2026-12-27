@@ -147,9 +147,11 @@ function pickCaptureRoot(
   let candidate: HTMLElement = target
   let curr: HTMLElement | null = target.parentElement
   while (curr && curr !== document.documentElement) {
+    if (curr.classList.contains('biu-float-overlay')) break
     const rect = curr.getBoundingClientRect()
     if (curr.getElementsByTagName('*').length > MAX_CLONED_NODES) break
     candidate = curr
+    if (candidate.classList.contains('biu-float')) break
     if (rect.left <= boxLeft && rect.top <= boxTop && rect.right >= boxRight && rect.bottom >= boxBottom) {
       break
     }
@@ -170,10 +172,13 @@ function resolveBackgroundColor(el: HTMLElement): string {
   return '#ffffff'
 }
 
+const ROOT_OFFSET_RESET_PROPS = new Set(['position', 'top', 'right', 'bottom', 'left', 'margin'])
+
 function cloneSubtreeWithInlineStyles(
   source: Element,
   stripExternalImages: boolean,
   budget: { remaining: number },
+  isRoot = false,
 ): Node | null {
   if (budget.remaining <= 0) return null
   if (SKIP_CLONE_TAGS.has(source.tagName.toUpperCase())) return null
@@ -218,11 +223,21 @@ function cloneSubtreeWithInlineStyles(
     try {
       const cs = window.getComputedStyle(source)
       const pairs: string[] = []
+      const pos = cs.getPropertyValue('position').trim()
+      const normalizeRootPosition = isRoot && (pos === 'fixed' || pos === 'sticky' || pos === 'absolute')
       for (const prop of VISUAL_STYLE_PROPS) {
+        if (isRoot && prop === 'margin') continue
+        if (normalizeRootPosition && ROOT_OFFSET_RESET_PROPS.has(prop)) continue
         const val = cs.getPropertyValue(prop)
         if (!val) continue
         if (prop === 'background-image' && stripExternalImages && val.includes('url(')) continue
         pairs.push(`${prop}:${val}`)
+      }
+      if (isRoot) {
+        if (normalizeRootPosition) {
+          pairs.push('position:relative', 'top:auto', 'right:auto', 'bottom:auto', 'left:auto')
+        }
+        pairs.push('margin:0')
       }
       if (pairs.length) clone.setAttribute('style', pairs.join(';'))
     } catch {
@@ -340,9 +355,12 @@ export async function captureElementScreenshot(
   const serializer = new XMLSerializer()
 
   const buildSvg = (stripExternalImages: boolean): string | null => {
-    const cloned = cloneSubtreeWithInlineStyles(captureRoot, stripExternalImages, {
-      remaining: MAX_CLONED_NODES,
-    })
+    const cloned = cloneSubtreeWithInlineStyles(
+      captureRoot,
+      stripExternalImages,
+      { remaining: MAX_CLONED_NODES },
+      true,
+    )
     if (!cloned || !(cloned instanceof Element)) return null
 
     const wrapper = document.createElement('div')
