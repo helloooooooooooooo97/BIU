@@ -695,4 +695,145 @@ describe('Global UI annotator screenshot style cloning', () => {
     assert.match(capturedSvg, /justify-self:center/)
     assert.match(capturedSvg, /align-items:center/)
   })
+
+  it('prefers .biu-float card over .biu-float-overlay so overlay backdrop does not replace float content', async () => {
+    const overlay = document.createElement('div')
+    overlay.className = 'biu-float-overlay'
+    overlay.style.position = 'fixed'
+    overlay.style.top = '0px'
+    overlay.style.left = '0px'
+    overlay.style.width = '1280px'
+    overlay.style.height = '800px'
+    overlay.style.backgroundColor = 'rgba(0, 0, 0, 0.45)'
+    overlay.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+
+    const card = document.createElement('div')
+    card.className = 'biu-float'
+    card.style.position = 'relative'
+    card.style.width = '400px'
+    card.style.height = '260px'
+    card.style.backgroundColor = 'rgb(255, 255, 255)'
+    card.getBoundingClientRect = () =>
+      ({ left: 440, top: 270, right: 840, bottom: 530, width: 400, height: 260, x: 440, y: 270, toJSON: () => ({}) }) as DOMRect
+
+    const btn = document.createElement('button')
+    btn.textContent = '确认'
+    btn.getBoundingClientRect = () =>
+      ({ left: 450, top: 280, right: 530, bottom: 312, width: 80, height: 32, x: 450, y: 280, toJSON: () => ({}) }) as DOMRect
+
+    card.appendChild(btn)
+    overlay.appendChild(card)
+    document.body.appendChild(overlay)
+
+    let capturedSvg = ''
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function () {
+      return {
+        scale: () => {},
+        drawImage: () => {},
+        save: () => {},
+        fillRect: () => {},
+        strokeRect: () => {},
+        restore: () => {},
+      } as unknown as CanvasRenderingContext2D
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext
+
+    const origImage = globalThis.Image
+    globalThis.Image = class MockImage {
+      crossOrigin = ''
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(value: string) {
+        if (value.startsWith('data:image/svg+xml;charset=utf-8,')) {
+          capturedSvg = decodeURIComponent(value.slice('data:image/svg+xml;charset=utf-8,'.length))
+        }
+        queueMicrotask(() => this.onerror?.())
+      }
+    } as unknown as typeof Image
+
+    try {
+      await captureElementScreenshot(btn, { padding: 28, timeoutMs: 200 })
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      globalThis.Image = origImage
+    }
+
+    assert.doesNotMatch(capturedSvg, /biu-float-overlay/)
+    assert.match(capturedSvg, /biu-float/)
+    assert.match(capturedSvg, /确认/)
+    // boxLeft = 450 - 28 = 422, boxTop = 280 - 28 = 252
+    // rootRect (card) left = 440, top = 270 -> offsetX = 18, offsetY = 18
+    assert.match(capturedSvg, /position:absolute;left:18px;top:18px;width:400px;height:260px/)
+    assert.match(capturedSvg, /background:rgb\(255, 255, 255\)/)
+  })
+
+  it('normalizes position: fixed and position: sticky capture roots so foreignObject keeps offset alignment', async () => {
+    const captureForPosition = async (position: 'fixed' | 'sticky') => {
+      document.body.innerHTML = ''
+      const overlay = document.createElement('div')
+      overlay.className = 'custom-modal-root'
+      overlay.style.position = position
+      overlay.style.top = '0px'
+      overlay.style.left = '0px'
+      overlay.style.right = '0px'
+      overlay.style.bottom = '0px'
+      overlay.style.margin = '12px'
+      overlay.style.width = '1000px'
+      overlay.style.height = '700px'
+      overlay.style.backgroundColor = 'rgb(240, 240, 240)'
+      overlay.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+
+      const btn = document.createElement('button')
+      btn.textContent = `按钮-${position}`
+      btn.getBoundingClientRect = () =>
+        ({ left: 300, top: 200, right: 420, bottom: 240, width: 120, height: 40, x: 300, y: 200, toJSON: () => ({}) }) as DOMRect
+      overlay.appendChild(btn)
+      document.body.appendChild(overlay)
+
+      let capturedSvg = ''
+      const origGetContext = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function () {
+        return {
+          scale: () => {},
+          drawImage: () => {},
+          save: () => {},
+          fillRect: () => {},
+          strokeRect: () => {},
+          restore: () => {},
+        } as unknown as CanvasRenderingContext2D
+      } as unknown as typeof HTMLCanvasElement.prototype.getContext
+
+      const origImage = globalThis.Image
+      globalThis.Image = class MockImage {
+        crossOrigin = ''
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(value: string) {
+          if (value.startsWith('data:image/svg+xml;charset=utf-8,')) {
+            capturedSvg = decodeURIComponent(value.slice('data:image/svg+xml;charset=utf-8,'.length))
+          }
+          queueMicrotask(() => this.onerror?.())
+        }
+      } as unknown as typeof Image
+
+      try {
+        await captureElementScreenshot(btn, { padding: 28, timeoutMs: 200 })
+      } finally {
+        HTMLCanvasElement.prototype.getContext = origGetContext
+        globalThis.Image = origImage
+      }
+      return capturedSvg
+    }
+
+    for (const pos of ['fixed', 'sticky'] as const) {
+      const svg = await captureForPosition(pos)
+      assert.match(svg, /class="custom-modal-root"/)
+      assert.doesNotMatch(svg, new RegExp(`position:${pos}`))
+      assert.match(svg, /position:relative;top:auto;right:auto;bottom:auto;left:auto;margin:0/)
+      // boxLeft = 300 - 28 = 272, boxTop = 200 - 28 = 172 -> offsetX = -272, offsetY = -172
+      assert.match(svg, /position:absolute;left:-272px;top:-172px;width:1000px;height:700px/)
+    }
+  })
 })
