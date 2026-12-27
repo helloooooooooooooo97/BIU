@@ -526,4 +526,64 @@ describe('ApprovalsRail View-Owned Agent Template menu & SaveTemplateDialog', ()
       assert.ok(screen.getByTestId('save-template-dialog'))
     })
   })
+
+  it('SaveTemplateDialog displays follow-default label for empty skills and count for explicit skills', async () => {
+    let skills: string[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/db/saved-views?path=%2Fagents')) {
+          return jsonResponse({ views: [{ id: 'all', name: '全部代理', locked: false, recordTemplates: [] }] })
+        }
+        if (url.includes('/api/agents/agent-1/inspector')) {
+          return jsonResponse({
+            agentId: 'agent-1',
+            title: '技能预览测试',
+            agentMode: 'standard',
+            extraTools: [],
+            skills,
+            toolsWhitelist: [],
+            effective: {
+              agentMode: 'standard',
+              skills,
+              tools: [],
+            },
+          })
+        }
+        return jsonResponse({})
+      }),
+    )
+
+    const sessionView = makeSessionView()
+    renderApprovalsRail(sessionView)
+
+    const readSkillsPreviewText = () => {
+      const preview = screen.getByTestId('save-template-preview')
+      const items = [...preview.querySelectorAll('.tpl-save-preview-item')]
+      const skillsItem = items.find((el) => el.querySelector('.tpl-save-preview-key')?.textContent === '技能')
+      return skillsItem?.querySelector('.tpl-save-preview-val')?.textContent?.trim()
+    }
+
+    // Empty skills -> "跟随默认"
+    fireEvent.click(screen.getByTestId('agent-mode-trigger'))
+    fireEvent.click(screen.getByTestId('agent-mode-save-template'))
+    await waitFor(() => {
+      assert.equal(readSkillsPreviewText(), '跟随默认')
+    })
+
+    fireEvent.click(screen.getByTestId('save-template-cancel'))
+    await waitFor(() => {
+      assert.equal(screen.queryByTestId('save-template-dialog'), null)
+    })
+
+    // Explicit skills -> "2 项"
+    skills = ['a', 'b']
+    fireEvent.click(screen.getByTestId('agent-mode-trigger'))
+    fireEvent.click(screen.getByTestId('agent-mode-save-template'))
+    await waitFor(() => {
+      assert.equal(readSkillsPreviewText(), '2 项')
+    })
+  })
 })
