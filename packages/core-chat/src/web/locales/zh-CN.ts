@@ -46,6 +46,7 @@ export const zhCN = {
   'saveTemplate.previewToolsCount': '{count} 项',
   'saveTemplate.previewExtraTools': '额外工具',
   'saveTemplate.previewSkills': '技能',
+  'saveTemplate.previewSkillsAll': '跟随默认',
   'saveTemplate.previewSkillsCount': '{count} 项',
   'saveTemplate.previewPrompt': '系统提示词',
   'saveTemplate.previewPromptChars': '{count} 字',

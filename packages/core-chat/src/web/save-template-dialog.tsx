@@ -475,7 +475,9 @@ export const SaveTemplateDialog = memo(function SaveTemplateDialog({
                 <div className="tpl-save-preview-item">
                   <span className="tpl-save-preview-key">{t('saveTemplate.previewSkills')}</span>
                   <span className="tpl-save-preview-val">
-                    {t('saveTemplate.previewSkillsCount', { count: snapshot.skills.length })}
+                    {snapshot.skills.length > 0
+                      ? t('saveTemplate.previewSkillsCount', { count: snapshot.skills.length })
+                      : t('saveTemplate.previewSkillsAll')}
                   </span>
                 </div>
                 <div className="tpl-save-preview-item">

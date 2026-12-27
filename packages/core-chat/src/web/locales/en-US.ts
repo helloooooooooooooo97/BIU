@@ -46,6 +46,7 @@ export const enUS = {
   'saveTemplate.previewToolsCount': '{count} tools',
   'saveTemplate.previewExtraTools': 'Extra tools',
   'saveTemplate.previewSkills': 'Skills',
+  'saveTemplate.previewSkillsAll': 'Follow default',
   'saveTemplate.previewSkillsCount': '{count} skills',
   'saveTemplate.previewPrompt': 'System prompt',
   'saveTemplate.previewPromptChars': '{count} chars',
