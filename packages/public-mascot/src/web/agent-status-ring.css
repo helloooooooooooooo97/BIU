@@ -16,7 +16,7 @@
   overflow: visible;
   pointer-events: none;
   line-height: 0;
-  contain: strict;
+  contain: layout style;
 }
 
 .sidebar-mascot-status.agent-status-ring.is-mini {
@@ -53,7 +53,8 @@
 
 .agent-status-ring.is-working .agent-status-ring-svg {
   transform-origin: 50% 50%;
-  contain: strict;
+  will-change: transform;
+  backface-visibility: hidden;
   animation: agent-status-ring-spin 1.15s linear infinite;
 }
 
@@ -69,11 +70,11 @@ html.is-page-hidden .agent-status-ring.is-working .agent-status-ring-svg {
 
 @keyframes agent-status-ring-spin {
   from {
-    transform: rotate(0deg);
+    transform: translateZ(0) rotate(0deg);
   }
 
   to {
-    transform: rotate(360deg);
+    transform: translateZ(0) rotate(360deg);
   }
 }
 
